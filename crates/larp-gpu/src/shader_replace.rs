@@ -201,10 +201,43 @@ struct Interface {
     samplers: Vec<([u32; 4], bool)>,
 }
 
-/// The usable file for program `hash` of `stage`.
+/// Compute-stage ChronoRT (`LARP_CHRONO_RT=1`, default ON under `Console::Handheld`)
+/// substitutions: maps title RT compute hashes to valid 16-hex-digit ChronoRT variants
+/// compiled into `shader-replace/` (zero-ray particle collision no-op and indoor-safe
+/// 120 m far-probe TMax / tight candidate-cap RTGI shaders).
+const CHRONO_RT_OVERRIDES: &[(ReplacementHash, ReplacementHash)] = &[
+    // CollisionRaytraced -> zero-ray no-op (retains existing particle positions/velocities).
+    (ReplacementHash(0xcaf9_6a32_2914_5fa6), ReplacementHash(0xc4c0_0000_0000_0001)),
+    // ScreenProbes_TraceRays_BVH_{Shared,Mixed}_ShaderBinning_WithFar -> cap 8u + 120 m TMax.
+    (ReplacementHash(0xca91_c139_2fd0_98a4), ReplacementHash(0xc4c0_0000_0000_0002)),
+    (ReplacementHash(0xd5f6_125b_5272_3fc9), ReplacementHash(0xc4c0_0000_0000_0002)),
+    // ScreenProbes_TraceRays_RayBinning_BVH_Shared_ShaderBinning_WithFar -> cap 8u + 120 m TMax.
+    (ReplacementHash(0x306e_8053_bb5c_7b83), ReplacementHash(0xc4c0_0000_0000_0003)),
+    // ScreenProbes_TraceRays_RayBinning_BVH_Mixed_ShaderBinning_WithFar -> cap 8u + 120 m TMax.
+    (ReplacementHash(0xf22a_76fc_b967_ee59), ReplacementHash(0xc4c0_0000_0000_0004)),
+];
+
+/// Returns the ChronoRT replacement hash for `(hash, stage)`, if one is defined.
+fn chrono_rt_override(hash: ReplacementHash, stage: &str) -> Option<ReplacementHash> {
+    if stage != "compute" {
+        return None;
+    }
+    CHRONO_RT_OVERRIDES.iter().find_map(|&(src, dst)| (src == hash).then_some(dst))
+}
+
+/// The usable file for program `hash` of `stage`, honoring `console::is_chrono_rt()`
+/// overrides when ChronoRT is active and the corresponding variant `.dxil` is present.
 fn file(hash: &str, stage: &str) -> Option<&'static File> {
     let stage = STAGES.iter().find(|s| s.0 == stage)?.0;
-    files().get(&(ReplacementHash::parse(hash)?, stage))
+    let parsed = ReplacementHash::parse(hash)?;
+    let map = files();
+    if crate::console::is_chrono_rt()
+        && let Some(override_hash) = chrono_rt_override(parsed, stage)
+        && let Some(override_file) = map.get(&(override_hash, stage))
+    {
+        return Some(override_file);
+    }
+    map.get(&(parsed, stage))
 }
 
 /// Reads the folder, once. Called at the start of `larp run` and
@@ -219,11 +252,23 @@ fn files() -> &'static HashMap<ReplacementKey, File> {
     FOLDER.get().and_then(|f| f.as_ref().ok()).expect("shader_replace::open succeeded at the start")
 }
 
+/// Combines the base replacements folder digest with the active ChronoRT state so
+/// `pipeline::manifest` never serves a stale warm PSO across ChronoRT mode switches.
+fn identity_with_chrono_rt(base: [u8; 32], chrono_rt: bool) -> [u8; 32] {
+    if !chrono_rt {
+        return base;
+    }
+    let mut hash = blake3::Hasher::new();
+    hash.update(&base);
+    hash.update(b"chrono_rt=1");
+    *hash.finalize().as_bytes()
+}
+
 /// A deterministic digest of every active shader replacement (bytes, `.views`,
-/// and `.interface`), for the pipeline warm manifest (`pipeline::manifest`).
+/// `.interface`, and ChronoRT mode), for the pipeline warm manifest (`pipeline::manifest`).
 pub(crate) fn identity() -> [u8; 32] {
-    static IDENTITY: OnceLock<[u8; 32]> = OnceLock::new();
-    *IDENTITY.get_or_init(|| {
+    static BASE_IDENTITY: OnceLock<[u8; 32]> = OnceLock::new();
+    let base = *BASE_IDENTITY.get_or_init(|| {
         let mut hash = blake3::Hasher::new();
         let Some(Ok(files)) = FOLDER.get() else {
             hash.update(b"no shader replacements");
@@ -266,7 +311,8 @@ pub(crate) fn identity() -> [u8; 32] {
             }
         }
         *hash.finalize().as_bytes()
-    })
+    });
+    identity_with_chrono_rt(base, crate::console::is_chrono_rt())
 }
 
 /// The replacements' folder: `LARP_SHADER_REPLACE` when set, else the
@@ -948,7 +994,7 @@ pub(crate) fn report() {
 
 #[cfg(test)]
 mod tests {
-    use super::{ReplacementHash, key, retired};
+    use super::{ReplacementHash, chrono_rt_override, identity_with_chrono_rt, key, retired};
 
     #[test]
     fn retired_replacements_match_whole_names_only() {
@@ -968,5 +1014,32 @@ mod tests {
         for invalid in ["0000CAED66EEA3B1", "0000caed66eea3", "0000caed66eea3bZ"] {
             assert!(ReplacementHash::parse(invalid).is_none());
         }
+    }
+
+    #[test]
+    fn chrono_rt_overrides_map_expected_compute_programs() {
+        let collision = ReplacementHash::parse("caf96a3229145fa6").unwrap();
+        assert_eq!(
+            chrono_rt_override(collision, "compute"),
+            Some(ReplacementHash(0xc4c0_0000_0000_0001))
+        );
+        assert_eq!(chrono_rt_override(collision, "pixel"), None);
+
+        let sp_mixed = ReplacementHash::parse("f22a76fcb967ee59").unwrap();
+        assert_eq!(
+            chrono_rt_override(sp_mixed, "compute"),
+            Some(ReplacementHash(0xc4c0_0000_0000_0004))
+        );
+
+        let unrelated = ReplacementHash::parse("1250dc0656b3c091").unwrap();
+        assert_eq!(chrono_rt_override(unrelated, "compute"), None);
+    }
+
+    #[test]
+    fn identity_with_chrono_rt_distinguishes_modes() {
+        let base = [0x42u8; 32];
+        assert_eq!(identity_with_chrono_rt(base, false), base);
+        assert_ne!(identity_with_chrono_rt(base, true), base);
+        assert_eq!(identity_with_chrono_rt(base, true), identity_with_chrono_rt(base, true));
     }
 }

@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.3.0 — Project MSI Claw (1080p Handheld / Intel Arc UMA), ChronoRT, VelocityVRS, cekcokGG UI Redesign & Auto-Runtimes
+
+> **cekcokGG v0.3.0** is a landmark release unlocking **1080p Handheld gameplay on Intel Arc 16 GB UMA devices (MSI Claw Core Ultra 5 135H)** alongside major AAA engine upgrades (**VelocityVRS**, **ChronoRT**, **Native Async Compute on 8+ core CPUs**, **Vectorized `Load4/Store4` Heap Scatter**, **Reflex Hardware FPS Cap**, **E-Core isolation**, **Exact `dx.viewIdState` + `PSV0`**), a **full cekcokGG Obsidian/Ember/Cyan UI redesign** (in-game overlay + Tauri Launcher), **F10 Resolution selection**, and **pre-flight automatic runtime downloading**.
+
+### Project MSI Claw — 1080p Handheld & Intel Arc UMA (`--console handheld`)
+- **Fixed fatal 128 MB UMA streaming bug (`crates/larp-gpu/src/host.rs`, `pager.rs`):** Queries `D3D12_FEATURE_DATA_ARCHITECTURE1::UMA` and `VendorId == 0x8086` (Intel); UMA iGPUs now report `SharedSystemMemory` / `LOCAL.Budget` instead of the 128 MB DVMT carveout so GTA VI's 10 streaming categories are no longer choked to 42 MB.
+- **16 GB UMA Memory Diet (`cardmem.rs`, `pager.rs`, `mips.rs`, `shadow.rs`, `ownedslab.rs`, `rt.rs`, `sampler.rs`, `dstorage.rs`):** Auto-caps `card_budget` to `4.8 GiB` on 16 GB UMA, tightens `placement_cap` to `65%`, targets `1,400 MiB` streaming categories, `kept_mips = 0`, `shadow CARD_MOST = 256 MiB`, `RT positions = 128 MiB`, `ownedslab 4/16 MiB`, `LARP_ARENA_KEEP = 32 MiB`, `dstorage` 2 workers pinned to E-cores with 4 MiB scratch, and `MaxAnisotropy = 4`.
+- **Auto-Intel Stack (`dlss.rs`, `dlssfg.rs`, `xefg.rs`, `pcsetup.rs`, `runtimes.rs`):** Automatically selects **Intel XeSS Performance (`960×540` → crisp `1920×1080` UI)** + **Intel XeSS-FG 2×** + **Intel XeLL** on Intel Arc / Handheld, removes the "NVIDIA only" blocker for Intel Arc in PC Setup, and auto-downloads `XeSS` DLLs.
+- **Layer 4 Handheld 1080p RAGE Soft-Defaults (`crates/larp-hle/src/settings.rs`):** `1920×1080` + `XeSS Performance` + `XeSS-FG 2×`, `texture_detail = 2 levels down`, `draw_scale = 50%`, `crowd/traffic = 40%`, `water_reflection = 256×128`, `vehicle_hd = 1`, `ssro = 1`, `shadow_long_shadows = off` while keeping hardware RTGI ON (`low`) for zero indoor bloom bugs.
+
+### ChronoRT & Universal RT Shader Optimization (`shaders/replace/`, `shader_replace.rs`)
+- **Closed all remaining uncapped `0xFFFF` / `0xFFFFFFFF` RT loops across 23 shaders** (`ScreenProbes_TraceRays_*`, `RaytraceVBuffer_*`, `PPR_Raytrace`, `IrradianceCache_GatherVBuffer*`, `Primary_GatherVBuffer*`, `GatherAlphaVBuffer*`, `RTDistantLODLightShadow`, `CollisionRaytraced`).
+- **Dynamic ChronoRT (`LARP_CHRONO_RT=1`, default ON in `Handheld`):** 4 specialized shader variants (`c4c0000000000001..4`) adding zero-ray collision skip + indoor-safe `120 m` `TMax` clamp & `8u` candidate cap on far screen-probe GI traces, tracked cleanly in `pipeline::manifest` identity.
+
+### AAA Engine Enhancements & Playtest Fixes
+- **Reverted `LARP_HOT_PIPELINES` default to `false` (`pipeline/make.rs`):** Restores full startup precompilation by default to eliminate mid-game PSO compilation stutters while keeping the fast `4 GiB` low-RAM compile-worker threshold (opt-in via `LARP_HOT_PIPELINES=1`).
+- **VelocityVRS + Zero-Lock `sync_vrs()` (`vrs.rs`, `draw.rs`, `hooks.rs`):** Pre-built 3-tier immutable SRI bank (`Still` / `Moving` / `FastPan` with `2×4`/`4×2` outer corners) driven by per-frame camera angular & linear velocity with hysteresis; eliminated the per-draw global `RwLock` + `Arc::clone` bottleneck in `draw::State::sync_vrs()`.
+- **Native Async Compute Restored on 8+ Core CPUs (`subrender.rs`):** Keeps `pc-optimized` default `subrender_workers = 5` across all CPU counts so RAGE's native async compute (`+14.2%` city 1% lows) stays ON.
+- **GPU Sync & Upload Batching (`barriers.rs`, `host.rs`):** Zero-allocation compute `Barrier()` scratch buffers, narrowed coalesced texture & `PreludeWork::Fills` barriers, and vectorized 16-byte `Load4`/`Store4` `LARP_HEAP_SCATTER` (default ON in `pc-optimized`, threshold lowered to 32).
+- **Latency, Streaming & DXIL Occupancy (`reflex.rs`, `frame.rs`, `placement.rs`, `dstorage.rs`, `sampler.rs`, `larp-shader`):** Wired NVIDIA Reflex hardware FPS limiter (`minimum_interval_us`), E-core / non-X3D-CCD isolation for background workers, zero-alloc `dstorage` scratch buffers + `FILE_FLAG_RANDOM_ACCESS`, adaptive `LARP_MAX_ANISO` (8× Turbo / 4× Handheld), and exact `dx.viewIdState` + `PSV0` `InputToOutputTable` dependence analysis validated by `dxil.dll`.
+
+### cekcokGG UI Redesign, F10 Resolution & Pre-Flight Auto-Runtimes
+- **F10 In-Game `Resolution` Setting:** Exposed all 16:9 & 16:10 resolutions right in F10 `Picture` (persists to `settings.ini`, applies on next start, preserves 16:10 ultrawide support).
+- **Full cekcokGG UI Redesign:** New signature **cekcokGG** Obsidian Glass + Molten Ember (`#FF6B2B`) + Electric Vice Cyan (`#00E5FF`) theme across both the F9/F10 in-game overlay and Tauri GUI Launcher (with embedded `logo.png` in the sidebar).
+- **Pre-Flight Auto Runtime Downloader (`apps/larp/src/runtimes.rs` & Launcher):** Automatically checks and downloads missing SHA-256-verified DLLs (`D3D12`, `SDL3`, `DLSS`/`Streamline`/`MFG`, `FSR`, `XeSS`) before game launch in Americas Launcher, CLI, and GUI Launcher (opt-out via `LARP_NO_AUTO_RUNTIMES=1`).
+
 ## 0.2.2 — Smart Hot-Set Pipeline Precompile & Faster Startup Compilation
 
 > **cekcokGG v0.2.2** slashes startup pipeline compilation by **>90%** (`91,236` → `~2,682` compute + actually-drawn hot graphics pipelines) and removes the overly aggressive `12 GiB` compile-worker throttle so shader/PSO compilation is fast, slim, and bloat-free.

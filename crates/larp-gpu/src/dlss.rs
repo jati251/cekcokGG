@@ -70,10 +70,15 @@ pub const XESS: u32 = 3;
 /// Asked for: the default ([`ask_upscaler`]).
 const DEFAULT: u32 = u32::MAX;
 
+/// Default scale sentinel (`ASKED_SCALE` before any explicit `ask_scale` call).
+const DEFAULT_SCALE_BITS: u32 = u32::MAX;
+/// Performance scale (`0.50` -> `960x540` internal on 1080p output, snapped to 16 px grid).
+const PERFORMANCE_SCALE: f32 = 0.5;
+
 /// What is asked for: the upscaler, and the render size as a part of the
-/// output size (an `f32`'s bits).
+/// output size (an `f32`'s bits, or [`DEFAULT_SCALE_BITS`] when unset).
 static ASKED_UPSCALER: AtomicU32 = AtomicU32::new(DEFAULT);
-static ASKED_SCALE: AtomicU32 = AtomicU32::new(0x3F00_0000);
+static ASKED_SCALE: AtomicU32 = AtomicU32::new(DEFAULT_SCALE_BITS);
 
 /// What the title is answered with: the scale's bits, the upscaler above
 /// them ([`UPSCALER_SHIFT`]); nothing until the title first asks.
@@ -126,33 +131,86 @@ fn upscaler_of(taken: u64) -> u32 {
     (taken >> UPSCALER_SHIFT) as u32
 }
 
-/// The upscaler asked for, as it can answer: the default is DLSS where it
-/// is ready, else FSR where it is, else the title's own; one asked that is
-/// not ready leaves the title's own ([`status`] says why).
-fn asked_upscaler() -> u32 {
-    match ASKED_UPSCALER.load(Relaxed) {
-        DEFAULT => [DLSS, FSR].into_iter().find(|&u| ready(u)).unwrap_or(OWN),
-        u if ready(u) => u,
+/// Pure upscaler selection helper:
+/// - Explicit `asked` (`OWN | DLSS | FSR | XESS`) is honored when ready (else `OWN`).
+/// - `DEFAULT` prefers `DLSS`, then on Intel Arc or `Console::Handheld` prefers `XESS`
+///   before `FSR` (and before falling back to stock TAA2 `OWN`); otherwise `[DLSS, FSR, XESS]`.
+fn resolve_upscaler(
+    asked: u32,
+    intel_or_handheld: bool,
+    dlss_ready: bool,
+    fsr_ready: bool,
+    xess_ready: bool,
+) -> u32 {
+    let is_ready = |u: u32| match u {
+        DLSS => dlss_ready,
+        FSR => fsr_ready,
+        XESS => xess_ready,
+        _ => true,
+    };
+    match asked {
+        DEFAULT => {
+            let order = if intel_or_handheld {
+                [DLSS, XESS, FSR]
+            } else {
+                [DLSS, FSR, XESS]
+            };
+            order.into_iter().find(|&u| is_ready(u)).unwrap_or(OWN)
+        }
+        u if is_ready(u) => u,
         _ => OWN,
     }
+}
+
+/// The upscaler asked for, as it can answer: the default is DLSS where it
+/// is ready, else XeSS (preferred on Intel Arc / Handheld) or FSR where ready,
+/// else the title's own; one asked that is not ready leaves the title's own
+/// ([`status`] says why).
+fn asked_upscaler() -> u32 {
+    resolve_upscaler(
+        ASKED_UPSCALER.load(Relaxed),
+        crate::host::is_intel_gpu() || crate::console::is_handheld(),
+        ready(DLSS),
+        ready(FSR),
+        ready(XESS),
+    )
 }
 
 fn asked_for() -> u64 {
     u64::from(asked_scale().to_bits()) | u64::from(asked_upscaler()) << UPSCALER_SHIFT
 }
 
+/// Resolves the render scale from `asked_bits`: defaults to Performance (`0.50`)
+/// when unset, and clamps Native / DLAA (`>= 0.98`) to Quality (`0.667`) on
+/// Series S guest profiles (`SeriesS`, `PcOptimized`, `Handheld`).
+fn resolve_scale(asked_bits: u32, series_s_guest: bool) -> (f32, bool) {
+    if asked_bits == DEFAULT_SCALE_BITS {
+        return (PERFORMANCE_SCALE, false);
+    }
+    let scale = f32::from_bits(asked_bits);
+    if !scale.is_finite() || scale <= 0.0 {
+        return (PERFORMANCE_SCALE, false);
+    }
+    if scale >= NATIVE && series_s_guest {
+        return (2.0 / 3.0, true);
+    }
+    (scale, false)
+}
+
 /// The scale asked for, as the console can take it: the title asserts
-/// (`+0x2219650`) on a Series S guest (Series S / PC-Optimized) rendering at
-/// the output's size (Native / DLAA), so there a native scale is answered as
-/// Quality (0.667).
+/// (`+0x2219650`) on a Series S guest (Series S / PC-Optimized / Handheld)
+/// rendering at the output's size (Native / DLAA), so there a native scale is
+/// answered as Quality (0.667).
 fn asked_scale() -> f32 {
-    let scale = f32::from_bits(ASKED_SCALE.load(Relaxed));
-    if scale >= NATIVE && crate::console::is_series_s_guest() {
+    let (scale, clamped_native) = resolve_scale(
+        ASKED_SCALE.load(Relaxed),
+        crate::console::is_series_s_guest(),
+    );
+    if clamped_native {
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Relaxed) {
-            tracing::warn!("upscaler: Native / DLAA is not supported on Series S / PC-Optimized; Quality (0.667) is used instead");
+            tracing::warn!("upscaler: Native / DLAA is not supported on Series S / PC-Optimized / Handheld; Quality (0.667) is used instead");
         }
-        return 2.0 / 3.0;
     }
     scale
 }
@@ -1818,7 +1876,39 @@ pub(crate) fn report(frames: f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{perf_quality, sanitize_pre_exposure};
+    use super::{
+        DEFAULT, DEFAULT_SCALE_BITS, DLSS, FSR, OWN, PERFORMANCE_SCALE, XESS, perf_quality,
+        resolve_scale, resolve_upscaler, sanitize_pre_exposure,
+    };
+
+    #[test]
+    fn resolve_upscaler_prefers_xess_on_intel_or_handheld_and_respects_explicit_choice() {
+        // Intel Arc / Handheld without DLSS prefers XeSS over FSR and over stock TAA2 (OWN).
+        assert_eq!(resolve_upscaler(DEFAULT, true, false, true, true), XESS);
+        assert_eq!(resolve_upscaler(DEFAULT, true, false, false, true), XESS);
+        assert_eq!(resolve_upscaler(DEFAULT, true, false, true, false), FSR);
+        assert_eq!(resolve_upscaler(DEFAULT, true, false, false, false), OWN);
+        // If DLSS is available on a non-Intel Handheld, DLSS still wins on DEFAULT.
+        assert_eq!(resolve_upscaler(DEFAULT, true, true, true, true), DLSS);
+        // Non-Intel desktop keeps DLSS -> FSR -> XeSS order.
+        assert_eq!(resolve_upscaler(DEFAULT, false, false, true, true), FSR);
+        assert_eq!(resolve_upscaler(DEFAULT, false, false, false, true), XESS);
+        assert_eq!(resolve_upscaler(DEFAULT, false, true, true, true), DLSS);
+        // Explicit user selections always win (falling back to OWN if unavailable).
+        assert_eq!(resolve_upscaler(FSR, true, false, true, true), FSR);
+        assert_eq!(resolve_upscaler(OWN, true, false, true, true), OWN);
+        assert_eq!(resolve_upscaler(XESS, false, true, true, true), XESS);
+        assert_eq!(resolve_upscaler(XESS, true, false, true, false), OWN);
+    }
+
+    #[test]
+    fn resolve_scale_defaults_to_performance_and_clamps_native_on_series_s_guest() {
+        assert_eq!(resolve_scale(DEFAULT_SCALE_BITS, true), (PERFORMANCE_SCALE, false));
+        assert_eq!(resolve_scale(DEFAULT_SCALE_BITS, false), (PERFORMANCE_SCALE, false));
+        assert_eq!(resolve_scale(1.0f32.to_bits(), true), (2.0 / 3.0, true));
+        assert_eq!(resolve_scale(1.0f32.to_bits(), false), (1.0, false));
+        assert_eq!(resolve_scale(0.58f32.to_bits(), true), (0.58, false));
+    }
 
     #[test]
     fn sanitize_pre_exposure_guards_non_finite_and_non_positive() {

@@ -166,12 +166,25 @@ pub fn install(title: Title, in_flight: fn(usize, usize) -> bool, budget: Option
     ASKED.store(budget.unwrap_or(0), Relaxed);
 }
 
+/// Lean category streaming target (1,400 MiB) for `Console::Handheld` (16 GB UMA)
+/// when `--stream-budget` is unset.
+const HANDHELD_CATEGORY_TARGET: u64 = 1_400 << 20;
+
 /// The target for scaling streaming categories. Use the explicit target when
-/// present. For an adapter under 10 GiB, otherwise use a third of the lesser
-/// of its dedicated memory and the current process budget, rounded to 64 KiB.
-fn auto_category_target(asked: u64, process_budget: u64, physical: u64) -> u64 {
+/// present. Under `Console::Handheld`, cap to [`HANDHELD_CATEGORY_TARGET`]
+/// (`1,400 MiB`). Otherwise, for an adapter under 10 GiB, use a third of the
+/// lesser of its effective memory and the current process budget, rounded to 64 KiB.
+fn auto_category_target(asked: u64, process_budget: u64, physical: u64, handheld: bool) -> u64 {
     if asked != 0 {
         return asked;
+    }
+    if handheld {
+        let cap = match (process_budget, physical) {
+            (0, 0) => HANDHELD_CATEGORY_TARGET,
+            (p, 0) | (0, p) => (p / 3).min(HANDHELD_CATEGORY_TARGET),
+            (p, ph) => (p.min(ph) / 3).min(HANDHELD_CATEGORY_TARGET),
+        };
+        return cap & !0xFFFF;
     }
     if physical == 0 || physical >= (10 << 30) {
         return 0;
@@ -202,10 +215,17 @@ fn auto_category_target(asked: u64, process_budget: u64, physical: u64) -> u64 {
 /// multiple of 64 KiB. A target at or above the native pool changes nothing.
 fn lower_categories() {
     let asked = ASKED.load(Relaxed) & !0xFFFF;
-    let source = if asked != 0 { "--stream-budget" } else { "auto for this card's memory" };
+    let handheld = crate::console::is_handheld();
+    let source = if asked != 0 {
+        "--stream-budget"
+    } else if handheld {
+        "handheld 16 GB UMA target"
+    } else {
+        "auto for this card's memory"
+    };
     let physical = crate::host::host().map_or(0, |h| h.adapter_memory());
     let process = crate::cardmem::figures().map_or(0, |f| f.budget);
-    let asked = auto_category_target(asked, process, physical);
+    let asked = auto_category_target(asked, process, physical, handheld);
     if asked == 0 {
         return;
     }
@@ -487,13 +507,21 @@ struct State {
 
 const ARENA_KEEP_DEFAULT_MB: u64 = 256;
 const ARENA_KEEP_LOW_RAM_MB: u64 = 96;
+const ARENA_KEEP_HANDHELD_MB: u64 = 32;
 const LOW_RAM_TOTAL_BYTES: u64 = 16 << 30;
 
-fn arena_keep_mb(override_val: Option<&str>, total_phys: Option<u64>, pc_optimized: bool) -> u64 {
+fn arena_keep_mb(
+    override_val: Option<&str>,
+    total_phys: Option<u64>,
+    pc_optimized: bool,
+    handheld: bool,
+) -> u64 {
     if let Some(mb) = override_val.and_then(|v| v.trim().parse::<u64>().ok()) {
         return mb;
     }
-    if pc_optimized && total_phys.is_some_and(|b| b <= LOW_RAM_TOTAL_BYTES) {
+    if handheld {
+        ARENA_KEEP_HANDHELD_MB
+    } else if pc_optimized && total_phys.is_some_and(|b| b <= LOW_RAM_TOTAL_BYTES) {
         ARENA_KEEP_LOW_RAM_MB
     } else {
         ARENA_KEEP_DEFAULT_MB
@@ -502,8 +530,8 @@ fn arena_keep_mb(override_val: Option<&str>, total_phys: Option<u64>, pc_optimiz
 
 /// Up to this many arena pages given back stay committed instead of being
 /// decommitted (`VirtualFree`) and re-committed on the next allocation.
-/// Default 256 MB (or 96 MB under `PcOptimized` on `<= 16 GiB` RAM); set
-/// `LARP_ARENA_KEEP=0` to disable.
+/// Default 256 MB (32 MB under `Handheld`, or 96 MB under `PcOptimized` on
+/// `<= 16 GiB` RAM); set `LARP_ARENA_KEEP=0` to disable.
 fn keep_pages() -> u32 {
     static PAGES: OnceLock<u32> = OnceLock::new();
     *PAGES.get_or_init(|| {
@@ -512,6 +540,7 @@ fn keep_pages() -> u32 {
             override_val.as_deref(),
             crate::host::total_physical_ram(),
             crate::console::is_pc_optimized(),
+            crate::console::is_handheld(),
         );
         let pages = (mb.min(1 << 20) << 20) / PAGE as u64;
         if pages > 0 {
@@ -1714,16 +1743,16 @@ mod tests {
     #[test]
     fn auto_category_target_only_lowers_small_cards_without_an_asked_budget() {
         const MIB: u64 = 1 << 20;
-        assert_eq!(auto_category_target(2000 * MIB, 8 << 30, 8 << 30), 2000 * MIB);
-        assert_eq!(auto_category_target(2000 * MIB, 16 << 30, 16 << 30), 2000 * MIB);
-        assert_eq!(auto_category_target(0, 8 << 30, 8 << 30), ((8 << 30) / 3) & !0xFFFF);
-        assert_eq!(auto_category_target(0, 6 << 30, 8 << 30), 2 << 30);
-        assert_eq!(auto_category_target(0, 8 << 30, 16 << 30), 0);
-        assert_eq!(auto_category_target(0, 4 << 30, 16 << 30), 0);
-        assert_eq!(auto_category_target(0, 10 << 30, 10 << 30), 0);
-        assert_eq!(auto_category_target(0, 16 << 30, 16 << 30), 0);
-        assert_eq!(auto_category_target(0, 0, 0), 0);
-        assert_eq!(auto_category_target(0, 8 << 30, 0), 0);
+        assert_eq!(auto_category_target(2000 * MIB, 8 << 30, 8 << 30, false), 2000 * MIB);
+        assert_eq!(auto_category_target(2000 * MIB, 16 << 30, 16 << 30, false), 2000 * MIB);
+        assert_eq!(auto_category_target(0, 8 << 30, 8 << 30, false), ((8 << 30) / 3) & !0xFFFF);
+        assert_eq!(auto_category_target(0, 6 << 30, 8 << 30, false), 2 << 30);
+        assert_eq!(auto_category_target(0, 8 << 30, 16 << 30, false), 0);
+        assert_eq!(auto_category_target(0, 4 << 30, 16 << 30, false), 0);
+        assert_eq!(auto_category_target(0, 10 << 30, 10 << 30, false), 0);
+        assert_eq!(auto_category_target(0, 16 << 30, 16 << 30, false), 0);
+        assert_eq!(auto_category_target(0, 0, 0, false), 0);
+        assert_eq!(auto_category_target(0, 8 << 30, 0, false), 0);
     }
 
     static TEST_SERIAL: Mutex<()> = Mutex::new(());
@@ -2040,13 +2069,32 @@ mod tests {
     #[test]
     fn pc_optimized_lowers_arena_keep_on_sixteen_gib_or_less_ram() {
         const GIB: u64 = 1 << 30;
-        assert_eq!(arena_keep_mb(None, Some(16 * GIB), false), 256);
-        assert_eq!(arena_keep_mb(None, Some(16 * GIB), true), 96);
-        assert_eq!(arena_keep_mb(None, Some(15 * GIB), true), 96);
-        assert_eq!(arena_keep_mb(None, Some(32 * GIB), true), 256);
-        assert_eq!(arena_keep_mb(None, None, true), 256);
+        assert_eq!(arena_keep_mb(None, Some(16 * GIB), false, false), 256);
+        assert_eq!(arena_keep_mb(None, Some(16 * GIB), true, false), 96);
+        assert_eq!(arena_keep_mb(None, Some(15 * GIB), true, false), 96);
+        assert_eq!(arena_keep_mb(None, Some(32 * GIB), true, false), 256);
+        assert_eq!(arena_keep_mb(None, None, true, false), 256);
+        // Handheld defaults to 32 MiB regardless of total RAM.
+        assert_eq!(arena_keep_mb(None, Some(16 * GIB), true, true), 32);
+        assert_eq!(arena_keep_mb(None, Some(32 * GIB), true, true), 32);
         // Explicit LARP_ARENA_KEEP always takes precedence.
-        assert_eq!(arena_keep_mb(Some("0"), Some(16 * GIB), true), 0);
-        assert_eq!(arena_keep_mb(Some("512"), Some(16 * GIB), true), 512);
+        assert_eq!(arena_keep_mb(Some("0"), Some(16 * GIB), true, true), 0);
+        assert_eq!(arena_keep_mb(Some("512"), Some(16 * GIB), true, true), 512);
+    }
+
+    #[test]
+    fn handheld_uses_lean_stream_category_target_and_honors_explicit_budget() {
+        const MIB: u64 = 1 << 20;
+        const GIB: u64 = 1 << 30;
+        // MSI Claw 16 GB UMA: 4,800 MiB process budget, ~7.6 GiB shared -> 1,400 MiB target.
+        assert_eq!(auto_category_target(0, 4_800 * MIB, 7_616 * MIB, true), 1_400 * MIB);
+        // Desktop testing --console handheld still targets 1,400 MiB.
+        assert_eq!(auto_category_target(0, 14 * GIB, 16 * GIB, true), 1_400 * MIB);
+        assert_eq!(auto_category_target(0, 0, 0, true), 1_400 * MIB);
+        // Explicit --stream-budget always wins.
+        assert_eq!(auto_category_target(2_048 * MIB, 4_800 * MIB, 7_616 * MIB, true), 2_048 * MIB);
+        // Non-handheld behavior unchanged.
+        assert_eq!(auto_category_target(0, 14 * GIB, 16 * GIB, false), 0);
+        assert_eq!(auto_category_target(0, 4_800 * MIB, 8 * GIB, false), 1_600 * MIB);
     }
 }

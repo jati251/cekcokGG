@@ -99,6 +99,7 @@ import {
   mouseButtonToToken,
   SHARPENING_STEPS,
 } from './utils'
+import brandLogoUrl from './assets/logo.png'
 import './theme.css'
 import './style.css'
 import './shell.css'
@@ -788,6 +789,9 @@ function defaultResolutionLabel(): string {
   if (config.launch.console === 'pc-optimized') {
     return t('Default ({0} · {1})', '1920×1080', 'PC-Optimized')
   }
+  if (config.launch.console === 'handheld') {
+    return t('Default ({0} · {1})', '1920×1080', 'Handheld')
+  }
   return isSeriesS()
     ? t('Default ({0} · {1})', '1920×1080', 'Series S')
     : t('Default ({0} · {1})', '3840×2160', 'Series X')
@@ -810,9 +814,13 @@ function renderResolutionSelectHtml(id: string): string {
     </div>`
 }
 
-/** The game asserts at a native render size on Series S (and PC-Optimized, which runs on Series S guest 0x60), so Native / DLAA is Series X only. */
+/** The game asserts at a native render size on Series S (and PC-Optimized / Handheld, which run on Series S guest 0x60), so Native / DLAA is Series X only. */
 function isSeriesS(): boolean {
-  return config.launch.console === 'series-s' || config.launch.console === 'pc-optimized'
+  return (
+    config.launch.console === 'series-s' ||
+    config.launch.console === 'pc-optimized' ||
+    config.launch.console === 'handheld'
+  )
 }
 
 /** A setting's choices as this console can take them. */
@@ -825,6 +833,18 @@ function dropNativeOnSeriesS(): void {
   if (isSeriesS() && settingValue('upscaler_mode') === 'native') {
     saveTitleSetting('upscaler_mode', 'quality', 'Upscaler Mode (Native is Series X only)')
   }
+}
+
+function renderConsoleSelectHtml(id: string): string {
+  const field = launchFields.find(f => f.key === 'console')
+  const choices = field?.choices ?? []
+  return `
+    <div class="select-wrap wide">
+      <select id="${id}" class="select-native" data-option="console">
+        ${choices.map(([v, l]) => `<option value="${esc(v)}"${config.launch.console === v ? ' selected' : ''}>${esc(t(l))}</option>`).join('')}
+      </select>
+      <span class="select-chevron">${icons.chevron}</span>
+    </div>`
 }
 
 function renderUpscalerModeSelectHtml(id: string, disabled = false): string {
@@ -1075,12 +1095,10 @@ function renderQuickGraphicsInner(): string {
     <div class="quick-grid">
       ${row(
         'Console profile',
-        'PC-Optimized uses Series S base + adaptive CPU/VRAM shield + auto texture relief; preserves original RTGI visuals.',
-        renderSegmentedHtml('option', 'console', config.launch.console, [
-          { value: 'pc-optimized', label: 'PC-Optimized (cekcokGG)' },
-          { value: 'series-s', label: 'Series S' },
-          { value: 'series-x', label: 'Series X' },
-        ]),
+        config.launch.console === 'handheld'
+          ? '1080p output + Intel XeSS Performance + XeSS-FG 2× + 16 GB UMA memory diet + ChronoRT + extreme RAGE cuts for MSI Claw / handhelds.'
+          : 'PC-Optimized uses Series S base + adaptive CPU/VRAM shield + auto texture relief; preserves original RTGI visuals.',
+        renderConsoleSelectHtml('quick-console'),
       )}
       ${row(t('Resolution'), t('Size of the game window.'), renderResolutionSelectHtml('quick-resolution'))}
       ${row(
@@ -1109,6 +1127,14 @@ function renderQuickGraphicsInner(): string {
         'Keeps RTGI ON (no indoor bloom bugs) while shifting RT shadows & reflections to raster/screen-space fallbacks (+15–35% FPS, −300–600 MB VRAM).',
         `<label class="switch" title="Toggle Hybrid RT Lite">
           <input type="checkbox" data-option="rtLite"${config.launch.rtLite ? ' checked' : ''}>
+          <span class="switch-track"></span>
+        </label>`,
+      )}
+      ${row(
+        'ChronoRT (Half-Rate RT)',
+        'Half-rate checkerboard / tightened RT ray budgets cut RT GPU load ~35–50% on weak RT hardware (MSI Claw, RTX 2060/3050) with zero indoor bloom bugs. Auto-on in Handheld 1080p.',
+        `<label class="switch" title="Toggle ChronoRT (Half-Rate RT)">
+          <input type="checkbox" data-option="chronoRt"${config.launch.chronoRt ? ' checked' : ''}>
           <span class="switch-track"></span>
         </label>`,
       )}
@@ -1455,16 +1481,21 @@ function renderUpscalingCallout(): string {
   const stack = dlssFgStackState()
 
   if (!nvidia) {
+    const intel = isIntelGpu()
     return `
       <div class="callout" role="note">
         <div class="callout-body">
           <span class="callout-icon">${icons.info}</span>
           <p class="callout-text">
-            <strong>Recommended Setup:</strong> Enable <strong>FSR Quality</strong> and <strong>FSR 2× Frame Generation</strong> for smooth 60+ FPS on AMD and Intel GPUs.
+            ${
+              intel
+                ? '<strong>Recommended Setup:</strong> Pick <strong>Handheld 1080p</strong> as Console Profile, then <strong>XeSS Performance</strong> + <strong>XeSS 2× Frame Generation</strong> (with XeLL) for Intel Arc / MSI Claw.'
+                : '<strong>Recommended Setup:</strong> Enable <strong>FSR Quality</strong> and <strong>FSR 2× Frame Generation</strong> for smooth 60+ FPS on AMD and Intel GPUs.'
+            }
           </p>
         </div>
         <div class="callout-actions">
-          <button type="button" class="btn sm primary" data-action="apply-best-preset">Apply FSR 2× Setup</button>
+          <button type="button" class="btn sm primary" data-action="apply-best-preset">${intel ? 'Apply XeSS 2× Setup' : 'Apply FSR 2× Setup'}</button>
         </div>
       </div>`
   }
@@ -2364,6 +2395,16 @@ function applyBestPreset(): void {
     values.frame_generator = 'dlss'
     values.reflex = 'on'
     void flushSettingWrites('DLSS Quality + DLSS FG 2× + Reflex')
+  } else if (isIntelGpu()) {
+    pendingSettingWrites.upscaler = 'xess'
+    pendingSettingWrites.upscaler_mode = 'performance'
+    pendingSettingWrites.frame_generation = '2x'
+    pendingSettingWrites.frame_generator = 'xess'
+    values.upscaler = 'xess'
+    values.upscaler_mode = 'performance'
+    values.frame_generation = '2x'
+    values.frame_generator = 'xess'
+    void flushSettingWrites('XeSS Performance + XeSS-FG 2×')
   } else {
     pendingSettingWrites.upscaler = 'fsr'
     pendingSettingWrites.upscaler_mode = 'quality'
@@ -2504,7 +2545,8 @@ async function applySetupFix(id: string): Promise<boolean> {
       if (preset) {
         if (config.launch.console !== preset.console) {
           config.launch.console = preset.console
-          const profileLabel = preset.console === 'pc-optimized' ? 'PC-Optimized' : 'Series S'
+          const profileLabel =
+            preset.console === 'handheld' ? 'Handheld 1080p' : preset.console === 'pc-optimized' ? 'PC-Optimized' : 'Series S'
           await saveConfig(`Console: ${profileLabel}`)
         }
         dropNativeOnSeriesS()
@@ -2599,7 +2641,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'palette-reset': {
       const activePreset = detectActivePreset(config.theme)
       const custom = hasCustomTokenOverrides(config.theme)
-      config.theme = custom ? buildThemeForPreset(activePreset) : buildThemeForPreset('ember')
+      config.theme = custom ? buildThemeForPreset(activePreset) : buildThemeForPreset('cekcok')
       applyThemeToDocument(config.theme)
       drawPaletteDrawer()
       updatePaletteTrigger()
@@ -2765,7 +2807,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 function drawUpdateUi(): void {
-  const version = boot?.appVersion || '0.2.2'
+  const version = boot?.appVersion || '0.3.0'
   const railBtn = el<HTMLButtonElement>('rail-update-btn')
   if (railBtn) {
     railBtn.disabled = updateChecking || updateInstalling
@@ -3277,8 +3319,16 @@ function mountShell(): void {
       <div class="shell">
         <aside class="rail" aria-label="Launcher navigation">
           <div class="wordmark" data-tauri-drag-region aria-label="cekcokGG — forked from VODKA">
-            <span class="wordmark-name" data-tauri-drag-region>cekcokGG</span>
-            <span class="wordmark-by" data-tauri-drag-region>forked VODKA</span>
+            <div class="wordmark-brand" data-tauri-drag-region>
+              <div class="wordmark-emblem" data-tauri-drag-region>
+                <img class="wordmark-logo" src="${brandLogoUrl}" alt="cekcokGG" width="38" height="38" draggable="false">
+              </div>
+              <div class="wordmark-text" data-tauri-drag-region>
+                <span class="wordmark-name" data-tauri-drag-region>cekcok<em>GG</em></span>
+                <span class="wordmark-by" data-tauri-drag-region>forked VODKA</span>
+              </div>
+            </div>
+            <div class="wordmark-divider" aria-hidden="true"></div>
           </div>
           <nav class="rail-nav" role="tablist" aria-orientation="vertical" aria-label="Primary views">
             ${TABS.map(
@@ -3307,7 +3357,7 @@ function mountShell(): void {
               </button>
             </div>
             <button type="button" class="rail-update-btn" id="rail-update-btn" data-action="check-update" title="Check for updates (GitHub, mirror git.gtahub.st)">
-              <span class="rail-update-ver">v0.2.2</span>
+              <span class="rail-update-ver">v0.3.0</span>
               <span class="rail-update-label">Check updates</span>
             </button>
           </div>

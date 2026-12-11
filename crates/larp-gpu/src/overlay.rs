@@ -215,9 +215,10 @@ impl Look {
 }
 
 /// Theme palette for all in-game overlays (F9 performance HUD, F10 settings
-/// menu, and pipeline compilation banner). Mirrors the VODKA launcher's CSS
-/// design tokens (`launcher/src/theme.css`), defaulting to **Ember** (dark
-/// volcanic charcoal & orange) and overridable via `LARP_OVERLAY_THEME`.
+/// menu, and pipeline compilation banner). Mirrors the cekcokGG launcher's CSS
+/// design tokens (`launcher/src/theme.css`), defaulting to **cekcokGG** (deep
+/// volcanic obsidian glass, molten ember orange, electric vice cyan, and vice
+/// magenta flourish) and overridable via `LARP_OVERLAY_THEME`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct OverlayPalette {
     bg: [u8; 3],
@@ -230,13 +231,25 @@ struct OverlayPalette {
     fg_muted: [u8; 3],
     fg_subtle: [u8; 3],
     accent: [u8; 3],
+    accent_secondary: [u8; 3],
+    accent_tertiary: [u8; 3],
     ok: [u8; 3],
     warn: [u8; 3],
     danger: [u8; 3],
 }
 
 fn blend(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
+    let t = t.clamp(0.0, 1.0);
     std::array::from_fn(|i| (f32::from(a[i]) + (f32::from(b[i]) - f32::from(a[i])) * t).round().clamp(0.0, 255.0) as u8)
+}
+
+fn gradient3(a: [u8; 3], mid: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
+    let t = t.clamp(0.0, 1.0);
+    if t <= 0.52 {
+        blend(a, mid, t / 0.52)
+    } else {
+        blend(mid, b, (t - 0.52) / 0.48)
+    }
 }
 
 fn parse_hex_rgb(value: &str) -> Option<[u8; 3]> {
@@ -251,6 +264,45 @@ fn parse_hex_rgb(value: &str) -> Option<[u8; 3]> {
 }
 
 impl OverlayPalette {
+    /// Signature cekcokGG palette: volcanic obsidian glass, molten ember
+    /// orange primary, electric vice cyan secondary, and vice magenta accent.
+    const CEKCOK: Self = Self {
+        bg: [0x0a, 0x0a, 0x0e],
+        bg_elevated: [0x12, 0x12, 0x18],
+        surface: [0x19, 0x1a, 0x24],
+        surface_hover: [0x24, 0x26, 0x35],
+        border: [0x25, 0x28, 0x38],
+        border_strong: [0x3d, 0x42, 0x5c],
+        fg: [0xf6, 0xf7, 0xfb],
+        fg_muted: [0x9e, 0xa5, 0xba],
+        fg_subtle: [0x66, 0x6d, 0x85],
+        accent: [0xff, 0x6b, 0x2b],
+        accent_secondary: [0x00, 0xe5, 0xff],
+        accent_tertiary: [0xff, 0x2e, 0x93],
+        ok: [0x2e, 0xe6, 0xa6],
+        warn: [0xff, 0xb8, 0x30],
+        danger: [0xff, 0x4d, 0x6d],
+    };
+
+    /// Vice neon night palette: midnight violet, neon magenta & electric cyan.
+    const VICE: Self = Self {
+        bg: [0x0b, 0x09, 0x14],
+        bg_elevated: [0x14, 0x10, 0x22],
+        surface: [0x1d, 0x18, 0x30],
+        surface_hover: [0x29, 0x22, 0x42],
+        border: [0x2f, 0x27, 0x4a],
+        border_strong: [0x4c, 0x3f, 0x73],
+        fg: [0xf8, 0xf6, 0xff],
+        fg_muted: [0xb1, 0xa7, 0xcc],
+        fg_subtle: [0x75, 0x6b, 0x94],
+        accent: [0xff, 0x2e, 0x93],
+        accent_secondary: [0x00, 0xe5, 0xff],
+        accent_tertiary: [0xff, 0x6b, 0x2b],
+        ok: [0x2e, 0xe6, 0xa6],
+        warn: [0xff, 0xc8, 0x57],
+        danger: [0xff, 0x5c, 0x8a],
+    };
+
     const EMBER: Self = Self {
         bg: [0x0c, 0x0b, 0x0a],
         bg_elevated: [0x14, 0x12, 0x10],
@@ -262,6 +314,8 @@ impl OverlayPalette {
         fg_muted: [0xa8, 0x9f, 0x96],
         fg_subtle: [0x73, 0x6a, 0x62],
         accent: [0xf9, 0x73, 0x16],
+        accent_secondary: [0xf9, 0x73, 0x16],
+        accent_tertiary: [0xfb, 0x92, 0x3c],
         ok: [0x4a, 0xde, 0x80],
         warn: [0xfb, 0xbf, 0x24],
         danger: [0xf8, 0x71, 0x71],
@@ -278,6 +332,8 @@ impl OverlayPalette {
         fg_muted: [0xa3, 0xa3, 0xa3],
         fg_subtle: [0x6e, 0x6e, 0x6e],
         accent: [0xf5, 0xf5, 0xf5],
+        accent_secondary: [0xd4, 0xd4, 0xd4],
+        accent_tertiary: [0xa3, 0xa3, 0xa3],
         ok: [0x7f, 0xa6, 0x8a],
         warn: [0xbf, 0xa0, 0x6c],
         danger: [0xbf, 0x75, 0x75],
@@ -294,6 +350,8 @@ impl OverlayPalette {
         fg_muted: [0x52, 0x50, 0x4c],
         fg_subtle: [0x82, 0x7f, 0x78],
         accent: [0x14, 0x14, 0x13],
+        accent_secondary: [0x29, 0x28, 0x26],
+        accent_tertiary: [0x52, 0x50, 0x4c],
         ok: [0x3f, 0x6b, 0x4b],
         warn: [0x8f, 0x6c, 0x2e],
         danger: [0x94, 0x3d, 0x3d],
@@ -310,6 +368,8 @@ impl OverlayPalette {
         fg_muted: [0xa1, 0xa1, 0xaa],
         fg_subtle: [0x71, 0x71, 0x7a],
         accent: [0xf4, 0xf4, 0xf6],
+        accent_secondary: [0xd4, 0xd4, 0xd8],
+        accent_tertiary: [0xa1, 0xa1, 0xaa],
         ok: [0x7e, 0xa6, 0x8d],
         warn: [0xc2, 0xa4, 0x6e],
         danger: [0xc2, 0x78, 0x7c],
@@ -326,6 +386,8 @@ impl OverlayPalette {
         fg_muted: [0x4a, 0x4a, 0x48],
         fg_subtle: [0x72, 0x72, 0x6f],
         accent: [0x1a, 0x1a, 0x1a],
+        accent_secondary: [0x33, 0x33, 0x32],
+        accent_tertiary: [0x5a, 0x5a, 0x57],
         ok: [0x38, 0x61, 0x44],
         warn: [0x87, 0x64, 0x28],
         danger: [0x8c, 0x38, 0x38],
@@ -342,6 +404,8 @@ impl OverlayPalette {
         fg_muted: [0xc2, 0xc2, 0xc2],
         fg_subtle: [0x80, 0x80, 0x80],
         accent: [0xff, 0xff, 0xff],
+        accent_secondary: [0xff, 0xff, 0xff],
+        accent_tertiary: [0xc2, 0xc2, 0xc2],
         ok: [0xff, 0xff, 0xff],
         warn: [0xb8, 0xb8, 0xb8],
         danger: [0xff, 0xff, 0xff],
@@ -349,6 +413,8 @@ impl OverlayPalette {
 
     fn from_preset(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
+            "cekcok" | "cekcokgg" => Some(Self::CEKCOK),
+            "vice" => Some(Self::VICE),
             "ember" => Some(Self::EMBER),
             "obsidian" => Some(Self::OBSIDIAN),
             "paper" => Some(Self::PAPER),
@@ -360,7 +426,10 @@ impl OverlayPalette {
     }
 
     fn parse(spec: &str) -> Self {
-        let mut p = Self::EMBER;
+        let mut p = Self::CEKCOK;
+        let mut custom_secondary = false;
+        let mut custom_tertiary = false;
+        let mut custom_accent = false;
         for part in spec.split(';').map(str::trim).filter(|s| !s.is_empty()) {
             if let Some((key, val)) = part.split_once('=') {
                 if key.eq_ignore_ascii_case("preset") {
@@ -380,7 +449,18 @@ impl OverlayPalette {
                     "fg" => p.fg = rgb,
                     "fg-muted" => p.fg_muted = rgb,
                     "fg-subtle" => p.fg_subtle = rgb,
-                    "accent" => p.accent = rgb,
+                    "accent" => {
+                        p.accent = rgb;
+                        custom_accent = true;
+                    }
+                    "accent-secondary" | "cyan" => {
+                        p.accent_secondary = rgb;
+                        custom_secondary = true;
+                    }
+                    "accent-tertiary" | "magenta" => {
+                        p.accent_tertiary = rgb;
+                        custom_tertiary = true;
+                    }
                     "ok" => p.ok = rgb,
                     "warn" => p.warn = rgb,
                     "danger" => p.danger = rgb,
@@ -390,15 +470,32 @@ impl OverlayPalette {
                 p = preset;
             }
         }
+        // Preserve cekcokGG / Vice tri-tone gradient when overrides carry cekcok's signature pair.
+        if custom_accent && !custom_secondary && !custom_tertiary {
+            if p.bg == Self::CEKCOK.bg && p.accent == Self::CEKCOK.accent {
+                p.accent_secondary = Self::CEKCOK.accent_secondary;
+                p.accent_tertiary = Self::CEKCOK.accent_tertiary;
+            } else if p.bg == Self::VICE.bg && p.accent == Self::VICE.accent {
+                p.accent_secondary = Self::VICE.accent_secondary;
+                p.accent_tertiary = Self::VICE.accent_tertiary;
+            } else {
+                p.accent_secondary = p.accent;
+                p.accent_tertiary = blend(p.accent, p.fg, 0.22);
+            }
+        }
         p
     }
 
     fn selected_band(&self) -> [u8; 3] {
-        blend(self.surface, self.accent, 0.20)
+        blend(self.surface, self.accent, 0.16)
+    }
+
+    fn selected_edge(&self) -> [u8; 3] {
+        blend(self.border_strong, self.accent, 0.34)
     }
 
     fn text(&self) -> [u8; 3] {
-        blend(self.fg, self.fg_muted, 0.12)
+        blend(self.fg, self.fg_muted, 0.10)
     }
 }
 
@@ -409,15 +506,23 @@ fn palette() -> &'static OverlayPalette {
             .ok()
             .filter(|s| !s.trim().is_empty())
             .map(|s| OverlayPalette::parse(&s))
-            .unwrap_or(OverlayPalette::EMBER)
+            .unwrap_or(OverlayPalette::CEKCOK)
     })
 }
 
-pub(crate) fn accent_rgb() -> [u8; 3] {
+pub fn accent_rgb() -> [u8; 3] {
     palette().accent
 }
 
-pub(crate) fn ok_rgb() -> [u8; 3] {
+pub fn secondary_rgb() -> [u8; 3] {
+    palette().accent_secondary
+}
+
+pub fn tertiary_rgb() -> [u8; 3] {
+    palette().accent_tertiary
+}
+
+pub fn ok_rgb() -> [u8; 3] {
     palette().ok
 }
 
@@ -439,7 +544,7 @@ fn tone(t: Tone) -> [u8; 3] {
         Tone::Heading => p.fg,
         Tone::Text => p.text(),
         Tone::Dim => p.fg_muted,
-        Tone::Value => p.accent,
+        Tone::Value => p.accent_secondary,
         Tone::Fixed => p.warn,
         Tone::Now => p.ok,
         Tone::Later => p.warn,
@@ -500,7 +605,18 @@ fn raster(panel: &Panel, look: Look) -> Picture {
     let (width, height) = (px(w).max(1), px(h).max(1));
     let one = px(1).max(1);
     let mut pixels = vec![p.bg; (width * height) as usize];
-    let mut fill = |x0: u32, y0: u32, x1: u32, y1: u32, colour: [u8; 3]| {
+
+    // Subtle vertical obsidian-glass ambient gradient across the panel body.
+    let bg_top = blend(p.bg, p.bg_elevated, 0.55);
+    let h_denom = height.saturating_sub(1).max(1) as f32;
+    for y in 0..height {
+        let t = (y as f32 / h_denom).powf(0.85);
+        let row_col = blend(bg_top, p.bg, t);
+        let start = (y * width) as usize;
+        pixels[start..start + width as usize].fill(row_col);
+    }
+
+    let fill = |pixels: &mut [[u8; 3]], x0: u32, y0: u32, x1: u32, y1: u32, colour: [u8; 3]| {
         let (x0, x1) = (x0.min(width), x1.min(width));
         for y in y0..y1.min(height) {
             let row = (y * width) as usize;
@@ -509,12 +625,7 @@ fn raster(panel: &Panel, look: Look) -> Picture {
             }
         }
     };
-    if look.border {
-        fill(0, 0, width, one, p.border_strong);
-        fill(0, height - one, width, height, p.border_strong);
-        fill(0, 0, one, height, p.border_strong);
-        fill(width - one, 0, width, height, p.border_strong);
-    }
+
     let mut y = top(panel, &look);
     // Text, drawn once the bands are down: column, top before scaling, the
     // glyphs' size (1, or 2 for a head row's first span), text, colour.
@@ -524,50 +635,147 @@ fn raster(panel: &Panel, look: Look) -> Picture {
         let (y0, y1) = (px(y), px(y + rh));
         match &row.band {
             Band::Title => {
-                fill(one, y0, width - one, y1, p.bg_elevated);
-                fill(one, y1.saturating_sub(one), width - one, y1, p.border);
+                // Elevated obsidian header with subtle ember-to-cyan glass sheen.
+                let x0 = one;
+                let x1 = width.saturating_sub(one);
+                let span_w = x1.saturating_sub(x0).max(1) as f32;
+                let span_h = y1.saturating_sub(y0).max(1) as f32;
+                for py in y0..y1.min(height) {
+                    let ty = (py - y0) as f32 / span_h;
+                    let base = blend(p.bg_elevated, p.bg, ty * 0.28);
+                    let sheen = (1.0 - ty) * 0.085;
+                    let row_off = (py * width) as usize;
+                    for px_x in x0..x1.min(width) {
+                        let tx = (px_x - x0) as f32 / span_w;
+                        let tint = gradient3(p.accent, p.accent_tertiary, p.accent_secondary, tx);
+                        pixels[row_off + px_x as usize] = blend(base, tint, sheen);
+                    }
+                }
+                // Crisp bottom header divider with subtle ember-to-cyan tint.
+                let div_y0 = y1.saturating_sub(one);
+                for py in div_y0..y1.min(height) {
+                    let row_off = (py * width) as usize;
+                    for px_x in x0..x1.min(width) {
+                        let tx = (px_x - x0) as f32 / span_w;
+                        let grad = gradient3(p.accent, p.accent_tertiary, p.accent_secondary, tx);
+                        pixels[row_off + px_x as usize] = blend(p.border, grad, 0.24);
+                    }
+                }
             }
             Band::Selected => {
+                // Sleek inset selection pill with vertical ember-to-cyan edge bar & soft glow.
                 let left = px(look.margin / 2);
                 let right = width.saturating_sub(left);
-                fill(left, y0, right, y1, p.selected_band());
-                fill(left, y0, left + px(3).max(1), y1, p.accent);
+                let pad_y = one.min(y1.saturating_sub(y0) / 4);
+                let sy0 = y0 + pad_y;
+                let sy1 = y1.saturating_sub(pad_y).max(sy0 + one);
+                let bar_w = px(3).max(2);
+                let glow_w = px(8).max(4);
+                let pill_bg = p.selected_band();
+                let pill_edge = p.selected_edge();
+                let pill_h = sy1.saturating_sub(sy0).max(1) as f32;
+                let pill_w = right.saturating_sub(left).max(1) as f32;
+
+                for py in sy0..sy1.min(height) {
+                    let ty = (py - sy0) as f32 / pill_h;
+                    let edge_col = blend(p.accent, p.accent_secondary, ty);
+                    let row_off = (py * width) as usize;
+                    let is_cap = py < sy0 + one || py >= sy1.saturating_sub(one);
+                    for px_x in left..right.min(width) {
+                        let dx = px_x - left;
+                        let col = if dx < bar_w {
+                            edge_col
+                        } else if dx < bar_w + glow_w {
+                            let gt = 1.0 - (dx - bar_w) as f32 / glow_w as f32;
+                            blend(pill_bg, edge_col, gt * gt * 0.24)
+                        } else if is_cap {
+                            let tx = dx as f32 / pill_w;
+                            blend(pill_edge, p.border, tx * 0.65)
+                        } else {
+                            let tx = dx as f32 / pill_w;
+                            blend(pill_bg, p.surface, tx * 0.45)
+                        };
+                        pixels[row_off + px_x as usize] = col;
+                    }
+                }
+                // Soft chamfered right corners on the selection pill.
+                if right > left + bar_w + one && sy1 > sy0 + 2 * one {
+                    fill(&mut pixels, right - one, sy0, right, sy0 + one, p.bg);
+                    fill(&mut pixels, right - one, sy1 - one, right, sy1, p.bg);
+                }
             }
             Band::Rule => {
+                // Tapered obsidian hairline with subtle center accent sheen.
                 let line = px(y + rh / 2);
-                fill(px(look.margin), line, width - px(look.margin), line + one, p.border);
+                let x0 = px(look.margin);
+                let x1 = width.saturating_sub(x0);
+                let span_w = x1.saturating_sub(x0).max(1) as f32;
+                for py in line..(line + one).min(height) {
+                    let row_off = (py * width) as usize;
+                    for px_x in x0..x1.min(width) {
+                        let tx = (px_x - x0) as f32 / span_w;
+                        let fade = (1.0 - ((tx - 0.5) * 2.0).abs().powf(1.8)).clamp(0.18, 1.0);
+                        let tint = blend(p.border, p.border_strong, fade * 0.45);
+                        pixels[row_off + px_x as usize] = blend(p.bg, tint, fade);
+                    }
+                }
             }
             Band::Bars(bars) => {
-                // A baseline, and the bars standing on it in slots of three
-                // (two of bar, one of gap) before scaling.
+                // Recessed telemetry graph track with subtle 50% reference line & bright bar caps.
                 let (left, right) = (look.margin, w - look.margin);
                 let base = y + rh - 1;
-                fill(px(left), px(base), px(right), y1, p.border);
+                let track_bg = blend(p.bg, p.surface, 0.42);
+                fill(&mut pixels, px(left), y0, px(right), px(base), track_bg);
+                let mid_y = px(y + rh / 2);
+                fill(&mut pixels, px(left), mid_y, px(right), (mid_y + one).min(height), blend(track_bg, p.border, 0.55));
+                fill(&mut pixels, px(left), px(base), px(right), y1, p.border_strong);
                 let shown = bars.len().min(((right - left) / 3) as usize);
                 let mut x = right - shown as u32 * 3;
                 for &(tall, tone_of) in &bars[bars.len() - shown..] {
                     let bar = (u32::from(tall) * (rh - 2) / 255).max(u32::from(tall > 0));
-                    fill(px(x), px(base - bar), px(x + 2), px(base), tone(tone_of));
+                    let col = tone(tone_of);
+                    let bx0 = px(x);
+                    let bx1 = px(x + 2);
+                    let by0 = px(base - bar);
+                    let by1 = px(base);
+                    let cap_y1 = (by0 + one).min(by1);
+                    fill(&mut pixels, bx0, by0, bx1, by1, blend(col, p.bg, 0.18));
+                    fill(&mut pixels, bx0, by0, bx1, cap_y1, blend(col, p.fg, 0.32));
                     x += 3;
                 }
                 y += rh;
                 continue;
             }
             Band::Meter { parts, mark, thick } => {
+                // Sleek recessed meter track with subtle specular top highlight on filled segments.
                 let (left, right) = (px(look.margin), px(w - look.margin));
-                let (top, bottom) = (px(y + 1), px(y + 1 + u32::from(*thick)));
-                let bottom = bottom.max(top + 1);
-                fill(left, top, right, bottom, p.surface);
+                let (top_y, bottom_y) = (px(y + 1), px(y + 1 + u32::from(*thick)));
+                let bottom_y = bottom_y.max(top_y + 1);
+                let track = blend(p.bg, p.surface, 0.72);
+                fill(&mut pixels, left, top_y, right, bottom_y, track);
+                if bottom_y > top_y + one {
+                    fill(&mut pixels, left, top_y, right, top_y + one, blend(track, p.bg, 0.35));
+                }
                 let along = |at: u64| left + (at * u64::from(right - left) / u64::from(u16::MAX)) as u32;
                 let mut at = 0u64;
                 for &(len, colour) in parts {
                     let next = (at + u64::from(len)).min(u64::from(u16::MAX));
-                    fill(along(at), top, along(next), bottom, colour);
+                    let sx0 = along(at);
+                    let sx1 = along(next);
+                    if sx1 > sx0 {
+                        let split = top_y + (bottom_y - top_y) / 2;
+                        if split > top_y {
+                            fill(&mut pixels, sx0, top_y, sx1, split, blend(colour, p.fg, 0.14));
+                            fill(&mut pixels, sx0, split, sx1, bottom_y, colour);
+                        } else {
+                            fill(&mut pixels, sx0, top_y, sx1, bottom_y, colour);
+                        }
+                    }
                     at = next;
                 }
                 if let Some(mark) = mark {
-                    let x = along(u64::from(*mark)).min(right - one);
-                    fill(x, y0, x + one, y1, p.fg);
+                    let x = along(u64::from(*mark)).min(right.saturating_sub(one));
+                    fill(&mut pixels, x, y0, x + one, y1, p.fg);
                 }
                 y += rh;
                 continue;
@@ -589,9 +797,63 @@ fn raster(panel: &Panel, look: Look) -> Picture {
         }
         y += rh;
     }
+
     if look.border {
-        let stripe = px(2).max(1);
-        fill(one, one, width.saturating_sub(one), (one + stripe).min(height), p.accent);
+        // Outer metallic obsidian frame + subtle inner highlight bevel.
+        let inner = blend(p.bg_elevated, p.border_strong, 0.35);
+        fill(&mut pixels, 0, 0, width, one, p.border_strong);
+        fill(&mut pixels, 0, height.saturating_sub(one), width, height, p.border_strong);
+        fill(&mut pixels, 0, 0, one, height, p.border_strong);
+        fill(&mut pixels, width.saturating_sub(one), 0, width, height, p.border_strong);
+        if width > 4 * one && height > 4 * one {
+            fill(&mut pixels, one, height - 2 * one, width - one, height - one, inner);
+            fill(&mut pixels, one, one, 2 * one, height - one, inner);
+            fill(&mut pixels, width - 2 * one, one, width - one, height - one, inner);
+        }
+
+        // Signature 3px Ember -> Vice Magenta -> Electric Cyan top accent bar + soft 1px glow under it.
+        let stripe = px(3).max(2);
+        let x0 = one;
+        let x1 = width.saturating_sub(one);
+        let span_w = x1.saturating_sub(x0).max(1) as f32;
+        for py in one..(one + stripe).min(height) {
+            let row_off = (py * width) as usize;
+            for px_x in x0..x1.min(width) {
+                let tx = (px_x - x0) as f32 / span_w;
+                pixels[row_off + px_x as usize] = gradient3(p.accent, p.accent_tertiary, p.accent_secondary, tx);
+            }
+        }
+        let glow_y0 = one + stripe;
+        for py in glow_y0..(glow_y0 + one).min(height) {
+            let row_off = (py * width) as usize;
+            for px_x in x0..x1.min(width) {
+                let tx = (px_x - x0) as f32 / span_w;
+                let grad = gradient3(p.accent, p.accent_tertiary, p.accent_secondary, tx);
+                let under = pixels[row_off + px_x as usize];
+                pixels[row_off + px_x as usize] = blend(under, grad, 0.26);
+            }
+        }
+
+        // Crisp cyber corner accents (ember left, cyan right) + clean dark chamfer pixels.
+        let tick = px(10).min(width / 6);
+        if tick > one {
+            fill(&mut pixels, 0, 0, tick, one, p.accent);
+            fill(&mut pixels, 0, 0, one, tick.min(height / 4), p.accent);
+            fill(&mut pixels, width.saturating_sub(tick), 0, width, one, p.accent_secondary);
+            fill(&mut pixels, width.saturating_sub(one), 0, width, tick.min(height / 4), p.accent_secondary);
+            // Bottom subtle corner brackets.
+            let b_tick = px(6).min(width / 8);
+            fill(&mut pixels, 0, height - one, b_tick, height, blend(p.border_strong, p.accent, 0.45));
+            fill(&mut pixels, width.saturating_sub(b_tick), height - one, width, height, blend(p.border_strong, p.accent_secondary, 0.45));
+        }
+        // Subtle 1px dark chamfer on all 4 outer corner pixels for a softer silhouette.
+        if width > 4 && height > 4 {
+            let chamfer = blend(p.bg, p.border, 0.40);
+            pixels[0] = chamfer;
+            pixels[(width - 1) as usize] = chamfer;
+            pixels[((height - 1) * width) as usize] = chamfer;
+            pixels[((height - 1) * width + width - 1) as usize] = chamfer;
+        }
     }
     for (column, top, big, text, colour) in texts {
         for (i, c) in text.chars().enumerate() {
@@ -943,10 +1205,13 @@ mod theme_tests {
 
     #[test]
     fn overlay_palette_parses_presets_and_token_overrides() {
+        assert_eq!(OverlayPalette::parse("cekcok"), OverlayPalette::CEKCOK);
+        assert_eq!(OverlayPalette::parse("cekcokGG"), OverlayPalette::CEKCOK);
+        assert_eq!(OverlayPalette::parse("vice"), OverlayPalette::VICE);
         assert_eq!(OverlayPalette::parse("ember"), OverlayPalette::EMBER);
         assert_eq!(OverlayPalette::parse("paper"), OverlayPalette::PAPER);
         assert_eq!(OverlayPalette::parse("ink"), OverlayPalette::INK);
-        assert_eq!(OverlayPalette::parse("unknown"), OverlayPalette::EMBER);
+        assert_eq!(OverlayPalette::parse("unknown"), OverlayPalette::CEKCOK);
 
         let custom = OverlayPalette::parse("obsidian;accent=#ff5500;bg=#101010;ok=#00ff88");
         assert_eq!(custom.bg, [0x10, 0x10, 0x10]);

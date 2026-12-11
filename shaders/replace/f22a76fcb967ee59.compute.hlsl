@@ -604,7 +604,7 @@ void comp_main()
                 }
                 float _929 = _658 * _658;
                 // The walks' iteration cap s32 = T5 +0x1c0 byte 0x78 (`s_buffer_load_dword` at 0x608), which the title sets to 0xFFFF.
-                uint _cap = asuint(asfloat(uint3(_587, _587, heap_ByteAddressBuffer(view_T5_1c0).Load<uint>(((min((base_T5_1c0 + 112u), 2147483584u) >> 2u) + 2u) * 4 + 0))).z);
+                uint _cap = min(asuint(asfloat(uint3(_587, _587, heap_ByteAddressBuffer(view_T5_1c0).Load<uint>(((min((base_T5_1c0 + 112u), 2147483584u) >> 2u) + 2u) * 4 + 0))).z), 24u); // RT candidate cap (was 0xFFFF)
                 uint _979 = 1992u + shift_T4_380;
                 float _987 = asfloat(heap_ByteAddressBuffer(view_T4_380).Load<uint>(_979));
                 uint _993 = (_659 >> 23u) & 255u;

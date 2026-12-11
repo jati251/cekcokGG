@@ -173,13 +173,15 @@ pub fn start_ultrawide(game_dir: Option<&Path>) {
     }
 }
 
-/// The Resolution option's size (`LARP_RESOLUTION`) when the title's own
-/// mode list does not have it (the 16:10 sizes): those need
-/// [`larp_ultrawide`]'s any-resolution patches, which this then starts
-/// with that size whatever the Ultrawide toggle says.
+/// The Resolution option's size (`LARP_RESOLUTION`, else `settings.ini`)
+/// when the title's own mode list does not have it (the 16:10 sizes and
+/// `1600x900`): those need [`larp_ultrawide`]'s any-resolution patches,
+/// which this then starts with that size whatever the Ultrawide toggle says.
 fn unlisted_resolution() -> Option<(u32, u32)> {
-    let text = std::env::var("LARP_RESOLUTION").ok()?;
-    let (w, h) = larp_game::settings::output_choice(&text)?;
+    let (w, h) = std::env::var("LARP_RESOLUTION")
+        .ok()
+        .and_then(|text| larp_game::settings::output_choice(&text))
+        .or_else(larp_hle::settings::output_size)?;
     (!larp_game::settings::title_lists(w, h)).then_some((w, h))
 }
 

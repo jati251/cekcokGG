@@ -34,7 +34,7 @@ pub enum Target {
     /// 2 on with boost.
     Reflex,
     /// What answers the title's upscaler (`larp_gpu::dlss`): 0 the
-    /// title's own, 1 DLSS, 2 FSR.
+    /// title's own, 1 DLSS, 2 FSR, 3 XeSS.
     Upscaler,
     /// The upscaled picture's sharpening (`larp_gpu::sharpen`): 0 off
     /// to 1.
@@ -47,7 +47,7 @@ pub enum Target {
     /// The pictures frame generation makes to each of the title's frames
     /// (`larp_gpu::dlssfg`): 0 none, 1 to 3.
     FrameGeneration,
-    /// What generates them (`larp_gpu::dlssfg`): 1 DLSS, 2 FSR.
+    /// What generates them (`larp_gpu::dlssfg`): 1 DLSS, 2 FSR, 3 XeSS.
     FrameGenerator,
     /// The levels below the title's choice every streamed texture is asked
     /// for (`larp_gpu::cardmem` `ask_texture_drop`): 0 to 2.
@@ -267,10 +267,12 @@ pub struct Setting {
 
 impl Setting {
     /// Whether the option is given at the launch alone, by its environment
-    /// variable: the output size, which the launcher passes through
-    /// `LARP_RESOLUTION` instead of writing into `settings.ini`.
+    /// variable, rather than `settings.ini` and the F10 menu.
+    ///
+    /// Resolution is now exposed in `settings.ini` and F10 (`When::Start`,
+    /// taking effect on the next launch while `LARP_RESOLUTION` still wins).
     pub const fn at_launch(&self) -> bool {
-        matches!(self.target, Target::OutputSize { .. })
+        false
     }
 }
 
@@ -343,18 +345,28 @@ const fn untested(
 /// fields (the layer's swap chain is not an HDR one).
 pub const SETTINGS: &[Setting] = &[
     Setting {
+        key: "display_mode",
+        page: Page::Picture,
+        label: "Window mode",
+        about: "Borderless: fills the whole monitor with Direct Flip and instant Alt+Tab (default). Windowed: standard movable window with a frame. Alt+Enter toggles while playing.",
+        target: Target::DisplayMode,
+        choices: &[c("borderless", 1.0), c("windowed", 0.0)],
+        when: When::Now,
+        env: Some("LARP_DISPLAY_MODE"),
+    },
+    Setting {
         key: "resolution",
         page: Page::Picture,
         label: "Resolution",
-        about: "Output size the title renders at: its window, its back buffers and the targets sized from the output (the render size is a part of it).",
+        about: "Output size (16:9 & 16:10): window, back buffers and render targets. Saves to settings.ini for next start; LARP_RESOLUTION wins.",
         // video.resolutionFullscreen: frame_settings_fill_device_cfg copies
         // it into the device config and takes the mode of that size from
         // the title's own fixed list ([`TITLE_SIZES`]; one not in it
         // becomes a listed one there, while the frame resets take the
         // setting as it is). rdev_init makes the window and the back
         // buffers at the config's size, once; nothing makes the back
-        // buffers again for a changed size. The 16:10 sizes are not in
-        // that list: `apps/larp` starts `larp-ultrawide`'s any-resolution
+        // buffers again for a changed size. Unlisted sizes (16:10 and
+        // 1600x900): `apps/larp` starts `larp-ultrawide`'s any-resolution
         // patches for them, which put the size in the list and give the
         // camera, the UI and the render pools its aspect.
         target: Target::OutputSize { width_at: 0x654, height_at: 0x658 },
@@ -367,21 +379,12 @@ pub const SETTINGS: &[Setting] = &[
             c("1920x1080", size(1920, 1080)),
             c("1680x1050", size(1680, 1050)),
             c("1664x936", size(1664, 936)),
+            c("1600x900", size(1600, 900)),
             c("1280x800", size(1280, 800)),
             c("1280x720", size(1280, 720)),
         ],
         when: When::Start("the title makes its window and back buffers at this size once, at start"),
         env: Some("LARP_RESOLUTION"),
-    },
-    Setting {
-        key: "display_mode",
-        page: Page::Picture,
-        label: "Window mode",
-        about: "Borderless: fills the whole monitor with Direct Flip and instant Alt+Tab (default). Windowed: standard movable window with a frame. Alt+Enter toggles while playing.",
-        target: Target::DisplayMode,
-        choices: &[c("borderless", 1.0), c("windowed", 0.0)],
-        when: When::Now,
-        env: Some("LARP_DISPLAY_MODE"),
     },
     Setting {
         key: "hdr",
@@ -818,13 +821,17 @@ mod tests {
             let (w, h) = size_of(c.value);
             assert_eq!(c.text, format!("{w}x{h}"));
             assert_eq!(output_choice(&c.text.to_uppercase()), Some((w, h)));
-            // Every size the title does not list is 16:10, inside
+            // Every size the title does not list is 16:9 or 16:10, inside
             // larp-ultrawide's range (640-7680 x 360-4320).
             if !title_lists(w, h) {
-                assert_eq!(w * 10, h * 16, "{w}x{h}");
+                assert!(w * 10 == h * 16 || w * 9 == h * 16, "{w}x{h}");
                 assert!((640..=7680).contains(&w) && (360..=4320).contains(&h));
             }
         }
+        assert!(!def.at_launch());
+        assert_eq!(output_choice("1600x900"), Some((1600, 900)));
+        assert_eq!(ui_plane(1600, 900), (3840, 2160));
+        assert!(lines(def.about, 74) <= 2, "resolution about: {}", def.about);
         assert_eq!(ui_plane(2560, 1600), (3840, 2400));
         assert_eq!(ui_plane(1920, 1200), (3840, 2400));
         assert_eq!(ui_plane(3840, 2400), (3840, 2400));
@@ -859,6 +866,69 @@ mod tests {
             assert_eq!(s.env, Some(format!("LARP_{}", key.to_ascii_uppercase()).as_str()), "{key}");
             assert!(s.about.starts_with("Experimental"), "{key}");
             assert!(lines(s.about, 74) <= 2, "{key}: {}", s.about);
+        }
+    }
+
+    #[test]
+    fn handheld_choice_tables_stay_sorted_and_complete() {
+        let find_setting = |key: &str| {
+            SETTINGS
+                .iter()
+                .find(|s| s.key == key)
+                .unwrap_or_else(|| panic!("missing setting `{key}`"))
+        };
+        let assert_sorted = |key: &str| {
+            let def = find_setting(key);
+            for pair in def.choices.windows(2) {
+                assert!(
+                    pair[0].value < pair[1].value,
+                    "{key} choices must be strictly sorted ascending: {:?} vs {:?}",
+                    pair[0],
+                    pair[1]
+                );
+            }
+        };
+        for sorted_key in [
+            "draw_scale",
+            "crowd_density",
+            "traffic_density",
+            "ssro_sample_count",
+            "vehicle_hd_count",
+            "water_reflection_res_x",
+            "water_reflection_res_y",
+        ] {
+            assert_sorted(sorted_key);
+        }
+
+        let expected: &[(&str, &str, f64)] = &[
+            ("resolution", "1920x1080", size(1920, 1080)),
+            ("upscaler", "xess", 3.0),
+            ("upscaler_mode", "performance", 0.5),
+            ("frame_generator", "xess", 3.0),
+            ("frame_generation", "2x", 1.0),
+            ("texture_detail", "2 levels down", 2.0),
+            ("draw_scale", "50%", 0.50),
+            ("draw_scale", "60%", 0.60),
+            ("crowd_density", "40%", 0.40),
+            ("traffic_density", "40%", 0.40),
+            ("ssro_sample_count", "1", 1.0),
+            ("vehicle_hd_count", "1", 1.0),
+            ("water_reflection_res_x", "256", 256.0),
+            ("water_reflection_res_y", "128", 128.0),
+            ("shadow_long_shadows", "off", 0.0),
+        ];
+        for &(key, choice_text, expected_val) in expected {
+            let def = find_setting(key);
+            let choice = def
+                .choices
+                .iter()
+                .find(|c| c.text == choice_text)
+                .unwrap_or_else(|| panic!("setting `{key}` missing choice `{choice_text}`"));
+            assert!(
+                (choice.value - expected_val).abs() < 1e-6,
+                "setting `{key}` choice `{choice_text}` expected {expected_val}, got {}",
+                choice.value
+            );
         }
     }
 }

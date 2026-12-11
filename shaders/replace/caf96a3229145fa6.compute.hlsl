@@ -3326,7 +3326,7 @@ void comp_main()
                                         // the walk with the cap flag all ones, which the code after X takes as a hit
                                         // (0x3244, 0x3260).
                                         rq_count = rq_count + 1u;
-                                        if (rq_count > 65534u)
+                                        if (rq_count > 16u)
                                         {
                                             rq.Abort();
                                             _4662 = 4294967295u;

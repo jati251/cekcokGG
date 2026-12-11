@@ -13,6 +13,11 @@ use tauri::{AppHandle, Emitter};
 use tempfile::NamedTempFile;
 use zip::ZipArchive;
 
+use crate::{
+    config::LaunchOptions,
+    settings::{DEFAULT, Values},
+};
+
 const MAX_DOWNLOAD: u64 = 512 * 1024 * 1024;
 const MAX_MEMBER: u64 = 192 * 1024 * 1024;
 
@@ -560,6 +565,190 @@ fn install_one(
     commit(&dir, staged)
 }
 
+fn is_truthy(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "on" | "yes"
+    )
+}
+
+fn setting_value<'a>(settings: &'a Values, key: &str) -> Option<&'a str> {
+    settings
+        .get(key)
+        .map(|v| v.trim())
+        .filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case(DEFAULT))
+}
+
+/// Determines which runtime package IDs in [`PACKAGES`] are required for the
+/// selected launch options and `settings.ini` values.
+pub fn required_component_ids(
+    launch: &LaunchOptions,
+    settings_values: &Values,
+) -> Vec<&'static str> {
+    let mut need = [false; PACKAGES.len()];
+    let mut mark = |id: &str| {
+        if let Some(idx) = PACKAGES.iter().position(|pkg| pkg.id == id) {
+            need[idx] = true;
+        }
+    };
+
+    let is_handheld = launch.console.eq_ignore_ascii_case("handheld");
+
+    // Core runtimes always required by cekcokgg.exe (Agility SDK D3D12Core.dll + SDL3.dll).
+    mark("agility");
+    mark("sdl");
+
+    // Upscaler selection (default: Intel XeSS under Handheld, NVIDIA DLSS elsewhere).
+    let upscaler = setting_value(settings_values, "upscaler").map(str::to_ascii_lowercase);
+    let explicit_dlss_upscaler = matches!(upscaler.as_deref(), Some("dlss" | "1"));
+    match upscaler.as_deref() {
+        Some("off" | "0") => {}
+        Some("fsr" | "2") => mark("fsr"),
+        Some("xess" | "3") => mark("xess"),
+        Some("dlss" | "1") => mark("dlss"),
+        None if is_handheld => mark("xess"),
+        None => mark("dlss"),
+        Some(_) if is_handheld => mark("xess"),
+        Some(_) => mark("dlss"),
+    }
+
+    // Optional DLSS Ray Reconstruction denoiser.
+    if (!is_handheld || explicit_dlss_upscaler)
+        && setting_value(settings_values, "ray_reconstruction").is_some_and(is_truthy)
+    {
+        mark("dlss");
+        mark("dlss-rr");
+    }
+
+    // Optional DLSS INT8 Accelerator.
+    if (!is_handheld || explicit_dlss_upscaler)
+        && !launch.dlss_int8.trim().is_empty()
+        && !launch.dlss_int8.trim().eq_ignore_ascii_case("off")
+    {
+        mark("dlss");
+        mark("dlss-int8");
+    }
+
+    // Frame Generation & Frame Generator selection.
+    let fg_setting = setting_value(settings_values, "frame_generation").map(str::to_ascii_lowercase);
+    let fg_explicitly_off = matches!(
+        fg_setting.as_deref(),
+        Some("0" | "off" | "false" | "no")
+    );
+    let fg_active = fg_setting.is_some() && !fg_explicitly_off;
+    let fg_backend = setting_value(settings_values, "frame_generator").map(str::to_ascii_lowercase);
+    let needs_mfg = launch.use_mfg_unlocker && launch.mfg_unlocker.as_os_str().is_empty();
+    match fg_backend.as_deref() {
+        Some("dlss" | "1") => {
+            mark("dlss");
+            mark("streamline");
+            if needs_mfg {
+                mark("mfg");
+            }
+        }
+        Some("fsr" | "2") => mark("fsr"),
+        Some("xess" | "3") => mark("xess"),
+        _ if is_handheld => {
+            if explicit_dlss_upscaler {
+                if fg_active {
+                    mark("dlss");
+                    mark("streamline");
+                    if needs_mfg {
+                        mark("mfg");
+                    }
+                }
+            } else if !fg_explicitly_off {
+                mark("xess");
+            }
+        }
+        _ if fg_active => {
+            mark("dlss");
+            mark("streamline");
+            if needs_mfg {
+                mark("mfg");
+            }
+        }
+        _ => {}
+    }
+
+    PACKAGES
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, pkg)| need[idx].then_some(pkg.id))
+        .collect()
+}
+
+fn dir_has_package_dlls(dir: &Path, package: &Package) -> bool {
+    let mut has_dll = false;
+    for member in package.members {
+        if member.name.to_ascii_lowercase().ends_with(".dll") {
+            has_dll = true;
+            if !dir.join(member.name).is_file() {
+                return false;
+            }
+        }
+    }
+    if has_dll {
+        true
+    } else {
+        package.members.iter().all(|m| dir.join(m.name).is_file())
+    }
+}
+
+/// Fast-path check: returns `true` when all required DLLs for `id` already exist
+/// under `root` (or `game_dir/bin` for non-core runtimes).
+pub fn is_package_present(root: &Path, game_dir: &Path, id: &str) -> bool {
+    let Ok(package) = lookup(id) else {
+        return false;
+    };
+    if dir_has_package_dlls(&root.join(package.folder), package) {
+        return true;
+    }
+    if !matches!(package.id, "agility" | "sdl") && !game_dir.as_os_str().is_empty() {
+        return dir_has_package_dlls(&game_dir.join("bin").join(package.folder), package);
+    }
+    false
+}
+
+/// Filters `required` to only the package IDs whose DLLs are currently missing.
+pub fn missing_required(
+    root: &Path,
+    game_dir: &Path,
+    required: &[&'static str],
+) -> Vec<&'static str> {
+    required
+        .iter()
+        .copied()
+        .filter(|id| !is_package_present(root, game_dir, id))
+        .collect()
+}
+
+/// Downloads and verifies only the specified package IDs, emitting `runtime-progress`
+/// events for each package.
+pub fn install_many(app: &AppHandle, root: &Path, ids: &[&str]) -> Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let client = Client::builder()
+        .https_only(true)
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(900))
+        .user_agent("LARP Launcher/0.1")
+        .build()?;
+    let mut errors = Vec::new();
+    for &id in ids {
+        let package = lookup(id)?;
+        let current = status(root, package);
+        if current.status != State::Verified
+            && let Err(error) = install_one(app, &client, root, package, &current)
+        {
+            errors.push(format!("{}: {error:#}", package.title));
+        }
+    }
+    ensure!(errors.is_empty(), "{}", errors.join("\n"));
+    Ok(())
+}
+
 pub fn install(app: &AppHandle, root: &Path, id: Option<&str>) -> Result<()> {
     let client = Client::builder()
         .https_only(true)
@@ -661,5 +850,140 @@ mod tests {
         assert!(stage("modified".as_bytes(), temp.path(), &member).is_err());
         assert_eq!(fs::read_to_string(old).unwrap(), "original");
         assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn required_component_ids_for_default_settings() {
+        let launch = LaunchOptions::default();
+        let settings = Values::new();
+        assert_eq!(
+            required_component_ids(&launch, &settings),
+            vec!["agility", "sdl", "dlss"]
+        );
+    }
+
+    #[test]
+    fn required_component_ids_for_dlss_and_frame_generation() {
+        let mut launch = LaunchOptions::default();
+        let settings = Values::from([
+            ("upscaler".into(), "dlss".into()),
+            ("frame_generation".into(), "2x".into()),
+            ("frame_generator".into(), "dlss".into()),
+        ]);
+        assert_eq!(
+            required_component_ids(&launch, &settings),
+            vec!["agility", "sdl", "dlss", "streamline", "mfg"]
+        );
+
+        // Default frame_generator with frame_generation enabled also selects DLSS FG.
+        let default_gen = Values::from([("frame_generation".into(), "3x".into())]);
+        assert_eq!(
+            required_component_ids(&launch, &default_gen),
+            vec!["agility", "sdl", "dlss", "streamline", "mfg"]
+        );
+
+        // Disabling MFG-Unlocker omits the mfg package while keeping Streamline.
+        launch.use_mfg_unlocker = false;
+        assert_eq!(
+            required_component_ids(&launch, &settings),
+            vec!["agility", "sdl", "dlss", "streamline"]
+        );
+    }
+
+    #[test]
+    fn required_component_ids_for_fsr_and_frame_generation() {
+        let launch = LaunchOptions::default();
+        let settings = Values::from([
+            ("upscaler".into(), "fsr".into()),
+            ("frame_generation".into(), "2x".into()),
+            ("frame_generator".into(), "fsr".into()),
+        ]);
+        assert_eq!(
+            required_component_ids(&launch, &settings),
+            vec!["agility", "sdl", "fsr"]
+        );
+    }
+
+    #[test]
+    fn required_component_ids_for_xess_and_frame_generation() {
+        let launch = LaunchOptions::default();
+        let settings = Values::from([
+            ("upscaler".into(), "xess".into()),
+            ("frame_generation".into(), "2x".into()),
+            ("frame_generator".into(), "xess".into()),
+        ]);
+        assert_eq!(
+            required_component_ids(&launch, &settings),
+            vec!["agility", "sdl", "xess"]
+        );
+    }
+
+    #[test]
+    fn required_component_ids_for_ray_reconstruction_and_dlss_int8() {
+        let launch = LaunchOptions {
+            dlss_int8: "m-int8".into(),
+            ..LaunchOptions::default()
+        };
+        let settings = Values::from([("ray_reconstruction".into(), "on".into())]);
+        assert_eq!(
+            required_component_ids(&launch, &settings),
+            vec!["agility", "sdl", "dlss", "dlss-rr", "dlss-int8"]
+        );
+    }
+
+    #[test]
+    fn missing_required_detects_only_absent_packages() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("bin");
+        let game = temp.path().join("game");
+        fs::create_dir_all(root.join("D3D12")).unwrap();
+        fs::write(root.join("D3D12").join("D3D12Core.dll"), b"dll").unwrap();
+        fs::write(root.join("SDL3.dll"), b"dll").unwrap();
+        fs::create_dir_all(game.join("bin").join("dlss")).unwrap();
+        fs::write(
+            game.join("bin").join("dlss").join("nvngx_dlss.dll"),
+            b"dll",
+        )
+        .unwrap();
+
+        let required = ["agility", "sdl", "dlss", "streamline", "mfg"];
+        assert_eq!(
+            missing_required(&root, &game, &required),
+            vec!["streamline", "mfg"]
+        );
+    }
+
+    #[test]
+    fn required_component_ids_for_handheld_defaults_to_xess_unless_dlss_chosen() {
+        let launch = LaunchOptions {
+            console: "handheld".into(),
+            ..LaunchOptions::default()
+        };
+        assert_eq!(
+            required_component_ids(&launch, &Values::new()),
+            vec!["agility", "sdl", "xess"]
+        );
+
+        // Auto frame_generator with frame_generation=2x under handheld still selects XeSS, not Streamline/MFG.
+        let auto_fg = Values::from([("frame_generation".into(), "2x".into())]);
+        assert_eq!(
+            required_component_ids(&launch, &auto_fg),
+            vec!["agility", "sdl", "xess"]
+        );
+
+        // Explicit DLSS upscaler under handheld selects NVIDIA DLSS (and Streamline/MFG when FG is on).
+        let explicit_dlss = Values::from([("upscaler".into(), "dlss".into())]);
+        assert_eq!(
+            required_component_ids(&launch, &explicit_dlss),
+            vec!["agility", "sdl", "dlss"]
+        );
+        let explicit_dlss_fg = Values::from([
+            ("upscaler".into(), "dlss".into()),
+            ("frame_generation".into(), "2x".into()),
+        ]);
+        assert_eq!(
+            required_component_ids(&launch, &explicit_dlss_fg),
+            vec!["agility", "sdl", "dlss", "streamline", "mfg"]
+        );
     }
 }

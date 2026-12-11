@@ -1070,43 +1070,18 @@ impl Shader {
         }
 
         let graphics = self.threads.is_none() || self.mesh.is_some();
-        if graphics {
-            // shortcut: every output is declared to depend on every input; the
-            // exact sets need a dependence pass. Drivers read this state.
-            let scalars = |els: &[SigElement]| {
-                els.iter()
-                    .filter_map(|e| e.row.map(|r| r * 4 + u32::from(e.col + e.cols)))
-                    .max()
-                    .unwrap_or(0)
-            };
-            let (ni, no) = (scalars(&self.inputs), scalars(&self.outputs));
-            let mut view = vec![ni, no];
-            // Mesh shaders have no inputs: then the primitive outputs' count.
-            if self.mesh.is_some() {
-                view.push(scalars(&self.prims));
-            }
-            for _ in 0..ni {
-                for k in 0..no.div_ceil(32) {
-                    let bits = (no - 32 * k).min(32);
-                    view.push(if bits == 32 {
-                        u32::MAX
-                    } else {
-                        (1 << bits) - 1
-                    });
-                }
-            }
-            // A geometry shader lists four streams: the other three have
-            // no outputs.
-            if self.geometry.is_some() {
-                view.extend([0, 0, 0]);
-            }
+        let in_to_out = if graphics {
+            let (view, deps) = self.view_id_state();
             let arr = self.m.array(view.len() as u32, self.t.i32);
             let elems: Vec<V> = view.iter().map(|&v| self.m.i32(v)).collect();
             let arr = self.m.aggregate(arr, &elems);
             let arr = self.m.md_value(arr);
             let view_node = self.m.md_node(vec![Some(arr)]);
             self.m.named_md("dx.viewIdState", vec![view_node]);
-        }
+            deps
+        } else {
+            Vec::new()
+        };
 
         let sigs = if graphics {
             let ins = self.signature_md(self.inputs.clone());
@@ -1259,6 +1234,7 @@ impl Shader {
             inputs: &self.inputs,
             outputs: &self.outputs,
             prims: &self.prims,
+            in_to_out: &in_to_out,
             mesh: self.mesh.map(|m| (m, self.lds_dwords * 4)),
             geometry: self.geometry.map(|g| g.max_vertices),
             bindings: &bindings,
@@ -1274,6 +1250,47 @@ impl Shader {
         }
         parts.extend([(b"PSV0", &psv0[..]), (b"HASH", &hash), (b"DXIL", &dxil)]);
         container::build(&parts)
+    }
+
+    /// Computes the exact `dx.viewIdState` metadata words and the underlying
+    /// per-input-scalar output dependency bitmasks (also written into `PSV0`).
+    fn view_id_state(&self) -> (Vec<u32>, Vec<u128>) {
+        let scalars = |els: &[SigElement]| {
+            els.iter()
+                .filter_map(|e| e.row.map(|r| r * 4 + u32::from(e.col + e.cols)))
+                .max()
+                .unwrap_or(0)
+        };
+        let (ni, no) = (scalars(&self.inputs), scalars(&self.outputs));
+        let mut view = vec![ni, no];
+        // Mesh shaders have no inputs: then the primitive outputs' count.
+        if self.mesh.is_some() {
+            view.push(scalars(&self.prims));
+        }
+        let deps = self.m.view_id_deps(&self.inputs, &self.outputs, ni, no);
+        let words_per_input = no.div_ceil(32);
+        for i in 0..ni as usize {
+            let mask = deps.get(i).copied().unwrap_or(0);
+            for k in 0..words_per_input {
+                let word = if k < 4 {
+                    (mask >> (32 * k)) as u32
+                } else {
+                    let bits = (no - 32 * k).min(32);
+                    if bits == 32 {
+                        u32::MAX
+                    } else {
+                        (1 << bits) - 1
+                    }
+                };
+                view.push(word);
+            }
+        }
+        // A geometry shader lists four streams: the other three have
+        // no outputs.
+        if self.geometry.is_some() {
+            view.extend([0, 0, 0]);
+        }
+        (view, deps)
     }
 
     /// The user-data buffer's annotation carries its size, known only now.
@@ -1450,5 +1467,284 @@ mod tests {
     #[test]
     fn shader_op_fast_path_matches_slow_path_bit_exact() {
         assert_eq!(build_shader(true), build_shader(false));
+    }
+
+    fn sig_el(name: &str, index: u32, kind: u8, interp: u8, row: u32, cols: u8) -> SigElement {
+        SigElement {
+            name: name.into(),
+            index,
+            kind,
+            comp: 9, // f32
+            interp,
+            row: Some(row),
+            col: 0,
+            cols,
+            usage: (1u8 << cols) - 1,
+            half: false,
+        }
+    }
+
+    fn load_in_f32(s: &mut Shader, block: usize, id: u32, row: V, col: u8) -> V {
+        let undef = s.m.undef(s.t.i32);
+        let args = [s.m.i32(id), row, s.m.i8(col), undef];
+        s.op(block, "loadInput.f32", Attr::ReadNone, s.t.f32, 4, &args)
+    }
+
+    fn store_out_f32(s: &mut Shader, block: usize, id: u32, row: V, col: u8, val: V) {
+        let args = [s.m.i32(id), row, s.m.i8(col), val];
+        s.op(block, "storeOutput.f32", Attr::NoUnwind, s.t.void, 5, &args);
+    }
+
+    fn validate_if_available(dxil: &[u8]) {
+        if let Ok(mut v) = crate::emit::validator::Validator::load(
+            crate::emit::validator::Validator::default_path().as_deref(),
+        ) {
+            let mut copy = dxil.to_vec();
+            v.validate(&mut copy)
+                .unwrap_or_else(|e| panic!("DXIL validation failed: {e}"));
+        }
+    }
+
+    #[test]
+    fn view_id_passthrough_sparse_and_psv0_exact() {
+        let mut s = Shader::new(false);
+        s.inputs.push(sig_el("TEXCOORD", 0, 0, 0, 0, 2));
+        s.outputs.push(sig_el("SV_Position", 0, 3, 4, 0, 4));
+        let b = s.entry;
+        let zero_i = s.m.i32(0);
+        let in0 = load_in_f32(&mut s, b, 0, zero_i, 0);
+        let in1 = load_in_f32(&mut s, b, 0, zero_i, 1);
+        let f0 = s.m.f32(0.0f32.to_bits());
+        let f1 = s.m.f32(1.0f32.to_bits());
+        store_out_f32(&mut s, b, 0, zero_i, 0, in0);
+        store_out_f32(&mut s, b, 0, zero_i, 1, in1);
+        store_out_f32(&mut s, b, 0, zero_i, 2, f0);
+        store_out_f32(&mut s, b, 0, zero_i, 3, f1);
+        s.m.terminate(b, Term::Ret);
+
+        let (view, deps) = s.view_id_state();
+        // Exact sparse masks: in0 -> out0 only, in1 -> out1 only (not 0b1111!).
+        assert_eq!(view, vec![2, 4, 0b0001, 0b0010]);
+        assert_eq!(deps, vec![0b0001, 0b0010]);
+
+        let dxbc = s.finish();
+        // Verify PSV0's trailing InputToOutputTable matches exact sparse masks.
+        let c = crate::dxbc::Container::parse(&dxbc).expect("parse dxbc");
+        let psv = c.part(crate::dxbc::FourCC::PSV0).expect("PSV0").data;
+        let tail: Vec<u32> = psv[psv.len() - 16..]
+            .chunks_exact(4)
+            .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
+            .collect();
+        assert_eq!(tail, vec![0b0001, 0b0010, 0, 0]);
+        validate_if_available(&dxbc);
+    }
+
+    #[test]
+    fn view_id_multi_input_arithmetic() {
+        let mut s = Shader::new(false);
+        s.inputs.push(sig_el("TEXCOORD", 0, 0, 0, 0, 2));
+        s.outputs.push(sig_el("SV_Position", 0, 3, 4, 0, 4));
+        let b = s.entry;
+        let zero_i = s.m.i32(0);
+        let in0 = load_in_f32(&mut s, b, 0, zero_i, 0);
+        let in1 = load_in_f32(&mut s, b, 0, zero_i, 1);
+        let sum = s.m.bin(b, Bin::Add, in0, in1);
+        let f0 = s.m.f32(0.0f32.to_bits());
+        let f1 = s.m.f32(1.0f32.to_bits());
+        store_out_f32(&mut s, b, 0, zero_i, 0, sum);
+        store_out_f32(&mut s, b, 0, zero_i, 1, in1);
+        store_out_f32(&mut s, b, 0, zero_i, 2, f0);
+        store_out_f32(&mut s, b, 0, zero_i, 3, f1);
+        s.m.terminate(b, Term::Ret);
+
+        let (view, _) = s.view_id_state();
+        // in0 -> out0; in1 -> out0 and out1.
+        assert_eq!(view, vec![2, 4, 0b0001, 0b0011]);
+        let dxbc = s.finish();
+        validate_if_available(&dxbc);
+    }
+
+    #[test]
+    fn view_id_dynamic_row_index_is_conservative() {
+        let mut s = Shader::new(false);
+        s.inputs.push(sig_el("TEXCOORD", 0, 0, 0, 0, 2));
+        s.inputs.push(sig_el("TEXCOORD", 1, 0, 0, 1, 2));
+        s.outputs.push(sig_el("SV_Position", 0, 3, 4, 0, 4));
+        let b = s.entry;
+        let zero_i = s.m.i32(0);
+        // Non-constant row index from a root CBV load.
+        let h = s.root_cbv_handle(0);
+        let cbuf = s.op(
+            b,
+            "cbufferLoadLegacy.i32",
+            Attr::ReadOnly,
+            s.t.cbuf_ret,
+            59,
+            &[h, zero_i],
+        );
+        let dyn_row = s.m.extract(b, cbuf, 0);
+        let dyn_val = load_in_f32(&mut s, b, 0, dyn_row, 0);
+        let f1 = s.m.f32(1.0f32.to_bits());
+        store_out_f32(&mut s, b, 0, zero_i, 0, dyn_val);
+        store_out_f32(&mut s, b, 0, zero_i, 1, f1);
+        store_out_f32(&mut s, b, 0, zero_i, 2, f1);
+        store_out_f32(&mut s, b, 0, zero_i, 3, f1);
+        s.m.terminate(b, Term::Ret);
+
+        let (view, _) = s.view_id_state();
+        // ni = 1*4 + 2 = 6, no = 4. Dynamic row read conservatively taints all
+        // 6 input scalars for out0, while constant outputs 1..3 remain 0.
+        assert_eq!(view, vec![6, 4, 1, 1, 1, 1, 1, 1]);
+    }
+
+    #[test]
+    fn view_id_memory_roundtrip_is_conservative() {
+        use crate::emit::bitcode::Cast;
+
+        let mut s = Shader::new(false);
+        s.lds_dwords = 4;
+        s.inputs.push(sig_el("TEXCOORD", 0, 0, 0, 0, 2));
+        s.outputs.push(sig_el("SV_Position", 0, 3, 4, 0, 4));
+        let b = s.entry;
+        let zero_i = s.m.i32(0);
+        let one_i = s.m.i32(1);
+        let in0 = load_in_f32(&mut s, b, 0, zero_i, 0);
+        let in1 = load_in_f32(&mut s, b, 0, zero_i, 1);
+        let lds = s.lds();
+        let p0 = s.m.element(b, lds, zero_i);
+        let in0_bits = s.m.cast(b, Cast::Bitcast, in0, s.t.i32);
+        s.m.store(b, p0, in0_bits);
+        // Load from a different element pointer; conservative memory taint must
+        // still propagate in0 into out0 without tainting independent out1.
+        let p1 = s.m.element(b, lds, one_i);
+        let loaded_bits = s.m.load(b, p1);
+        let loaded_f = s.m.cast(b, Cast::Bitcast, loaded_bits, s.t.f32);
+        let f0 = s.m.f32(0.0f32.to_bits());
+        store_out_f32(&mut s, b, 0, zero_i, 0, loaded_f);
+        store_out_f32(&mut s, b, 0, zero_i, 1, in1);
+        store_out_f32(&mut s, b, 0, zero_i, 2, f0);
+        store_out_f32(&mut s, b, 0, zero_i, 3, f0);
+        s.m.terminate(b, Term::Ret);
+
+        let (view, _) = s.view_id_state();
+        assert_eq!(view, vec![2, 4, 0b0001, 0b0010]);
+    }
+
+    #[test]
+    fn view_id_control_flow_conditional_store_and_phi() {
+        use crate::emit::bitcode::pred;
+
+        // Conditional `storeOutput` of constants AND phi of constants controlled by in0.
+        let mut s = Shader::new(false);
+        s.inputs.push(sig_el("TEXCOORD", 0, 0, 0, 0, 2));
+        s.outputs.push(sig_el("SV_Position", 0, 3, 4, 0, 4));
+        let entry = s.entry;
+        let then_b = s.m.new_block();
+        let else_b = s.m.new_block();
+        let merge_b = s.m.new_block();
+        let zero_i = s.m.i32(0);
+        let f0 = s.m.f32(0.0f32.to_bits());
+        let f1 = s.m.f32(1.0f32.to_bits());
+        let f2 = s.m.f32(2.0f32.to_bits());
+        let in0 = load_in_f32(&mut s, entry, 0, zero_i, 0);
+        let in1 = load_in_f32(&mut s, entry, 0, zero_i, 1);
+        let cond = s.m.cmp(entry, pred::OGT, in0, f0);
+        s.m.terminate(entry, Term::CondBr(cond, then_b, else_b));
+
+        store_out_f32(&mut s, then_b, 0, zero_i, 0, f1);
+        s.m.terminate(then_b, Term::Br(merge_b));
+        store_out_f32(&mut s, else_b, 0, zero_i, 0, f2);
+        s.m.terminate(else_b, Term::Br(merge_b));
+
+        let phi = s.m.phi(merge_b, s.t.f32);
+        s.m.set_phi(phi, vec![(f1, then_b), (f2, else_b)]);
+        store_out_f32(&mut s, merge_b, 0, zero_i, 1, in1);
+        store_out_f32(&mut s, merge_b, 0, zero_i, 2, phi);
+        store_out_f32(&mut s, merge_b, 0, zero_i, 3, f1);
+        s.m.terminate(merge_b, Term::Ret);
+
+        let (view, _) = s.view_id_state();
+        // in0 controls out0 (conditional store) AND out2 (phi of constants);
+        // in1 feeds ONLY out1; out3 is constant.
+        assert_eq!(view, vec![2, 4, 0b0101, 0b0010]);
+        let dxbc = s.finish();
+        validate_if_available(&dxbc);
+    }
+
+    #[test]
+    fn view_id_pixel_shader_with_discard_and_attribute_at_vertex_validates() {
+        use crate::emit::bitcode::pred;
+
+        let mut s = Shader::new(true);
+        s.inputs.push(sig_el("TEXCOORD", 0, 0, 2, 0, 2));
+        s.inputs.push(sig_el("TEXCOORD", 1, 0, 1, 1, 1));
+        s.outputs.push(SigElement {
+            name: "SV_Target".into(),
+            index: 0,
+            kind: 16,
+            comp: 9,
+            interp: 0,
+            row: Some(0),
+            col: 0,
+            cols: 4,
+            usage: 0b1111,
+            half: false,
+        });
+        s.flags |= flags::BARYCENTRICS;
+        let b = s.entry;
+        let zero_i = s.m.i32(0);
+        let one_i = s.m.i32(1);
+        let f0 = s.m.f32(0.0f32.to_bits());
+        let f1 = s.m.f32(1.0f32.to_bits());
+        let in0 = load_in_f32(&mut s, b, 0, zero_i, 0);
+        let in1 = load_in_f32(&mut s, b, 0, zero_i, 1);
+        let vtx_args = [one_i, zero_i, s.m.i8(0), s.m.i8(0)];
+        let attr_vtx = s.op(b, "attributeAtVertex.f32", Attr::ReadNone, s.t.f32, 137, &vtx_args);
+        let kill = s.m.cmp(b, pred::OLT, in0, f0);
+        s.op(b, "discard", Attr::NoUnwind, s.t.void, 82, &[kill]);
+        store_out_f32(&mut s, b, 0, zero_i, 0, in1);
+        store_out_f32(&mut s, b, 0, zero_i, 1, attr_vtx);
+        store_out_f32(&mut s, b, 0, zero_i, 2, f0);
+        store_out_f32(&mut s, b, 0, zero_i, 3, f1);
+        s.m.terminate(b, Term::Ret);
+
+        let (view, _) = s.view_id_state();
+        // ni = 1*4 + 1 = 5 (scalars 0,1 = TEXCOORD0.xy; scalar 4 = TEXCOORD1.x)
+        // in0 (scalar 0) -> discard only (0); in1 (scalar 1) -> out0 (1);
+        // TEXCOORD1.x (scalar 4 via attributeAtVertex) -> out1 (2).
+        assert_eq!(view, vec![5, 4, 0, 0b0001, 0, 0, 0b0010]);
+        let dxbc = s.finish();
+        validate_if_available(&dxbc);
+    }
+
+    #[test]
+    fn view_id_wide_outputs_over_32_scalars() {
+        let mut s = Shader::new(false);
+        s.inputs.push(sig_el("TEXCOORD", 0, 0, 0, 0, 2));
+        s.outputs.push(sig_el("SV_Position", 0, 3, 4, 0, 4));
+        s.outputs.push(sig_el("TEXCOORD", 8, 0, 2, 8, 4));
+        let b = s.entry;
+        let zero_i = s.m.i32(0);
+        let f0 = s.m.f32(0.0f32.to_bits());
+        let f1 = s.m.f32(1.0f32.to_bits());
+        let in0 = load_in_f32(&mut s, b, 0, zero_i, 0);
+        let in1 = load_in_f32(&mut s, b, 0, zero_i, 1);
+        store_out_f32(&mut s, b, 0, zero_i, 0, in0);
+        store_out_f32(&mut s, b, 0, zero_i, 1, f0);
+        store_out_f32(&mut s, b, 0, zero_i, 2, f0);
+        store_out_f32(&mut s, b, 0, zero_i, 3, f1);
+        store_out_f32(&mut s, b, 1, zero_i, 0, f0);
+        store_out_f32(&mut s, b, 1, zero_i, 1, f0);
+        store_out_f32(&mut s, b, 1, zero_i, 2, f0);
+        store_out_f32(&mut s, b, 1, zero_i, 3, in1);
+        s.m.terminate(b, Term::Ret);
+
+        let (view, _) = s.view_id_state();
+        // ni = 2, no = 8*4 + 4 = 36 (2 u32 words per input):
+        // in0 -> out0 (word0 = 1, word1 = 0)
+        // in1 -> out35 (word0 = 0, word1 = 1 << 3 = 8)
+        assert_eq!(view, vec![2, 36, 1, 0, 0, 8]);
+        let dxbc = s.finish();
+        validate_if_available(&dxbc);
     }
 }

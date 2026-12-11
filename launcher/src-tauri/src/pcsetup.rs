@@ -59,16 +59,30 @@ impl Check {
 }
 
 /// Recommended console profile and texture detail for a card with
-/// `vram_gb` GB: PC-Optimized up to 10 GB (Series S base + adaptive CPU/VRAM
-/// shield + automatic texture relief under pressure, keeping original textures
-/// sharp; suggested, never forced: the Setup tab applies it on request).
+/// `vram_gb` GB: Handheld 1080p + `−2 levels` on `< 4 GB` dedicated VRAM (UMA
+/// integrated GPUs such as MSI Claw's 128 MB carveout), and PC-Optimized up to
+/// 10 GB (Series S base + adaptive CPU/VRAM shield + automatic texture relief
+/// under pressure, keeping original textures sharp; suggested, never forced:
+/// the Setup tab applies it on request).
 pub fn recommended_preset(vram_gb: f64) -> Option<(&'static str, &'static str)> {
     if vram_gb <= 0.0 {
         None
+    } else if vram_gb < 4.0 {
+        Some(("handheld", "2 levels down"))
     } else if vram_gb < 11.0 {
         Some(("pc-optimized", "default"))
     } else {
         None
+    }
+}
+
+/// Like [`recommended_preset`], but also treats any UMA iGPU (Intel Arc / MSI Claw:
+/// DXGI reports only a tiny dedicated carveout) as a Handheld 1080p candidate.
+fn recommended_preset_for_facts(facts: &Facts) -> Option<(&'static str, &'static str)> {
+    if facts.is_uma() {
+        Some(("handheld", "2 levels down"))
+    } else {
+        recommended_preset(facts.vram_gb)
     }
 }
 
@@ -135,11 +149,19 @@ struct Facts {
     gpu: String,
     vendor: u32,
     vram_gb: f64,
+    shared_gb: f64,
     /// NVIDIA's driver version (e.g. 572.16), from the user-mode driver version.
     nvidia_driver: Option<(u32, u32)>,
     /// Hardware (non-software) adapters.
     adapters: usize,
     ram_gb: f64,
+}
+
+impl Facts {
+    fn is_uma(&self) -> bool {
+        (self.vram_gb < 2.0 && self.shared_gb >= 2.0)
+            || (self.vram_gb > 0.0 && self.vram_gb < 4.0 && self.vendor == 0x8086)
+    }
 }
 
 #[cfg(windows)]
@@ -180,6 +202,7 @@ fn facts() -> Facts {
                 facts.gpu = String::from_utf16_lossy(&desc.Description).trim_end_matches('\0').to_owned();
                 facts.vendor = desc.VendorId;
                 facts.vram_gb = desc.DedicatedVideoMemory as f64 / (1u64 << 30) as f64;
+                facts.shared_gb = desc.SharedSystemMemory as f64 / (1u64 << 30) as f64;
                 if desc.VendorId == 0x10de
                     && let Ok(umd) = adapter.CheckInterfaceSupport(&IDXGIDevice::IID)
                 {
@@ -351,17 +374,36 @@ fn check_gpu(facts: &Facts) -> Check {
     if facts.gpu.is_empty() {
         return Check::new("gpu", title, Status::Info, "Could not be read.");
     }
-    let vram = format!("{} · {:.0} GB VRAM", facts.gpu, facts.vram_gb);
+    let vram = if facts.is_uma() {
+        if facts.ram_gb > 0.0 {
+            format!(
+                "{} · {:.0} GB UMA ({:.0} GB shared)",
+                facts.gpu, facts.ram_gb, facts.shared_gb
+            )
+        } else {
+            format!("{} · {:.0} GB shared UMA", facts.gpu, facts.shared_gb)
+        }
+    } else {
+        format!("{} · {:.0} GB VRAM", facts.gpu, facts.vram_gb)
+    };
     match facts.vendor {
         0x10de => Check::new("gpu", title, Status::Ok, vram),
+        0x8086 => Check::new(
+            "gpu",
+            title,
+            Status::Ok,
+            format!(
+                "{vram}. Intel Arc DXR 1.1 is supported via Handheld 1080p UMA mode — use Handheld 1080p + Intel XeSS Performance + XeSS-FG 2× + XeLL."
+            ),
+        ),
         0x1002 => Check::new(
             "gpu",
             title,
             Status::Warn,
-            format!("{vram}. cekcokGG is tuned and tested on NVIDIA only; AMD cards often crash in the shader compiler. LarpCity has a separate AMD build."),
+            format!("{vram}. cekcokGG is tuned and tested on NVIDIA and Intel Arc (Handheld 1080p); AMD cards often crash in the shader compiler. LarpCity has a separate AMD build."),
         )
         .fix("Open LarpCity releases", false, false),
-        _ => Check::new("gpu", title, Status::Warn, format!("{vram}. cekcokGG is tuned and tested on NVIDIA only.")),
+        _ => Check::new("gpu", title, Status::Warn, format!("{vram}. cekcokGG is tuned and tested on NVIDIA and Intel Arc (Handheld 1080p).")),
     }
 }
 
@@ -383,10 +425,21 @@ fn check_driver(facts: &Facts) -> Option<Check> {
 }
 
 fn check_preset(facts: &Facts, console: &str, texture: &str) -> Option<Check> {
-    let (want_console, want_texture) = recommended_preset(facts.vram_gb)?;
+    let (want_console, want_texture) = recommended_preset_for_facts(facts)?;
     let title = "Settings for your VRAM";
     let ok = console == want_console && (want_texture == "default" || texture == want_texture);
-    let wanted = if want_console == "pc-optimized" {
+    let mem_label = if facts.is_uma() {
+        if facts.ram_gb > 0.0 {
+            format!("{:.0} GB UMA", facts.ram_gb)
+        } else {
+            format!("{:.0} GB shared UMA", facts.shared_gb)
+        }
+    } else {
+        format!("{:.0} GB", facts.vram_gb)
+    };
+    let wanted = if want_console == "handheld" {
+        "Handheld 1080p (MSI Claw / Intel Arc UMA) and Texture Detail −2 levels (1080p output + Intel XeSS Performance + XeSS-FG 2× + 16 GB UMA memory diet + ChronoRT)".to_owned()
+    } else if want_console == "pc-optimized" {
         if facts.vram_gb < 7.0 {
             "PC-Optimized (Series S base + adaptive CPU/VRAM shield + automatic texture relief under pressure, keeping original textures sharp). Tip: on 6 GB GPUs (RTX 2060 / 3050 6 GB), enabling Hybrid RT Lite in Graphics settings saves an extra 300–600 MB VRAM and +15–35% FPS while keeping authentic RTGI".to_owned()
         } else {
@@ -398,9 +451,9 @@ fn check_preset(facts: &Facts, console: &str, texture: &str) -> Option<Check> {
         "Series S and Texture Detail −2 levels (fixes textures staying black or blurry on 6 GB cards)".to_owned()
     };
     Some(if ok {
-        Check::new("preset", title, Status::Ok, format!("Matches the recommendation for {:.0} GB: {wanted}.", facts.vram_gb))
+        Check::new("preset", title, Status::Ok, format!("Matches the recommendation for {mem_label}: {wanted}."))
     } else {
-        Check::new("preset", title, Status::Warn, format!("Recommended for {:.0} GB: {wanted}.", facts.vram_gb))
+        Check::new("preset", title, Status::Warn, format!("Recommended for {mem_label}: {wanted}."))
             .fix("Apply recommended", false, false)
     })
 }
@@ -877,6 +930,7 @@ mod tests {
 
     #[test]
     fn presets_follow_vram() {
+        assert_eq!(recommended_preset(0.125), Some(("handheld", "2 levels down")));
         assert_eq!(recommended_preset(5.9), Some(("pc-optimized", "default")));
         assert_eq!(recommended_preset(8.0), Some(("pc-optimized", "default")));
         assert_eq!(recommended_preset(10.0), Some(("pc-optimized", "default")));
@@ -897,6 +951,36 @@ mod tests {
         assert_eq!(check_6gb.status, Status::Ok);
         assert!(check_6gb.detail.contains("RT Lite"));
         assert!(check_6gb.detail.contains("300–600 MB VRAM"));
+    }
+
+    #[test]
+    fn intel_arc_uma_16gb_reports_supported_and_recommends_handheld() {
+        let claw = Facts {
+            gpu: "Intel(R) Arc(TM) Graphics".into(),
+            vendor: 0x8086,
+            vram_gb: 0.125, // 128 MiB UMA carveout reported by DXGI
+            shared_gb: 8.0,
+            ram_gb: 16.0,
+            ..Default::default()
+        };
+        let gpu_check = check_gpu(&claw);
+        assert_eq!(gpu_check.status, Status::Ok);
+        assert!(gpu_check.fix.is_none());
+        assert!(gpu_check.detail.contains("16 GB UMA"), "{}", gpu_check.detail);
+        assert!(gpu_check.detail.contains("Handheld 1080p"), "{}", gpu_check.detail);
+        assert!(gpu_check.detail.contains("Intel XeSS Performance"), "{}", gpu_check.detail);
+        assert!(gpu_check.detail.contains("XeSS-FG 2×"), "{}", gpu_check.detail);
+        assert!(gpu_check.detail.contains("XeLL"), "{}", gpu_check.detail);
+
+        let warn = check_preset(&claw, "pc-optimized", "default").unwrap();
+        assert_eq!(warn.status, Status::Warn);
+        assert_eq!(warn.fix, Some("Apply recommended"));
+        assert!(warn.detail.contains("16 GB UMA"), "{}", warn.detail);
+        assert!(warn.detail.contains("Handheld 1080p"), "{}", warn.detail);
+
+        let ok = check_preset(&claw, "handheld", "2 levels down").unwrap();
+        assert_eq!(ok.status, Status::Ok);
+        assert!(ok.fix.is_none());
     }
 
     #[test]

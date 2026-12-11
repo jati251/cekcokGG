@@ -163,7 +163,7 @@ mod device_type {
     pub(super) fn console_mode(console: Console) -> u32 {
         match console {
             Console::SeriesX => 0x64,
-            Console::SeriesS | Console::PcOptimized => 0x60,
+            Console::SeriesS | Console::PcOptimized | Console::Handheld => 0x60,
         }
     }
 
@@ -291,5 +291,6 @@ mod tests {
         assert_eq!(super::device_type::console_mode(Console::SeriesX), 0x64);
         assert_eq!(super::device_type::console_mode(Console::SeriesS), 0x60);
         assert_eq!(super::device_type::console_mode(Console::PcOptimized), 0x60);
+        assert_eq!(super::device_type::console_mode(Console::Handheld), 0x60);
     }
 }

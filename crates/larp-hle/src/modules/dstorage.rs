@@ -23,7 +23,7 @@
 #![allow(non_snake_case)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::{CStr, c_char, c_void};
 use std::os::windows::fs::FileExt;
@@ -130,6 +130,7 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
     const GENERIC_READ: u32 = 0x8000_0000;
     const FILE_SHARE_READ: u32 = 1;
     const OPEN_EXISTING: u32 = 3;
+    const FILE_FLAG_RANDOM_ACCESS: u32 = 0x1000_0000;
     if path.is_null() {
         return E_INVALIDARG;
     }
@@ -140,7 +141,7 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
         FILE_SHARE_READ,
         std::ptr::null(),
         OPEN_EXISTING,
-        0,
+        FILE_FLAG_RANDOM_ACCESS,
         std::ptr::null_mut(),
     );
     // SAFETY: the title passes a NUL-terminated path.
@@ -301,8 +302,16 @@ impl File {
         use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
         use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, ReOpenFile};
         const GENERIC_READ: u32 = 0x8000_0000;
+        const FILE_FLAG_RANDOM_ACCESS: u32 = 0x1000_0000;
         // SAFETY: `self.file` is an open handle; the reopened handle is owned by us.
-        let handle = unsafe { ReOpenFile(self.file.as_raw_handle(), GENERIC_READ, FILE_SHARE_READ, 0) };
+        let handle = unsafe {
+            ReOpenFile(
+                self.file.as_raw_handle(),
+                GENERIC_READ,
+                FILE_SHARE_READ,
+                FILE_FLAG_RANDOM_ACCESS,
+            )
+        };
         if handle.is_null() || handle == INVALID_HANDLE_VALUE {
             if !self.no_readers.swap(true, Ordering::Relaxed) {
                 tracing::debug!(error = %std::io::Error::last_os_error(), "dstorage: ReOpenFile failed; using shared handle");
@@ -500,6 +509,23 @@ fn dstorage_workers_for(ram_gib: Option<u64>, parallelism: usize) -> usize {
     parallelism.max(1).min(memory_cap(ram_gib))
 }
 
+/// Default decompression workers under `--console handheld` (16 GB UMA, e.g.
+/// MSI Claw): two, pinned to the E-cores by `placement::background_thread()`,
+/// so the P-cores stay free for the title and the shared CPU/GPU memory is not
+/// pressured by per-worker scratch buffers and stacks.
+const HANDHELD_WORKERS: usize = 2;
+
+/// The default worker count: [`dstorage_workers_for`], capped at
+/// [`HANDHELD_WORKERS`] on the handheld profile.
+fn default_workers(ram_gib: Option<u64>, parallelism: usize, handheld: bool) -> usize {
+    let workers = dstorage_workers_for(ram_gib, parallelism);
+    if handheld {
+        workers.min(HANDHELD_WORKERS)
+    } else {
+        workers
+    }
+}
+
 /// The scheduler, with its workers started on first use; `None` if not
 /// even one worker could start.
 fn scheduler() -> Option<&'static Scheduler> {
@@ -532,14 +558,17 @@ fn scheduler() -> Option<&'static Scheduler> {
             .ok()
             .and_then(|n| n.trim().parse::<usize>().ok())
             .map_or_else(
-                || dstorage_workers_for(total_ram_gib(), parallelism),
+                || default_workers(total_ram_gib(), parallelism, larp_gpu::console::is_handheld()),
                 |n| n.clamp(1, 64),
             );
         let started = (0..workers)
             .filter(|i| {
                 std::thread::Builder::new()
                     .name(format!("dstorage {i}"))
-                    .spawn(|| work(scheduler))
+                    .spawn(|| {
+                        crate::modules::placement::background_thread();
+                        work(scheduler);
+                    })
                     .is_ok()
             })
             .count();
@@ -1157,6 +1186,66 @@ fn fail(request: &Request, hr: HRESULT, why: &str) -> HRESULT {
     hr
 }
 
+/// Maximum per-worker scratch capacity retained between reads (16 MiB).
+/// Larger one-off reads shrink back after use so transient spikes do not pin
+/// excess memory across every worker thread.
+const SCRATCH_RETAIN_LIMIT: usize = 16 << 20;
+/// The same under `--console handheld` (16 GB UMA diet): 4 MiB.
+const HANDHELD_SCRATCH_RETAIN_LIMIT: usize = 4 << 20;
+
+/// The scratch capacity a worker keeps between reads on the active profile.
+fn scratch_retain_limit(handheld: bool) -> usize {
+    if handheld {
+        HANDHELD_SCRATCH_RETAIN_LIMIT
+    } else {
+        SCRATCH_RETAIN_LIMIT
+    }
+}
+
+thread_local! {
+    /// Reusable buffer for file reads and plain bounce copies.
+    static READ_SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    /// Reusable intermediate buffer for two-stage zlib + BCPack decompression.
+    static INFLATE_SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+fn prepare_scratch(buf: &mut Vec<u8>, size: usize) {
+    if buf.len() < size {
+        buf.resize(size, 0);
+    }
+}
+
+fn release_scratch(buf: &mut Vec<u8>, retain_limit: usize) {
+    if buf.capacity() > retain_limit {
+        buf.truncate(retain_limit);
+        buf.shrink_to(retain_limit);
+    }
+}
+
+struct ScratchLease<'a> {
+    buf: std::cell::RefMut<'a, Vec<u8>>,
+}
+
+impl Drop for ScratchLease<'_> {
+    fn drop(&mut self) {
+        release_scratch(&mut self.buf, scratch_retain_limit(larp_gpu::console::is_handheld()));
+    }
+}
+
+fn with_scratch<R>(
+    slot: &'static std::thread::LocalKey<RefCell<Vec<u8>>>,
+    size: usize,
+    f: impl FnOnce(&mut [u8]) -> R,
+) -> R {
+    slot.with(|cell| {
+        let mut lease = ScratchLease {
+            buf: cell.borrow_mut(),
+        };
+        prepare_scratch(&mut lease.buf, size);
+        f(&mut lease.buf[..size])
+    })
+}
+
 /// Reads, inflates and/or unpacks, and writes one request; how it was
 /// served.
 fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRESULT> {
@@ -1203,10 +1292,11 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
                 if !bounce {
                     return read_into(request, out).map(|()| size);
                 }
-                let mut data = vec![0; size];
-                read_into(request, &mut data)?;
-                out.copy_from_slice(&data);
-                Ok(size)
+                with_scratch(&READ_SCRATCH, size, |data| {
+                    read_into(request, data)?;
+                    out.copy_from_slice(data);
+                    Ok(size)
+                })
             })
         })
         .map(|()| Served::Plain)
@@ -1221,9 +1311,10 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
         let bytes = stored.bytes();
         if store::check() {
             let mut decoded = vec![0; size];
-            let n = unpacked_source(request, bc)
-                .and_then(|source| unpack(request, bc, tables, &source, &mut decoded))
-                .ok();
+            let n = unpacked_source(request, bc, |source| {
+                unpack(request, bc, tables, source, &mut decoded)
+            })
+            .ok();
             wanted.checked(request, bytes, n.map(|n| &decoded[..n]));
         }
         let n = bytes.len().min(size);
@@ -1235,15 +1326,16 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
         })?;
         return Ok(Served::Stored);
     }
-    let source = unpacked_source(request, bc)?;
     let mut kept = None;
-    stats::timed(Phase::Write, || {
-        into_destination(request, into, size, |out| {
-            let n = unpack(request, bc, tables, &source, out)?;
-            if let Some(wanted) = &wanted {
-                kept = stats::timed(Phase::Store, || wanted.keep(&out[..n]));
-            }
-            Ok(n)
+    unpacked_source(request, bc, |source| {
+        stats::timed(Phase::Write, || {
+            into_destination(request, into, size, |out| {
+                let n = unpack(request, bc, tables, source, out)?;
+                if let Some(wanted) = &wanted {
+                    kept = stats::timed(Phase::Store, || wanted.keep(&out[..n]));
+                }
+                Ok(n)
+            })
         })
     })?;
     if let (Some(wanted), Some(kept)) = (wanted, kept) {
@@ -1271,17 +1363,24 @@ fn file_id(request: &Request) -> Option<&store::FileId> {
         .as_ref()
 }
 
-/// A compressed request's source as the last stage takes it: read, and
-/// with zlib before BCPack (the console's order) inflated.
-fn unpacked_source(request: &Request, bc: u8) -> Result<Cow<'static, [u8]>, HRESULT> {
-    let source = read_source(request).map_err(|hr| fail(request, hr, "reading the source"))?;
+/// A compressed request's source as the last stage takes it: read into a
+/// reusable thread-local scratch buffer, and with zlib before BCPack (the
+/// console's order) inflated into a second scratch buffer.
+fn unpacked_source<R>(
+    request: &Request,
+    bc: u8,
+    f: impl FnOnce(&[u8]) -> Result<R, HRESULT>,
+) -> Result<R, HRESULT> {
     if bc != 0 && request.options & ZLIB != 0 {
-        let mut packed = vec![0; request.intermediate_size as usize];
-        let n = inflate(&source, &mut packed).map_err(|hr| fail(request, hr, "zlib"))?;
-        packed.truncate(n);
-        return Ok(Cow::Owned(packed));
+        let intermediate = request.intermediate_size as usize;
+        return with_scratch(&INFLATE_SCRATCH, intermediate, |packed| {
+            let n = read_source(request, |source| {
+                inflate(source, packed).map_err(|hr| fail(request, hr, "zlib"))
+            })?;
+            f(&packed[..n])
+        });
     }
-    Ok(source)
+    read_source(request, f)
 }
 
 /// The last stage into `out` (the destination's size): BCPack with
@@ -1416,18 +1515,25 @@ fn load_bcpack_tables() -> Result<Tables, String> {
 }
 
 /// A compressed request's source: borrowed from memory, or read from the
-/// file.
-fn read_source(request: &Request) -> Result<Cow<'static, [u8]>, HRESULT> {
-    let _zone = larp_tracy::zone!("dstorage: read the source");
+/// file into the worker's reusable scratch buffer.
+fn read_source<R>(
+    request: &Request,
+    f: impl FnOnce(&[u8]) -> Result<R, HRESULT>,
+) -> Result<R, HRESULT> {
     let size = request.source_size as usize;
     if request.options & MEMORY_SOURCE != 0 {
+        let _zone = larp_tracy::zone!("dstorage: read the source");
         // SAFETY: the title's source holds `size` bytes until completion.
         let bytes = unsafe { std::slice::from_raw_parts(request.source.cast(), size) };
-        return Ok(Cow::Borrowed(bytes));
+        return f(bytes);
     }
-    let mut bytes = vec![0; size];
-    read_into(request, &mut bytes)?;
-    Ok(Cow::Owned(bytes))
+    with_scratch(&READ_SCRATCH, size, |bytes| {
+        {
+            let _zone = larp_tracy::zone!("dstorage: read the source");
+            read_into(request, bytes).map_err(|hr| fail(request, hr, "reading the source"))?;
+        }
+        f(bytes)
+    })
 }
 
 /// Fills `out` (the source size) from the request's file or memory.
@@ -1754,5 +1860,55 @@ mod queue_tests {
             .expect("small stream resumes once oversized finishes");
         assert_eq!(resumed.lane, 2);
         lanes.finish(&resumed, Ok(()));
+    }
+
+    #[test]
+    fn handheld_caps_default_workers_to_two_and_scratch_retention_to_four_mib() {
+        // Non-handheld profiles keep the RAM-tier worker count.
+        assert_eq!(default_workers(Some(15), 16, false), 4);
+        assert_eq!(default_workers(Some(32), 32, false), 12);
+        // Handheld (16 GB UMA): at most two E-core workers.
+        assert_eq!(default_workers(Some(15), 16, true), HANDHELD_WORKERS);
+        assert_eq!(default_workers(Some(15), 16, true), 2);
+        assert_eq!(default_workers(None, 12, true), 2);
+        assert_eq!(default_workers(Some(32), 32, true), 2);
+        // Fewer cores than the cap still win; never zero.
+        assert_eq!(default_workers(Some(15), 1, true), 1);
+        assert_eq!(default_workers(Some(15), 0, true), 1);
+
+        assert_eq!(scratch_retain_limit(false), 16 << 20);
+        assert_eq!(scratch_retain_limit(true), 4 << 20);
+
+        // A 6 MiB read shrinks back to 4 MiB on handheld but stays under the 16 MiB default.
+        let mut buf = Vec::new();
+        prepare_scratch(&mut buf, 6 << 20);
+        release_scratch(&mut buf, scratch_retain_limit(false));
+        assert!(buf.capacity() >= 6 << 20);
+        release_scratch(&mut buf, scratch_retain_limit(true));
+        assert!(buf.capacity() <= HANDHELD_SCRATCH_RETAIN_LIMIT);
+        assert_eq!(buf.len(), HANDHELD_SCRATCH_RETAIN_LIMIT);
+    }
+
+    #[test]
+    fn scratch_buffer_reuses_capacity_and_shrinks_oversized_allocations() {
+        let mut buf = Vec::new();
+        prepare_scratch(&mut buf, 4096);
+        let ptr = buf.as_ptr();
+        let cap = buf.capacity();
+        release_scratch(&mut buf, SCRATCH_RETAIN_LIMIT);
+        assert_eq!(buf.capacity(), cap);
+
+        // Smaller subsequent read reuses the exact same allocation with zero reallocation.
+        prepare_scratch(&mut buf, 1024);
+        assert_eq!(buf.as_ptr(), ptr);
+        assert_eq!(buf.capacity(), cap);
+
+        // Oversized read beyond 16 MiB shrinks back down to SCRATCH_RETAIN_LIMIT after use.
+        let oversized = SCRATCH_RETAIN_LIMIT + (4 << 20);
+        prepare_scratch(&mut buf, oversized);
+        assert!(buf.capacity() >= oversized);
+        release_scratch(&mut buf, SCRATCH_RETAIN_LIMIT);
+        assert!(buf.capacity() <= SCRATCH_RETAIN_LIMIT);
+        assert_eq!(buf.len(), SCRATCH_RETAIN_LIMIT);
     }
 }

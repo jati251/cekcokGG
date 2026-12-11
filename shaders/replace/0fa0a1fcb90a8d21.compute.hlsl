@@ -538,7 +538,7 @@ void comp_main()
             uint _1159 = asuint(asfloat(table_lists.Load<uint>((_749 >> 2u) * 4 + 0)));
             bool _1161 = (_1159 >> 31u) != 0u;
             uint _1165 = min((_1161 ? 606783u : _1159), 999999u);
-            uint _1177 = asuint(asfloat(uint4(_766, _766, _766, heap_ByteAddressBuffer(_1165).Load<uint>(((min(((_1161 ? (_1159 << 4u) : 0u) + 416u), 2147483584u) >> 2u) + 3u) * 4 + 0))).w);
+            uint _1177 = min(asuint(asfloat(uint4(_766, _766, _766, heap_ByteAddressBuffer(_1165).Load<uint>(((min(((_1161 ? (_1159 << 4u) : 0u) + 416u), 2147483584u) >> 2u) + 3u) * 4 + 0))).w), 16u); // RT candidate cap (was 0xFFFF)
             uint _1182 = min((((_190 + 576u) >> 5u) << 2u), 2147483584u);
             float _1183 = 0.0f + _1025;
             uint _1184 = asuint(_1183);

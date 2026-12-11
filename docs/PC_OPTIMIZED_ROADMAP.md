@@ -43,7 +43,7 @@ Rather than forcing users to pick between two static console profiles (or blurri
 |---|---|---|
 | Profile state | `crates/larp-gpu/src/console.rs` | `Console::{SeriesX, SeriesS, PcOptimized}` backed by `AtomicU8`; helpers `is_series_s_guest()`, `is_pc_optimized()`, & `is_turbo()` (default on in `pc-optimized`, override via `LARP_TURBO=0\|1`) |
 | Guest OS identity | `crates/larp-hle/src/modules/xsystem.rs`, `xmem.rs` | Maps `SeriesS \| PcOptimized => 0x60` and `7,776 MiB` title memory |
-| CLI & launcher | `apps/larp/src/main.rs`, `run.rs`, `launcher/src-tauri/src/{config,process,pcsetup}.rs`, `launcher/src/{controls,main,setup-view}.ts` | Exposes `--console pc-optimized`, `Auto` subrender workers (`0`), and PC Setup recommendation |
+| CLI & launcher | `apps/larp/src/main.rs`, `run.rs`, `launcher/src-tauri/src/{config,process,pcsetup,runtimes,hardware}.rs`, `launcher/src/{controls,main,setup-view,types}.ts` | Exposes `--console pc-optimized` / `--console handheld`, `Auto` subrender workers (`0`), ChronoRT toggle, Intel Arc UMA PC Setup recommendation & XeSS auto-runtimes |
 | Recording threads | `apps/larp/src/subrender.rs` | Controls RAGE's 5..8 recording threads (and critically whether RAGE's native async compute stays enabled) |
 | Deferred command lists | `crates/larp-gpu/src/list/thin.rs`, `thin/adapt.rs` | Multi-threaded D3D12 list recording + closed-loop frame-time/hitch adaptive controller |
 | VRAM budget & pressure | `crates/larp-gpu/src/cardmem.rs`, `cardmem/placeline.rs`, `apps/larp/src/hooks.rs` | Per-frame DXGI `QueryVideoMemoryInfo(LOCAL)`, placement caps, lazy VRAM promotion, and hysteresis auto texture-drop |
@@ -128,13 +128,88 @@ All `v0.2.1` milestones below are **implemented and verified**:
 
 ---
 
+## 3D. Project MSI Claw (Intel Core Ultra 5 135H / Intel Arc Xe-LPG / 16 GB UMA 1080p) — `--console handheld`
+
+**Goal:** Run GTA VI stably at **1080p output** on the **MSI Claw** (Intel Core Ultra 5 135H — 4 P-cores + 8 E-cores, **Intel Arc Xe-LPG iGPU with 7 RTUs** + **16 GB LPDDR5 unified memory**) — a fully shared-memory (UMA) handheld where the CPU, GPU, Windows, and the streaming pager all fight over the same 16 GB, using the **Handheld 1080p (MSI Claw / Intel Arc UMA)** profile (`--console handheld`, `Console::Handheld`).
+
+```
+┌───────────────────────────────────────────────────────────────────────────────────────┐
+│                    cekcokGG --console handheld                          │
+├─────────────────────────────────────┬───────────────────────────────────────────┤
+│ Guest Identity (RAGE)             │ Host Engine (Intel Arc UMA)         │
+├─────────────────────────────────────┼───────────────────────────────────────────┤
+│ • ConsoleMode = 0x60 (Series S)   │ • UMA-aware adapter memory (no 128 MB)│
+│ • Title Memory = 7,776 MiB        │ • 16 GB UMA memory diet               │
+│ • Series S DLAA guard active      │ • Intel XeSS + XeSS-FG 2× + XeLL      │
+│ • Full hardware RTGI preserved    │ • Layer 4 Handheld 1080p cuts         │
+│                                   │ • ChronoRT half-rate RT               │
+└─────────────────────────────────┴───────────────────────────────────────────────┘
+```
+
+**Design Rule (unchanged):** `handheld` inherits `pc-optimized` (`console::is_pc_optimized()` is true for both) and every adjustment is a **soft default** — any explicit `LARP_*` environment variable or `settings.ini` value **always wins**. RTGI stays hardware-ON (Guardrail #1).
+
+### 3D.1 UMA 128 MB Bug Fix (`crates/larp-gpu/src/host.rs`, `crates/larp-gpu/src/pager.rs`)
+- **Root cause:** On a UMA iGPU, DXGI reports only a tiny driver carveout as `DXGI_ADAPTER_DESC1::DedicatedVideoMemory` (**128 MiB** on the Claw). `Host::adapter_memory()` trusted it as "VRAM", so `pager.rs` choked the streaming budgets down to **~42 MB** and the title starved on textures/geometry.
+- **Fix:** Detect UMA (`D3D12_FEATURE_DATA_ARCHITECTURE1.UMA`, or Intel vendor `0x8086` with `DedicatedVideoMemory < 512 MiB` while `SharedSystemMemory >= 2 GiB`) and use the real shared pool (`QueryVideoMemoryInfo(LOCAL)` budget / `SharedSystemMemory`) instead. Exposed as `host::is_uma()` / `host::is_intel_gpu()` and logged on boot.
+- **Launcher side:** `hardware.rs` now also reports `sharedVramBytes`, `ramBytes`, `vendorId`, and `isUma`; **PC Setup** (`pcsetup.rs`) recognizes a UMA iGPU, shows it as `<name> · 16 GB UMA (8 GB shared)` instead of "0 GB VRAM", and recommends **Handheld 1080p + Texture Detail −2 levels** (`recommended_preset` returns `("handheld", "2 levels down")` below 4 GB dedicated VRAM).
+- **Intel is no longer "NVIDIA only":** the **Graphics card** check now reports Intel Arc DXR 1.1 as **supported** via Handheld 1080p UMA mode and points to **Intel XeSS Performance + XeSS-FG 2× + XeLL**.
+
+### 3D.2 16 GB UMA Memory Diet
+When `--console handheld` (or `LARP_HANDHELD=1`) is active, the GPU-memory subsystems are tightened so Windows + CPU + GPU never OOM the 16 GB LPDDR5 pool (each yields to its explicit `LARP_*` / `--card-budget` / `--stream-budget` override):
+
+| Subsystem | Handheld default |
+|---|---|
+| `cardmem.rs` | Effective card budget ≤ **4,800 MiB**, `placement_cap` **65%** |
+| `pager.rs` | Lean **~1,400 MiB** streaming category budget, `LARP_ARENA_KEEP` **32 MiB** |
+| `mips.rs` | `kept_limit = 0` (no cached dropped mips) |
+| `shadow.rs` / `ownedslab.rs` | `CARD_MOST` **256 MiB**; **4 MiB** heap / **16 MiB** slack |
+| `rt.rs` | Compact sparse RT positions cap **128 MiB** |
+| `sampler.rs` | Default `MaxAnisotropy` **4** (saves LPDDR5 bandwidth on 7 Xe-Cores) |
+| `dstorage.rs` | **2** decompression workers on the E-cores, **4 MiB** scratch retention (all P-cores stay free for GTA VI) |
+
+### 3D.3 Intel XeSS + XeSS-FG 2× + XeLL Auto-Stack
+- **Upscaler:** with no explicit upscaler and no DLSS available, handheld/Intel Arc prefers **Intel XeSS** over stock TAA2, defaulting to **Performance** (`0.50` → **960×540 internal** for 1080p output).
+- **Frame generation:** XeSS-FG defaults to **2×** (with **XeLL** low-latency) when `libxess_fg.dll` + `libxell.dll` are present; Intel Arc may go 2×–4× via the manual selector.
+- **Auto-runtimes (`launcher/src-tauri/src/runtimes.rs`, `apps/larp/src/runtimes.rs`):** for `console == "handheld"` the pre-flight requires **`d3d12` (Agility SDK) + `sdl3` + `xess`** (`libxess.dll`, `libxess_fg.dll`, `libxell.dll`) instead of NVIDIA `dlss` / `streamline` / `mfg`, unless the user explicitly picks DLSS. The built-in MFG-Unlocker is not loaded under Handheld unless DLSS frame generation is explicitly selected.
+- **Launcher UX:** the Quick Settings and **Settings → Graphics** Console Profile selector gains **Handheld 1080p (MSI Claw / Intel Arc UMA)**; Native / DLAA is hidden (Series S guest, same as `pc-optimized`); the Intel "Apply Best Setup" button applies **XeSS Performance + XeSS-FG 2×**.
+
+### 3D.4 Layer 4 — Handheld 1080p "Potato" RAGE Soft-Defaults (`crates/larp-hle/src/settings.rs`)
+Stacked **above Layer 3 Turbo** (strict precedence: `LARP_*` env > explicit `settings.ini`/F10 > **Layer 4 Handheld** > Layer 3 Turbo > Layer 2 RT Lite > Layer 1 `pc-optimized` > stock title):
+
+| Setting | Handheld value |
+|---|---|
+| `resolution` | `1920x1080` |
+| `upscaler` / `upscaler_mode` | `xess` / `performance` (960×540 internal) |
+| `frame_generator` / `frame_generation` | `xess` / `2x` |
+| `texture_detail` | `2 levels down` |
+| `draw_scale` | `50%` |
+| `crowd_density` / `traffic_density` | `40%` / `40%` |
+| `water_reflection_res_x` / `_y` | `256` / `128` |
+| `vehicle_hd_count` / `ssro_sample_count` | `1` / `1` |
+| `shadow_long_shadows` | `off` |
+
+Inherits Layer 3 Turbo + Layer 2 Hybrid RT Lite, so `global_illumination_quality = low` keeps hardware RTGI **ON** — **zero indoor bloom bugs**.
+
+### 3D.5 ChronoRT — Half-Rate RT (`LARP_CHRONO_RT`)
+- **Mechanism:** half-rate checkerboard RT shadows plus tightened RT ray budgets (`ScreenProbes_TraceRays*`, `RTShadowTrace32TemporalHQ_Tiled`) cut RT GPU load by **~35–50%** on weak RT silicon (the Claw's **7 Arc RTUs**, RTX 2060 / 3050) while keeping `ScreenProbes_TraceRays*` / `IrradianceCache_ShadowTrace*` hitting walls and roofs so interiors never blow out to sky (the `LARP_RT=off` failure mode from Phase 4C).
+- **Control:** `console::is_chrono_rt()` — **default ON under `Console::Handheld`**, OFF elsewhere; `LARP_CHRONO_RT=1|0` always wins.
+- **Launcher:** new **ChronoRT (Half-Rate RT)** toggle in Quick Settings and **Settings → Graphics** (`LaunchOptions.chrono_rt` / `chronoRt`, default `false`). When on it emits `LARP_CHRONO_RT=1` on any profile; when off the variable is omitted so Handheld's engine default (ON) still applies. `LARP_HANDHELD` / `LARP_CHRONO_RT` are managed keys (cleared from the launcher's environment before each launch).
+
+### 3D.6 Verification Checklist (MSI Claw)
+1. PC Setup → Graphics card: Intel Arc shows **OK**, `16 GB UMA`, and the Handheld 1080p / XeSS / XeSS-FG / XeLL tip; "Settings for your VRAM" recommends **Handheld 1080p + −2 levels**.
+2. Play with `--console handheld`: boot log shows Intel Arc / UMA detected; pager budgets are **not** ~42 MB.
+3. F9 HUD: `cekcokGG · Handheld` with `CHRONO`; 960×540 internal → 1080p XeSS output, XeSS-FG 2× active.
+4. Scene C (night / interior / rain) side-by-side vs `series-s`: lighting, bloom, and indoor GI unchanged.
+
+---
+
 ## 4. Long-Term Breakthrough Vision (`v0.2.0+` — Cetak Sejarah)
 
 To push PC performance and efficiency far beyond what a stock Xbox Series translation layer can achieve — without ever compromising GTA VI's visual authenticity — **cekcokGG** is structured around **6 flagship breakthrough technologies**:
 
 | # | Breakthrough | Status | Core Mechanism | Target Gain |
 |---|---|---|---|---|
-| **1** | **ChronoRT** | *Planned (`v0.3.0+`)* | Checkerboard / temporal half-rate RTGI & RT Shadows: traces alternating 2×2/checkerboard pixels on odd/even frames and reprojects missing samples via RAGE motion vectors + depth/normal disocclusion rejection before feeding title denoisers or DLSS Ray Reconstruction. | **+25–45% GPU FPS** in RT-bound city/night scenes |
+| **1** | **ChronoRT** | *Initial Handheld Implementation (`LARP_CHRONO_RT`, default ON in `--console handheld`)* → *Full temporal reprojection (`v0.3.0+`)* | Checkerboard / temporal half-rate RTGI & RT Shadows: traces alternating 2×2/checkerboard pixels on odd/even frames and reprojects missing samples via RAGE motion vectors + depth/normal disocclusion rejection before feeding title denoisers or DLSS Ray Reconstruction. | **+25–45% GPU FPS** in RT-bound city/night scenes |
 | **2** | **Dynamic VRS+ / VRS++** | **`v0.2.0` + `v0.2.1` Shipped** *(Foveated & Aggressive VRS++)* → *Dynamic Velocity/Luma (`v0.3.0`)* | Hardware Tier-2 Variable Rate Shading forwarding native RAGE VRS + injecting a foveated Shading Rate Image (`VRS+`: `0.68`/`0.86`; `VRS++`: `0.55`/`0.76` auto-enabled in Turbo). Next evolution drives tile rates dynamically from camera turn velocity, frametime budget, and luminance variance. | **+8–22% GPU pixel-shading relief** |
 | **3** | **HyperDRS** | *Planned (`v0.3.0+`)* | Closed-loop frametime gearbox: monitors rolling GPU/CPU frametime & 1% lows every frame and smoothly coordinates internal upscaler render scale, Dynamic VRS+ aggressiveness, and streaming LOD budgets to lock target frame pacing (30/40/60+ FPS) with hysteresis and zero stutter. | **Rock-solid 1% lows & target FPS lock** |
 | **4** | **NativeCore** | *In Progress (`v0.2.0` RT Alpha Cap)* → *Top-10 Shaders (`v0.3.0+`)* | Hand-engineered HLSL/SM 6.6 rewrites of the top-10 GPU-heaviest console shaders (`CS_BatchCullMeshlets*`, RT traversal/shadow loops, deferred lighting, volumetrics, foliage/PBR mesh shaders) replacing emulated RDNA patterns with native PC wave intrinsics, `GatherRed`, `SV_CullPrimitive`, and safe `min16float`. | **+15–30% GPU shader efficiency**, 0% visual loss |

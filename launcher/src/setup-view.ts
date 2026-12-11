@@ -2,11 +2,16 @@ import { icons } from './controls'
 import type { Hardware, SaveSource, SetupCheck } from './types'
 import { esc } from './utils'
 
-/** Mirrors `pcsetup::recommended_preset` (Rust): console and texture detail by VRAM. */
+/** Mirrors `pcsetup::recommended_preset_for_facts` (Rust): console and texture detail by VRAM / UMA. */
 export function recommendedPreset(hardware: Hardware | undefined): { console: string; texture: string } | null {
-  const gb = (hardware?.vramBytes ?? 0) / 2 ** 30
-  if (gb <= 0) return null
-  if (gb < 11) return { console: 'pc-optimized', texture: 'default' }
+  if (!hardware) return null
+  const vramGb = (hardware.vramBytes ?? 0) / 2 ** 30
+  const sharedGb = (hardware.sharedVramBytes ?? 0) / 2 ** 30
+  const isIntel = hardware.vendorId === 0x8086
+  const isUma = Boolean(hardware.isUma) || (vramGb < 2 && sharedGb >= 2) || (vramGb > 0 && vramGb < 4 && isIntel)
+  if (isUma || (vramGb > 0 && vramGb < 4)) return { console: 'handheld', texture: '2 levels down' }
+  if (vramGb <= 0) return null
+  if (vramGb < 11) return { console: 'pc-optimized', texture: 'default' }
   return null
 }
 

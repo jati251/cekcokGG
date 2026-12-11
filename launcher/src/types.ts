@@ -19,8 +19,8 @@ export type SprintMode = 'click' | 'hold' | 'tap' | 'holda'
 export type PromptStyle = 'auto' | 'keys' | 'xbox' | 'playstation'
 export type AutoCenterMode = 'auto' | 'off' | 'on'
 export type LogFilter = 'all' | 'game' | 'shaders'
-export type PresetId = 'ember' | 'obsidian' | 'paper' | 'zinc' | 'chalk' | 'ink'
-export type BackendPresetId = 'ember' | 'obsidian' | 'paper' | 'zinc' | 'chalk'
+export type PresetId = 'cekcok' | 'vice' | 'ember' | 'obsidian' | 'paper' | 'zinc' | 'chalk' | 'ink'
+export type BackendPresetId = 'cekcok' | 'vice' | 'ember' | 'obsidian' | 'paper' | 'zinc' | 'chalk'
 
 export interface Paths {
   gameDir: string
@@ -45,6 +45,7 @@ export interface LaunchOptions {
   rt: string
   vrs: string
   rtLite: boolean
+  chronoRt: boolean
   turbo: boolean
   mipBias: number | null
   subrenderWorkers: number
@@ -121,6 +122,10 @@ export interface UpdateProgress {
 export interface Hardware {
   gpu: string | null
   vramBytes: number | null
+  sharedVramBytes?: number | null
+  ramBytes?: number | null
+  vendorId?: number | null
+  isUma?: boolean
   logicalCores: number
   os: string
 }

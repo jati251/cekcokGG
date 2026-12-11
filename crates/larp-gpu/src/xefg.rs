@@ -141,19 +141,101 @@ struct Api {
 static API: OnceLock<Result<Api, String>> = OnceLock::new();
 static VERSION: OnceLock<String> = OnceLock::new();
 
-/// The multiplier asked for (`LARP_XESS_FG` or `settings.ini` `frame_generator = xess`:
-/// 2 to 4; anything else: off).
-fn asked() -> u32 {
-    static ASKED: OnceLock<u32> = OnceLock::new();
-    *ASKED.get_or_init(|| match std::env::var("LARP_XESS_FG") {
-        Ok(v) if !v.trim().is_empty() => v
-            .trim()
+fn env_explicitly_disabled(raw: Option<&str>) -> bool {
+    raw.is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "0" | "off" | "false" | "no"
+        )
+    })
+}
+
+fn env_selects_other_generator(raw: Option<&str>) -> bool {
+    raw.is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "dlss" | "2" | "fsr"
+        )
+    })
+}
+
+/// Resolves the XeSS-FG multiplier (`0` = off, `2..=4` = 2x..4x):
+/// 1. Explicit non-empty `LARP_XESS_FG` always wins (including `"0"`/`"off"` to disable).
+/// 2. Explicit `settings.ini` `frame_generator = xess` + `frame_generation = 2x..4x` wins next.
+/// 3. Explicit disable via `LARP_FRAME_GENERATION=0|off`, `LARP_FRAME_GENERATOR=dlss|fsr`,
+///    or `settings.ini` `settings_generator != 0` (explicitly configured generator with FG off)
+///    keeps XeSS-FG off.
+/// 4. Otherwise on Intel GPU + `Console::Handheld` when `libxess_fg.dll` + `libxell.dll`
+///    are present, defaults to `2` (2x XeSS-FG + XeLL).
+#[allow(clippy::too_many_arguments)]
+fn resolve_asked_multiplier(
+    xess_fg_env: Option<&str>,
+    frame_gen_env: Option<&str>,
+    frame_gen_backend_env: Option<&str>,
+    settings_xess_mult: u32,
+    settings_generator: u32,
+    intel_gpu: bool,
+    handheld: bool,
+    xess_fg_dlls_present: bool,
+) -> u32 {
+    if let Some(v) = xess_fg_env.map(str::trim).filter(|v| !v.is_empty()) {
+        return v
             .trim_end_matches(['x', 'X'])
             .parse()
             .ok()
             .filter(|n| (2..=4).contains(n))
-            .unwrap_or(0),
-        _ => crate::dlssfg::asked_xess_multiplier(),
+            .unwrap_or(0);
+    }
+    if (2..=4).contains(&settings_xess_mult) {
+        return settings_xess_mult;
+    }
+    if settings_generator != 0
+        || env_explicitly_disabled(frame_gen_env)
+        || env_selects_other_generator(frame_gen_backend_env)
+    {
+        return 0;
+    }
+    if intel_gpu && handheld && xess_fg_dlls_present {
+        2
+    } else {
+        0
+    }
+}
+
+fn xess_fg_dlls_present() -> bool {
+    resolve_xess_dir().is_ok_and(|dir| {
+        dir.join("libxess_fg.dll").is_file() && dir.join("libxell.dll").is_file()
+    })
+}
+
+/// The multiplier asked for (`LARP_XESS_FG`, `settings.ini` `frame_generator = xess`,
+/// or `2` by default on Intel Arc + `Console::Handheld` when `libxess_fg.dll` and
+/// `libxell.dll` are present and not explicitly disabled).
+fn asked() -> u32 {
+    static ASKED: OnceLock<u32> = OnceLock::new();
+    *ASKED.get_or_init(|| {
+        let xess_fg_env = std::env::var("LARP_XESS_FG").ok();
+        let frame_gen_env = std::env::var("LARP_FRAME_GENERATION").ok();
+        let frame_gen_backend_env = std::env::var("LARP_FRAME_GENERATOR").ok();
+        let settings_mult = crate::dlssfg::asked_xess_multiplier();
+        let settings_gen = crate::dlssfg::asked_generator();
+        let intel = crate::host::is_intel_gpu();
+        let handheld = crate::console::is_handheld();
+        let dlls_present = intel && handheld && settings_mult == 0 && settings_gen == 0 && xess_fg_dlls_present();
+        let mult = resolve_asked_multiplier(
+            xess_fg_env.as_deref(),
+            frame_gen_env.as_deref(),
+            frame_gen_backend_env.as_deref(),
+            settings_mult,
+            settings_gen,
+            intel,
+            handheld,
+            dlls_present,
+        );
+        if mult == 2 && xess_fg_env.as_deref().is_none_or(|v| v.trim().is_empty()) && settings_mult == 0 {
+            tracing::info!("XeSS frame generation: auto-selected 2x + XeLL for Intel Arc Handheld");
+        }
+        mult
     })
 }
 
@@ -645,5 +727,41 @@ pub(crate) fn after_present() {
             tracing::info!(shown = status.frames_presented, "XeSS frame generation: generating");
         }
         SHOWN_EACH.store(status.frames_presented, Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_asked_multiplier;
+
+    #[test]
+    fn intel_handheld_auto_selects_2x_when_dlls_present_and_honors_overrides() {
+        // Intel Arc + Handheld + DLLs present + nothing explicitly set -> 2x.
+        assert_eq!(resolve_asked_multiplier(None, None, None, 0, 0, true, true, true), 2);
+        // Missing DLLs, non-Intel, or non-Handheld -> off.
+        assert_eq!(resolve_asked_multiplier(None, None, None, 0, 0, true, true, false), 0);
+        assert_eq!(resolve_asked_multiplier(None, None, None, 0, 0, false, true, true), 0);
+        assert_eq!(resolve_asked_multiplier(None, None, None, 0, 0, true, false, true), 0);
+
+        // Explicit LARP_XESS_FG disables or overrides multiplier.
+        assert_eq!(resolve_asked_multiplier(Some("0"), None, None, 2, 3, true, true, true), 0);
+        assert_eq!(resolve_asked_multiplier(Some("off"), None, None, 2, 3, true, true, true), 0);
+        assert_eq!(resolve_asked_multiplier(Some("3x"), None, None, 0, 0, true, true, true), 3);
+        assert_eq!(resolve_asked_multiplier(Some("4"), None, None, 0, 0, false, false, false), 4);
+
+        // Explicit settings.ini XeSS multiplier is honored.
+        assert_eq!(resolve_asked_multiplier(None, None, None, 2, 3, false, false, false), 2);
+        assert_eq!(resolve_asked_multiplier(None, None, None, 3, 3, true, true, true), 3);
+
+        // Explicit settings.ini disable (frame_generator=xess/dlss/fsr with frame_generation=off) stays off.
+        assert_eq!(resolve_asked_multiplier(None, None, None, 0, 3, true, true, true), 0);
+        assert_eq!(resolve_asked_multiplier(None, None, None, 0, 2, true, true, true), 0);
+        assert_eq!(resolve_asked_multiplier(None, None, None, 0, 1, true, true, true), 0);
+
+        // Explicit env disable or other backend stays off.
+        assert_eq!(resolve_asked_multiplier(None, Some("off"), None, 0, 0, true, true, true), 0);
+        assert_eq!(resolve_asked_multiplier(None, Some("0"), None, 0, 0, true, true, true), 0);
+        assert_eq!(resolve_asked_multiplier(None, None, Some("fsr"), 0, 0, true, true, true), 0);
+        assert_eq!(resolve_asked_multiplier(None, None, Some("dlss"), 0, 0, true, true, true), 0);
     }
 }

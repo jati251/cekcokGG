@@ -121,7 +121,9 @@ pub(crate) const LAYOUT_COPY_DEST: u32 = 8;
 const LAYOUT_RESOLVE_SOURCE: u32 = 9;
 const LAYOUT_RESOLVE_DEST: u32 = 10;
 const LAYOUT_SHADING_RATE_SOURCE: u32 = 11;
+const LAYOUT_DIRECT_COMMON: u32 = 18;
 const LAYOUT_DIRECT_GENERIC_READ: u32 = 19;
+const LAYOUT_DIRECT_COPY_DEST: u32 = 23;
 const LAYOUT_DISPLAYED: u32 = 31;
 
 /// The sync bits the title's sync mapping gives (`gctx_state_code_to_barrier_sync`
@@ -373,6 +375,59 @@ pub(crate) fn bracket(texture: &crate::resource::HostTexture, access: u32) -> (V
             continue;
         }
         let [to, from] = around(&texture.texture, sub, layout, access);
+        there.push(to);
+        back.push(from);
+    }
+    #[cfg(feature = "diagnostics")]
+    stats::add(stats::BRACKETS, there.len() as u64);
+    (there, back)
+}
+
+/// Post-copy `(SyncAfter, AccessAfter)` for a subresource whose current
+/// `layout` already holds `ACCESS_COPY_DEST` (so [`bracket`] skipped it), when
+/// a coalesced upload batch must make copy writes visible to subsequent lists
+/// in the same `ExecuteCommandLists` without emitting a GPU-wide global barrier.
+///
+/// - `LAYOUT_COMMON` / `DIRECT_QUEUE_COMMON` support `SHADER_RESOURCE` and
+///   `COPY_SOURCE` without leaving the common layout.
+/// - `LAYOUT_COPY_DEST` / `DIRECT_QUEUE_COPY_DEST` only allow `COPY_DEST`
+///   access (any subsequent shader read must first transition out of
+///   `COPY_DEST`, which synchronizes the copy).
+fn coalesced_copy_dest_after_sync_access(layout: u32) -> Option<(u32, u32)> {
+    match layout {
+        LAYOUT_COMMON | LAYOUT_DIRECT_COMMON => {
+            Some((SYNC_ALL_SHADING | SYNC_COPY, ACCESS_SHADER_RESOURCE | ACCESS_COPY_SOURCE))
+        }
+        LAYOUT_COPY_DEST | LAYOUT_DIRECT_COPY_DEST => Some((SYNC_COPY, ACCESS_COPY_DEST)),
+        _ => None,
+    }
+}
+
+/// Like [`bracket`] for [`ACCESS_COPY_DEST`], and when `coalesced` is true also
+/// appends a scoped per-subresource post-copy barrier to `back` for any
+/// subresource already in a `COPY_DEST`-compatible layout so subsequent lists
+/// in the same `ExecuteCommandLists` observe the upload without a global barrier.
+pub(crate) fn bracket_copy_dest(
+    texture: &crate::resource::HostTexture,
+    coalesced: bool,
+) -> (Vec<Texture>, Vec<Texture>) {
+    let mut there = Vec::new();
+    let mut back = Vec::new();
+    for (sub, layout) in texture.layouts() {
+        if holds(layout, ACCESS_COPY_DEST) {
+            if coalesced && let Some((sync_after, access_after)) = coalesced_copy_dest_after_sync_access(layout) {
+                back.push(Texture {
+                    sync: [SYNC_COPY, sync_after],
+                    access: [ACCESS_COPY_DEST, access_after],
+                    layout: [layout, layout],
+                    resource: texture.texture.as_raw(),
+                    sub,
+                    flags: 0,
+                });
+            }
+            continue;
+        }
+        let [to, from] = around(&texture.texture, sub, layout, ACCESS_COPY_DEST);
         there.push(to);
         back.push(from);
     }
@@ -1270,37 +1325,24 @@ fn sanitize_compute_texture(b: &Texture) -> Texture {
     Texture { sync: [sb, sa], access: [ab, aa], layout: [lb, la], ..*b }
 }
 
-/// One `Barrier` call of the global barriers `globals` and the texture
-/// barriers `textures` (not both empty), a group of each kind there is.
-fn record(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Texture]) {
-    let on_compute = crate::queues::async_compute()
-        && unsafe { list7.GetType() }
-            == windows::Win32::Graphics::Direct3D12::D3D12_COMMAND_LIST_TYPE_COMPUTE;
-    if on_compute {
-        let g: Vec<Global> = globals.iter().map(sanitize_compute_global).collect();
-        let t: Vec<Texture> = textures.iter().map(sanitize_compute_texture).collect();
-        let mut groups = [D3D12_BARRIER_GROUP::default(), D3D12_BARRIER_GROUP::default()];
-        let mut count = 0;
-        if !g.is_empty() {
-            groups[count] = D3D12_BARRIER_GROUP {
-                Type: D3D12_BARRIER_TYPE_GLOBAL,
-                NumBarriers: g.len() as u32,
-                Anonymous: D3D12_BARRIER_GROUP_0 { pGlobalBarriers: g.as_ptr().cast() },
-            };
-            count += 1;
-        }
-        if !t.is_empty() {
-            groups[count] = D3D12_BARRIER_GROUP {
-                Type: D3D12_BARRIER_TYPE_TEXTURE,
-                NumBarriers: t.len() as u32,
-                Anonymous: D3D12_BARRIER_GROUP_0 { pTextureBarriers: t.as_ptr().cast() },
-            };
-            count += 1;
-        }
-        // SAFETY: an open compute list; `g` and `t` outlive the call.
-        unsafe { list7.Barrier(&groups[..count]) };
-        return;
+/// Reusable per-thread scratch storage for compute-list barrier sanitization so
+/// [`record`] avoids per-call heap allocations on the hot path.
+#[derive(Default)]
+struct ComputeScratch {
+    globals: Vec<Global>,
+    textures: Vec<Texture>,
+}
+
+impl ComputeScratch {
+    fn populate(&mut self, globals: &[Global], textures: &[Texture]) {
+        self.globals.clear();
+        self.globals.extend(globals.iter().map(sanitize_compute_global));
+        self.textures.clear();
+        self.textures.extend(textures.iter().map(sanitize_compute_texture));
     }
+}
+
+fn submit_barriers(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Texture]) {
     let mut groups = [D3D12_BARRIER_GROUP::default(), D3D12_BARRIER_GROUP::default()];
     let mut count = 0;
     if !globals.is_empty() {
@@ -1319,10 +1361,32 @@ fn record(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Te
         };
         count += 1;
     }
+    if count == 0 {
+        return;
+    }
     // SAFETY: an open list; `Global` has `D3D12_GLOBAL_BARRIER`'s layout
     // and `Texture` `D3D12_TEXTURE_BARRIER`'s, the barriers outlive the
     // call, and the textures they borrow are held by the caller.
     unsafe { list7.Barrier(&groups[..count]) };
+}
+
+/// One `Barrier` call of the global barriers `globals` and the texture
+/// barriers `textures` (not both empty), a group of each kind there is.
+fn record(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Texture]) {
+    let on_compute = crate::queues::async_compute()
+        && unsafe { list7.GetType() }
+            == windows::Win32::Graphics::Direct3D12::D3D12_COMMAND_LIST_TYPE_COMPUTE;
+    if on_compute {
+        thread_local! {
+            static COMPUTE_SCRATCH: std::cell::RefCell<ComputeScratch> = Default::default();
+        }
+        COMPUTE_SCRATCH.with_borrow_mut(|scratch| {
+            scratch.populate(globals, textures);
+            submit_barriers(list7, &scratch.globals, &scratch.textures);
+        });
+        return;
+    }
+    submit_barriers(list7, globals, textures);
 }
 
 /// One title barrier call, in its original order and group boundaries.
@@ -2160,5 +2224,67 @@ mod copy_source_layout_tests {
         assert_eq!(d.sync, [SYNC_COMPUTE_SHADING, SYNC_COPY]);
         assert_eq!(d.access, [ACCESS_SHADER_RESOURCE, ACCESS_COPY_DEST]);
         assert_eq!(d.layout, [27, LAYOUT_COPY_DEST]);
+    }
+
+    #[test]
+    fn compute_scratch_reuses_buffers_without_reallocating() {
+        let mut scratch = ComputeScratch::default();
+        let g_in = [
+            Global { sync: [0x40, SYNC_COMPUTE_SHADING], access: [0x8, ACCESS_SHADER_RESOURCE] },
+            Global { sync: [SYNC_COPY, SYNC_COMPUTE_SHADING], access: [ACCESS_COPY_DEST, ACCESS_UNORDERED_ACCESS] },
+        ];
+        let t_in = [Texture {
+            sync: [SYNC_DEPTH_STENCIL, SYNC_COMPUTE_SHADING],
+            access: [0x40, ACCESS_UNORDERED_ACCESS],
+            layout: [LAYOUT_GENERIC_READ, LAYOUT_UNORDERED_ACCESS],
+            resource: std::ptr::null_mut(),
+            sub: WHOLE,
+            flags: 0,
+        }];
+
+        scratch.populate(&g_in, &t_in);
+        assert_eq!(scratch.globals.len(), 2);
+        assert_eq!(scratch.textures.len(), 1);
+        let g_ptr = scratch.globals.as_ptr();
+        let g_cap = scratch.globals.capacity();
+        let t_ptr = scratch.textures.as_ptr();
+        let t_cap = scratch.textures.capacity();
+
+        // Subsequent smaller and equal calls reuse existing buffers with zero reallocation.
+        scratch.populate(&g_in[..1], &[]);
+        assert_eq!(scratch.globals.len(), 1);
+        assert_eq!(scratch.textures.len(), 0);
+        assert_eq!(scratch.globals.as_ptr(), g_ptr);
+        assert_eq!(scratch.globals.capacity(), g_cap);
+        assert_eq!(scratch.textures.as_ptr(), t_ptr);
+        assert_eq!(scratch.textures.capacity(), t_cap);
+
+        scratch.populate(&g_in, &t_in);
+        assert_eq!(scratch.globals.as_ptr(), g_ptr);
+        assert_eq!(scratch.textures.as_ptr(), t_ptr);
+        assert_eq!(scratch.globals[0].sync, [SYNC_NONE, SYNC_COMPUTE_SHADING]);
+        assert_eq!(scratch.textures[0].access, [ACCESS_NO_ACCESS, ACCESS_UNORDERED_ACCESS]);
+    }
+
+    #[test]
+    fn coalesced_copy_dest_after_matches_valid_d3d12_layouts() {
+        // COMMON and DIRECT_QUEUE_COMMON allow SHADER_RESOURCE | COPY_SOURCE after COPY_DEST.
+        for layout in [LAYOUT_COMMON, LAYOUT_DIRECT_COMMON] {
+            assert_eq!(
+                coalesced_copy_dest_after_sync_access(layout),
+                Some((SYNC_ALL_SHADING | SYNC_COPY, ACCESS_SHADER_RESOURCE | ACCESS_COPY_SOURCE))
+            );
+        }
+        // COPY_DEST and DIRECT_QUEUE_COPY_DEST only allow COPY_DEST access (never SHADER_RESOURCE or COMMON).
+        for layout in [LAYOUT_COPY_DEST, LAYOUT_DIRECT_COPY_DEST] {
+            assert_eq!(
+                coalesced_copy_dest_after_sync_access(layout),
+                Some((SYNC_COPY, ACCESS_COPY_DEST))
+            );
+        }
+        // Non-COPY_DEST layouts are handled by `around`, never here.
+        for layout in [LAYOUT_SHADER_RESOURCE, LAYOUT_GENERIC_READ, LAYOUT_RENDER_TARGET, LAYOUT_UNDEFINED] {
+            assert_eq!(coalesced_copy_dest_after_sync_access(layout), None);
+        }
     }
 }

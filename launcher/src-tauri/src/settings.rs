@@ -27,6 +27,10 @@ pub struct Definition {
     launch_only: bool,
 }
 
+fn is_launcher_launch_only(def: &title::Setting) -> bool {
+    def.at_launch() || def.key == "resolution"
+}
+
 pub fn definitions() -> Vec<Definition> {
     SETTINGS
         .iter()
@@ -37,7 +41,7 @@ pub fn definitions() -> Vec<Definition> {
             choices: def.choices.iter().map(|choice| choice.text).collect(),
             default_detail: def.target.layer_default(),
             advanced: def.page == Page::Untested,
-            launch_only: def.at_launch(),
+            launch_only: is_launcher_launch_only(def),
         })
         .collect()
 }
@@ -76,7 +80,7 @@ fn parse(text: &str) -> Values {
     {
         if let Some(def) = SETTINGS
             .iter()
-            .find(|def| !def.at_launch() && def.key == key)
+            .find(|def| !is_launcher_launch_only(def) && def.key == key)
             && let Some(value) = parse_value(def, value)
         {
             if value == DEFAULT {
@@ -132,7 +136,7 @@ fn rewrite(text: &str, changes: &Values) -> Result<String> {
         let def = defs
             .get(key.as_str())
             .with_context(|| format!("Unknown setting {key}"))?;
-        ensure!(!def.at_launch(), "{key} is a launch setting");
+        ensure!(!is_launcher_launch_only(def), "{key} is a launch setting");
         ensure!(
             value == DEFAULT || def.choices.iter().any(|choice| choice.text == value),
             "Invalid value for {}",
@@ -305,7 +309,7 @@ mod tests {
         assert_eq!(loaded["water_quality"], "high");
         assert_eq!(loaded["frame_rate"], "30");
         assert_eq!(loaded, load(temp.path()).unwrap());
-        assert!(!updated.contains("resolution ="));
+        assert!(updated.contains("resolution = 1280x720"));
         assert!(!updated.contains(" = default"));
         assert_eq!(rewrite(&updated, &edits).unwrap(), updated);
     }

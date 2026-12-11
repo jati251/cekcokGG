@@ -1638,6 +1638,42 @@ fn vkd3d_reports_faults() -> Option<String> {
         .then_some(config)
 }
 
+/// Cached host adapter architecture flags populated once in [`create`] right
+/// after `D3D12CreateDevice` (before `xefg::on()` / `streamline::init()`).
+static HOST_UMA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static HOST_INTEL_GPU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the host D3D12 adapter uses a Unified Memory Architecture
+/// (`D3D12_FEATURE_DATA_ARCHITECTURE1::UMA`).
+pub fn is_uma() -> bool {
+    HOST_UMA.load(Ordering::Acquire)
+}
+
+/// Whether the host D3D12 adapter is an Intel GPU (`VendorId == 0x8086`, e.g. Intel Arc).
+pub fn is_intel_gpu() -> bool {
+    HOST_INTEL_GPU.load(Ordering::Acquire)
+}
+
+/// Effective physical adapter memory in bytes for streaming/budget heuristics.
+///
+/// Discrete GPUs report their true VRAM size in `DedicatedVideoMemory`.
+/// UMA iGPUs (e.g. Intel Arc Xe-LPG on MSI Claw with 16 GB LPDDR5) often report a
+/// tiny BIOS stolen carveout (`128 MiB`) in `DedicatedVideoMemory` while exposing
+/// the real unified pool via `SharedSystemMemory` (and WDDM `LOCAL` segment budget).
+fn effective_adapter_memory(dedicated: u64, shared: u64, local_budget: u64, uma: bool) -> u64 {
+    let uma_like = uma || (dedicated < (512 << 20) && shared >= (2 << 30));
+    if !uma_like {
+        return dedicated;
+    }
+    if shared > 0 {
+        shared.max(dedicated)
+    } else if local_budget > 0 {
+        local_budget.max(dedicated)
+    } else {
+        dedicated
+    }
+}
+
 /// The host GPU, created on first use; `None` without one (a run then
 /// behaves as before: nothing executes).
 pub(crate) fn host() -> Option<&'static Host> {
@@ -1706,6 +1742,46 @@ fn create() -> windows::core::Result<Host> {
         let mut device: Option<ID3D12Device> = None;
         D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device)?;
         let device = device.ok_or_else(windows::core::Error::empty)?;
+        let adapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
+            .and_then(|factory| factory.EnumAdapterByLuid::<IDXGIAdapter3>(device.GetAdapterLuid()))
+            .ok();
+        let adapter_desc = adapter.as_ref().and_then(|a| a.GetDesc1().ok());
+        let vendor_id = adapter_desc.map_or(0, |d| d.VendorId);
+        let nvidia = vendor_id == 0x10de;
+        let intel = vendor_id == 0x8086;
+        let mut arch1 = D3D12_FEATURE_DATA_ARCHITECTURE1::default();
+        let uma = device
+            .CheckFeatureSupport(
+                D3D12_FEATURE_ARCHITECTURE1,
+                (&raw mut arch1).cast(),
+                size_of_val(&arch1) as u32,
+            )
+            .is_ok()
+            && arch1.UMA.as_bool();
+        let cache_coherent_uma = uma && arch1.CacheCoherentUMA.as_bool();
+        HOST_UMA.store(uma, Ordering::Release);
+        HOST_INTEL_GPU.store(intel, Ordering::Release);
+        if intel || uma {
+            let adapter_name = adapter_desc.map_or_else(
+                || String::from("unknown adapter"),
+                |d| {
+                    let end = d.Description.iter().position(|&c| c == 0).unwrap_or(d.Description.len());
+                    String::from_utf16_lossy(&d.Description[..end])
+                },
+            );
+            let dedicated_mb = adapter_desc.map_or(0, |d| (d.DedicatedVideoMemory as u64) >> 20);
+            let shared_mb = adapter_desc.map_or(0, |d| (d.SharedSystemMemory as u64) >> 20);
+            tracing::info!(
+                adapter = %adapter_name,
+                vendor_id = format_args!("{vendor_id:#06x}"),
+                intel,
+                uma,
+                cache_coherent_uma,
+                dedicated_mb,
+                shared_mb,
+                "host device: Intel Arc / UMA architecture detected"
+            );
+        }
         // Before any swap chain is made (skip Streamline if Intel XeSS FG is requested).
         if !crate::xefg::on() {
             crate::streamline::init(&device);
@@ -1751,13 +1827,6 @@ fn create() -> windows::core::Result<Host> {
         let event = CreateEventW(None, false, false, None)?;
         let rtv_size = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
         let dsv_size = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
-        let adapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
-            .and_then(|factory| factory.EnumAdapterByLuid::<IDXGIAdapter3>(device.GetAdapterLuid()))
-            .ok();
-        let nvidia = adapter
-            .as_ref()
-            .and_then(|a| a.GetDesc1().ok())
-            .is_some_and(|d| d.VendorId == 0x10de);
         larp_shader::emit::set_host_nvidia(nvidia);
         if nvidia && larp_shader::emit::host_float_bits() != 0 {
             tracing::info!(
@@ -3081,9 +3150,31 @@ void main(uint3 gid : SV_GroupID, uint gtid : SV_GroupIndex) {
     uint src_off = e.x;
     uint dst_off = e.y;
     uint len_dw  = e.z;
-    for (uint i = gtid; i < len_dw; i += 64) {
-        uint off = i << 2;
-        dst.Store(dst_off + off, src.Load(src_off + off));
+    if (((src_off ^ dst_off) & 15u) == 0u) {
+        uint head_dw = min(((16u - (dst_off & 15u)) & 15u) >> 2u, len_dw);
+        if (gtid < head_dw) {
+            uint off = gtid << 2u;
+            dst.Store(dst_off + off, src.Load(src_off + off));
+        }
+        uint rem_dw = len_dw - head_dw;
+        uint vec_count = rem_dw >> 2u;
+        uint vec_src = src_off + (head_dw << 2u);
+        uint vec_dst = dst_off + (head_dw << 2u);
+        for (uint i = gtid; i < vec_count; i += 64u) {
+            uint off = i << 4u;
+            dst.Store4(vec_dst + off, src.Load4(vec_src + off));
+        }
+        uint tail_start_dw = head_dw + (vec_count << 2u);
+        uint tail_dw = len_dw - tail_start_dw;
+        if (gtid < tail_dw) {
+            uint off = (tail_start_dw + gtid) << 2u;
+            dst.Store(dst_off + off, src.Load(src_off + off));
+        }
+    } else {
+        for (uint i = gtid; i < len_dw; i += 64u) {
+            uint off = i << 2u;
+            dst.Store(dst_off + off, src.Load(src_off + off));
+        }
     }
 }
 "#;
@@ -3096,6 +3187,14 @@ struct ScatterEntry {
     len_dw: u32,
     _pad: u32,
 }
+
+/// Minimum fed-heap copy count before switching from `CopyBufferRegion` to
+/// [`HeapScatter`] compute dispatch.
+const HEAP_SCATTER_MIN_COPIES: usize = 32;
+
+/// Maximum bytes per `ScatterEntry` work item (multiple of 16 so chunk
+/// boundaries preserve 16-byte alignment for `Load4`/`Store4`).
+const HEAP_SCATTER_CHUNK_BYTES: u64 = 16 * 1024;
 
 /// Maximum number of `ScatterEntry` elements addressable by the HLSL compute
 /// shader's 32-bit byte offset (`idx * 16` without wrapping `u32::MAX`).
@@ -3114,9 +3213,44 @@ fn checked_scatter_range(start_idx: usize, end_idx: usize) -> Option<(u32, u32)>
     Some((start, count))
 }
 
+fn parse_heap_scatter_env(raw: Option<&str>) -> Option<bool> {
+    let value = raw?.trim();
+    if value.is_empty() {
+        return None;
+    }
+    match value.to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" | "yes" => Some(true),
+        "0" | "off" | "false" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+fn resolve_heap_scatter(raw: Option<&str>, pc_optimized: bool) -> bool {
+    parse_heap_scatter_env(raw).unwrap_or(pc_optimized)
+}
+
 #[cfg(test)]
 mod scatter_range_tests {
-    use super::{MAX_SCATTER_ENTRIES, checked_scatter_range};
+    use super::{
+        HEAP_SCATTER_CHUNK_BYTES, HEAP_SCATTER_HLSL, HEAP_SCATTER_MIN_COPIES, MAX_SCATTER_ENTRIES,
+        checked_scatter_range, compile, resolve_heap_scatter,
+    };
+
+    /// Mirrors the `HEAP_SCATTER_HLSL` alignment split: returns
+    /// `Some((head_dw, vec_count, tail_dw))` when 16-byte `Load4`/`Store4`
+    /// bulk copies are used, or `None` for the 4-byte scalar fallback.
+    fn scatter_vector_plan(src_off: u32, dst_off: u32, len_dw: u32) -> Option<(u32, u32, u32)> {
+        if ((src_off ^ dst_off) & 15) != 0 {
+            return None;
+        }
+        let head_dw = (((16 - (dst_off & 15)) & 15) >> 2).min(len_dw);
+        let rem_dw = len_dw - head_dw;
+        let vec_count = rem_dw >> 2;
+        let tail_start_dw = head_dw + (vec_count << 2);
+        let tail_dw = len_dw - tail_start_dw;
+        Some((head_dw, vec_count, tail_dw))
+    }
 
     #[test]
     fn scatter_range_accepts_in_bounds_and_rejects_32bit_byte_overflow() {
@@ -3131,6 +3265,94 @@ mod scatter_range_tests {
         assert_eq!(checked_scatter_range(MAX_SCATTER_ENTRIES, MAX_SCATTER_ENTRIES + 1), None);
         // Inverted range -> rejected.
         assert_eq!(checked_scatter_range(5, 4), None);
+    }
+
+    #[test]
+    fn heap_scatter_default_and_env_override() {
+        assert_eq!(HEAP_SCATTER_MIN_COPIES, 32);
+        assert_eq!(HEAP_SCATTER_CHUNK_BYTES % 16, 0);
+        // Unset defaults to true in pc-optimized, false otherwise.
+        assert!(resolve_heap_scatter(None, true));
+        assert!(!resolve_heap_scatter(None, false));
+        assert!(resolve_heap_scatter(Some("  "), true));
+        assert!(!resolve_heap_scatter(Some(""), false));
+        // Explicit 0/off/false/no always disables even in pc-optimized.
+        for off in ["0", "off", "OFF", "false", "no"] {
+            assert!(!resolve_heap_scatter(Some(off), true), "{off} must disable scatter");
+            assert!(!resolve_heap_scatter(Some(off), false), "{off} must disable scatter");
+        }
+        // Explicit 1/on/true/yes always enables even outside pc-optimized.
+        for on in ["1", "on", "ON", "true", "yes"] {
+            assert!(resolve_heap_scatter(Some(on), false), "{on} must enable scatter");
+            assert!(resolve_heap_scatter(Some(on), true), "{on} must enable scatter");
+        }
+        // Unrecognized value falls back to profile default.
+        assert!(resolve_heap_scatter(Some("bogus"), true));
+        assert!(!resolve_heap_scatter(Some("bogus"), false));
+    }
+
+    #[test]
+    fn heap_scatter_vector_alignment_and_chunk_copy_is_bit_exact() {
+        // Verify every combination of 4-byte aligned (src_off % 16, dst_off % 16)
+        // and lengths from 1..=25 dwords produces a 100% bit-exact copy and uses
+        // 16-byte aligned Load4/Store4 whenever phases match.
+        let src_buf: Vec<u8> = (0..512u32).map(|i| ((i * 73 + 19) & 0xFF) as u8).collect();
+        for src_off in [0u32, 4, 8, 12, 16, 20] {
+            for dst_off in [0u32, 4, 8, 12, 32, 36] {
+                for len_dw in 1u32..=25 {
+                    let len_bytes = (len_dw * 4) as usize;
+                    let mut dst_buf = vec![0xCCu8; 512];
+                    if let Some((head_dw, vec_count, tail_dw)) = scatter_vector_plan(src_off, dst_off, len_dw) {
+                        assert_eq!(head_dw + vec_count * 4 + tail_dw, len_dw);
+                        assert!(head_dw <= 3);
+                        assert!(tail_dw <= 3);
+                        let vec_src = src_off + head_dw * 4;
+                        let vec_dst = dst_off + head_dw * 4;
+                        if vec_count > 0 {
+                            assert_eq!(vec_src & 15, 0, "Load4 must be 16-byte aligned");
+                            assert_eq!(vec_dst & 15, 0, "Store4 must be 16-byte aligned");
+                        }
+                        for i in 0..head_dw {
+                            let off = (i * 4) as usize;
+                            dst_buf[dst_off as usize + off..dst_off as usize + off + 4]
+                                .copy_from_slice(&src_buf[src_off as usize + off..src_off as usize + off + 4]);
+                        }
+                        for i in 0..vec_count {
+                            let off = (i * 16) as usize;
+                            dst_buf[vec_dst as usize + off..vec_dst as usize + off + 16]
+                                .copy_from_slice(&src_buf[vec_src as usize + off..vec_src as usize + off + 16]);
+                        }
+                        let tail_start = head_dw + vec_count * 4;
+                        for i in 0..tail_dw {
+                            let off = ((tail_start + i) * 4) as usize;
+                            dst_buf[dst_off as usize + off..dst_off as usize + off + 4]
+                                .copy_from_slice(&src_buf[src_off as usize + off..src_off as usize + off + 4]);
+                        }
+                    } else {
+                        assert_ne!(src_off & 15, dst_off & 15);
+                        for i in 0..len_dw {
+                            let off = (i * 4) as usize;
+                            dst_buf[dst_off as usize + off..dst_off as usize + off + 4]
+                                .copy_from_slice(&src_buf[src_off as usize + off..src_off as usize + off + 4]);
+                        }
+                    }
+                    // Exact match in destination slice and untouched sentinel bytes around it.
+                    assert_eq!(
+                        &dst_buf[dst_off as usize..dst_off as usize + len_bytes],
+                        &src_buf[src_off as usize..src_off as usize + len_bytes]
+                    );
+                    assert!(dst_buf[..dst_off as usize].iter().all(|&b| b == 0xCC));
+                    assert!(dst_buf[dst_off as usize + len_bytes..].iter().all(|&b| b == 0xCC));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn heap_scatter_hlsl_compiles_for_cs_5_1() {
+        let bytecode = compile(HEAP_SCATTER_HLSL, windows::core::s!("main"), windows::core::s!("cs_5_1"))
+            .expect("HEAP_SCATTER_HLSL must compile cleanly for cs_5_1");
+        assert!(!bytecode.is_empty());
     }
 }
 
@@ -3155,11 +3377,11 @@ struct HeapScatter {
 static HEAP_SCATTER: OnceLock<Option<HeapScatter>> = OnceLock::new();
 
 fn heap_scatter_on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var("LARP_HEAP_SCATTER")
-            .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
-    })
+    static ENV: OnceLock<Option<bool>> = OnceLock::new();
+    let env_override = *ENV.get_or_init(|| {
+        parse_heap_scatter_env(std::env::var("LARP_HEAP_SCATTER").ok().as_deref())
+    });
+    env_override.unwrap_or_else(crate::console::is_pc_optimized)
 }
 
 impl HeapScatter {
@@ -7006,12 +7228,14 @@ impl Host {
                 }
                 PreludeWork::Fills(fills) => {
                     // Adjacent fills use separate scratch allocations. Order
-                    // their sources once and transition each scratch buffer
-                    // once, after all its copies.
+                    // their UAV-capable sources once (deduplicated) and
+                    // transition each scratch buffer once, after all its copies.
+                    let mut sources: FastSet<usize> = FastSet::default();
+                    let mut uavs = Vec::new();
                     let mut chunks: FastSet<usize> = FastSet::default();
                     let mut read = Vec::new();
-                    // SAFETY: the title lists keep the source and scratch
-                    // buffers alive through the submission.
+                    // SAFETY: `fills` and the title lists keep the source and
+                    // scratch buffers alive through the barriers and submission.
                     unsafe {
                         // Issue #206: `D3D12_RESOURCE_STATE_GENERIC_READ` includes
                         // `INDEX_BUFFER` and `PIXEL_SHADER_RESOURCE`, which are illegal on
@@ -7026,17 +7250,26 @@ impl Host {
                         } else {
                             D3D12_RESOURCE_STATE_GENERIC_READ
                         };
-                        list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
-                            Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
-                            ..Default::default()
-                        }]);
-                        for (chunk, at, shadow, from, len) in fills {
-                            list.CopyBufferRegion(&chunk, at, &shadow.buffer, from, len);
-                            if chunks.insert(chunk.as_raw() as usize) {
-                                read.push(transition(&chunk, D3D12_RESOURCE_STATE_COPY_DEST, read_state));
+                        for (_, _, shadow, _, _) in &fills {
+                            if (shadow.host_shape().1 & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)
+                                != D3D12_RESOURCE_FLAG_NONE
+                                && sources.insert(shadow.buffer.as_raw() as usize)
+                            {
+                                uavs.push(uav_barrier(&shadow.buffer));
                             }
                         }
-                        list.ResourceBarrier(&read);
+                        if !uavs.is_empty() {
+                            list.ResourceBarrier(&uavs);
+                        }
+                        for (chunk, at, shadow, from, len) in &fills {
+                            list.CopyBufferRegion(chunk, *at, &shadow.buffer, *from, *len);
+                            if chunks.insert(chunk.as_raw() as usize) {
+                                read.push(transition(chunk, D3D12_RESOURCE_STATE_COPY_DEST, read_state));
+                            }
+                        }
+                        if !read.is_empty() {
+                            list.ResourceBarrier(&read);
+                        }
                     }
                 }
             }
@@ -7211,7 +7444,7 @@ impl Host {
         copies: &[CopyUp<&ID3D12Resource>],
         prelude: Option<&mut PreludeSends>,
     ) -> bool {
-        if copies.len() < 64 || !heap_scatter_on() {
+        if copies.len() < HEAP_SCATTER_MIN_COPIES || !heap_scatter_on() {
             return false;
         }
         let dst = copies[0].to;
@@ -7229,7 +7462,6 @@ impl Host {
             return false;
         };
         let _zone = larp_tracy::zone!("heap scatter upload");
-        const CHUNK_BYTES: u64 = 16 * 1024;
         let upload = |index: usize| copies[index].upload();
         let plan = copy_stream::prepare(copies.len(), upload);
         let mut sources = FastMap::default();
@@ -7246,7 +7478,7 @@ impl Host {
             let entries = &mut groups[group].1;
             let mut done = 0;
             while done < len {
-                let chunk = (len - done).min(CHUNK_BYTES);
+                let chunk = (len - done).min(HEAP_SCATTER_CHUNK_BYTES);
                 entries.push(ScatterEntry {
                     src_off: (offset + done) as u32,
                     dst_off: (at + done) as u32,
@@ -7909,6 +8141,10 @@ impl Host {
         let ahead = coalesce.is_none();
         self.graphics_send(crate::queues::SEND_OBJECT_TEXTURES, |t| uploads.iter().any(|u| t.textures.contains_key(&(std::sync::Arc::as_ptr(&u.host) as usize))));
         // Each texture is taken once to the copy layout and once out of it.
+        // In a coalesced ExecuteCommandLists batch (`!ahead`), subresources
+        // already in a COPY_DEST-compatible layout also receive a scoped
+        // per-texture post-copy barrier in `back` so subsequent lists observe
+        // the uploads without a GPU-wide global barrier.
         let mut seen = std::collections::BTreeSet::new();
         let mut to_copy = Vec::new();
         let mut back = Vec::new();
@@ -7916,7 +8152,7 @@ impl Host {
             if !seen.insert(std::sync::Arc::as_ptr(&u.host) as usize) {
                 continue;
             }
-            let (there, from) = crate::barriers::bracket(&u.host, crate::barriers::ACCESS_COPY_DEST);
+            let (there, from) = crate::barriers::bracket_copy_dest(&u.host, !ahead);
             to_copy.extend(there);
             back.extend(from);
         }
@@ -7946,28 +8182,6 @@ impl Host {
                     }
                 }
                 crate::barriers::record_textures(&list, &back);
-                if !ahead {
-                    // Subresources already in a COPY_DEST-compatible layout
-                    // (COMMON / DIRECT_QUEUE_COMMON / COPY_DEST) are skipped by
-                    // `barriers::bracket`. In a standalone ExecuteCommandLists
-                    // the submit boundary synced those writes; in a coalesced
-                    // batch, emit an explicit global enhanced barrier so
-                    // subsequent lists in the same batch observe the copies.
-                    if let Ok(list7) = list.cast::<ID3D12GraphicsCommandList7>() {
-                        let global = D3D12_GLOBAL_BARRIER {
-                            SyncBefore: D3D12_BARRIER_SYNC_COPY,
-                            SyncAfter: D3D12_BARRIER_SYNC_ALL,
-                            AccessBefore: D3D12_BARRIER_ACCESS_COPY_DEST,
-                            AccessAfter: D3D12_BARRIER_ACCESS_COMMON,
-                        };
-                        let group = D3D12_BARRIER_GROUP {
-                            Type: D3D12_BARRIER_TYPE_GLOBAL,
-                            NumBarriers: 1,
-                            Anonymous: D3D12_BARRIER_GROUP_0 { pGlobalBarriers: &global },
-                        };
-                        list7.Barrier(&[group]);
-                    }
-                }
                 crate::cardzones::layer_close(&list);
                 crate::submitzones::host(|| -> windows::core::Result<()> {
                     list.Close()?;
@@ -14948,14 +15162,34 @@ impl Host {
         Some([own.Budget, own.CurrentUsage, shared.Budget, shared.CurrentUsage])
     }
 
-    /// The host adapter's dedicated video memory in bytes (its physical
-    /// size), or 0 where it cannot be asked. Unlike [`Self::video_memory`]'s
-    /// budget this does not move with other processes or `--card-budget`.
+    /// The host adapter's effective video memory in bytes (its physical VRAM
+    /// on discrete GPUs, or its unified shared pool on UMA iGPUs so a 128 MiB
+    /// BIOS carveout never chokes streaming budgets), or 0 where it cannot be
+    /// asked. Unlike [`Self::video_memory`]'s budget this does not move with
+    /// other processes or `--card-budget`.
     pub(crate) fn adapter_memory(&self) -> u64 {
-        self.adapter
-            .as_ref()
-            .and_then(|a| unsafe { a.GetDesc1() }.ok())
-            .map_or(0, |d| d.DedicatedVideoMemory as u64)
+        let Some(adapter) = self.adapter.as_ref() else {
+            return 0;
+        };
+        // SAFETY: plain DXGI adapter descriptor query.
+        let Ok(desc) = (unsafe { adapter.GetDesc1() }) else {
+            return 0;
+        };
+        let dedicated = desc.DedicatedVideoMemory as u64;
+        let shared = desc.SharedSystemMemory as u64;
+        let uma = is_uma();
+        let local_budget = if (uma || (dedicated < (512 << 20) && shared >= (2 << 30))) && shared == 0 {
+            let mut own = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+            // SAFETY: plain DXGI local segment query into `own`.
+            if unsafe { adapter.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut own) }.is_ok() {
+                own.Budget
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+        effective_adapter_memory(dedicated, shared, local_budget, uma)
     }
 
     /// Both of the system's memory groups for this process, in bytes: for
@@ -15413,6 +15647,19 @@ pub(crate) fn transition(
                 Subresource: D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
                 StateBefore: before,
                 StateAfter: after,
+            }),
+        },
+    }
+}
+
+fn uav_barrier(resource: &ID3D12Resource) -> D3D12_RESOURCE_BARRIER {
+    D3D12_RESOURCE_BARRIER {
+        Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+        Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+        Anonymous: D3D12_RESOURCE_BARRIER_0 {
+            UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER {
+                // SAFETY: a borrowed pointer; the barrier never releases it.
+                pResource: std::mem::ManuallyDrop::new(unsafe { std::mem::transmute_copy(resource) }),
             }),
         },
     }
@@ -16812,5 +17059,37 @@ mod borderless_tests {
             let after = GetThreadDpiAwarenessContext();
             assert_ne!(AreDpiAwarenessContextsEqual(before, after), 0);
         }
+    }
+}
+
+#[cfg(test)]
+mod uma_adapter_memory_tests {
+    use super::effective_adapter_memory;
+
+    const MIB: u64 = 1 << 20;
+    const GIB: u64 = 1 << 30;
+
+    #[test]
+    fn discrete_gpus_return_dedicated_vram_unchanged() {
+        assert_eq!(effective_adapter_memory(12 * GIB, 16 * GIB, 11 * GIB, false), 12 * GIB);
+        assert_eq!(effective_adapter_memory(8 * GIB, 16 * GIB, 7 * GIB, false), 8 * GIB);
+        assert_eq!(effective_adapter_memory(2 * GIB, 8 * GIB, 2 * GIB, false), 2 * GIB);
+    }
+
+    #[test]
+    fn uma_and_tiny_carveout_igpus_use_shared_or_local_budget_instead_of_128_mib() {
+        // MSI Claw: Intel Arc Xe-LPG 16 GB LPDDR5 (128 MiB DVMT carveout + ~7.5 GiB shared).
+        assert_eq!(
+            effective_adapter_memory(128 * MIB, 7_616 * MIB, 7_300 * MIB, true),
+            7_616 * MIB
+        );
+        // Heuristic fallback when UMA flag is false but Dedicated < 512 MiB and Shared >= 2 GiB.
+        assert_eq!(effective_adapter_memory(128 * MIB, 8 * GIB, 0, false), 8 * GIB);
+        // UMA adapter whose DXGI SharedSystemMemory is 0 falls back to QueryVideoMemoryInfo(LOCAL).Budget.
+        assert_eq!(effective_adapter_memory(128 * MIB, 0, 7_200 * MIB, true), 7_200 * MIB);
+        // APU with a larger BIOS carveout never drops below DedicatedVideoMemory.
+        assert_eq!(effective_adapter_memory(6 * GIB, 5 * GIB, 0, true), 6 * GIB);
+        // Zeroed query returns 0.
+        assert_eq!(effective_adapter_memory(0, 0, 0, false), 0);
     }
 }

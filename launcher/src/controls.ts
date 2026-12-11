@@ -74,10 +74,12 @@ export const launchFields: LaunchFieldMeta[] = [
   {
     key: 'console',
     label: 'Console Profile',
-    description: 'PC-Optimized uses Series S base + adaptive CPU/VRAM shield + Dynamic VRS+ + auto texture relief while preserving original RTGI visuals. Series S uses less VRAM; Series X uses higher console presets.',
-    control: 'segmented',
+    description:
+      'PC-Optimized uses Series S base + adaptive CPU/VRAM shield + Dynamic VRS+ + auto texture relief while preserving original RTGI visuals. Handheld 1080p: 1080p output + Intel XeSS Performance + XeSS-FG 2× + 16 GB UMA memory diet + ChronoRT + extreme RAGE cuts for MSI Claw / handhelds. Series S uses less VRAM; Series X uses higher console presets.',
+    control: 'select',
     choices: [
       ['pc-optimized', 'PC-Optimized (cekcokGG)'],
+      ['handheld', 'Handheld 1080p (MSI Claw / Intel Arc UMA)'],
       ['series-s', 'Series S'],
       ['series-x', 'Series X'],
     ],
@@ -99,6 +101,13 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'rtLite',
     label: 'Hybrid RT Lite (Low-End RTX)',
     description: 'Keeps RTGI ON (no indoor bloom bugs) while shifting RT shadows & reflections to raster/screen-space fallbacks (+15–35% FPS, −300–600 MB VRAM).',
+    control: 'toggle',
+  },
+  {
+    key: 'chronoRt',
+    label: 'ChronoRT (Half-Rate RT)',
+    description:
+      'Half-rate checkerboard / tightened ray-budget RT mode (LARP_CHRONO_RT) cutting RT GPU load by ~35–50% on weak RT hardware (MSI Claw 7 Intel Arc RTUs, RTX 2060/3050) with zero indoor bloom bugs. Auto-enabled in Handheld 1080p.',
     control: 'toggle',
   },
   {
@@ -449,6 +458,7 @@ export const graphicsTabFields: string[] = [
   'texture_detail',
   'vrs',
   'rtLite',
+  'chronoRt',
   'turbo',
   'gamma',
   'perfOverlay',

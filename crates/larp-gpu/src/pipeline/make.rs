@@ -1021,10 +1021,11 @@ fn lazy_pipelines() -> bool {
     })
 }
 
-/// `LARP_HOT_PIPELINES`: when active (default ON in `pc-optimized`, opt-out via
-/// `LARP_HOT_PIPELINES=0`), precompile all compute pipelines plus only the
-/// graphics pipelines previously drawn (`hot-pipelines.txt`), skipping the ~85k
-/// unused cold graphics permutations until first draw.
+/// `LARP_HOT_PIPELINES`: strictly opt-in (`LARP_HOT_PIPELINES=1`, default OFF).
+/// When enabled, precompiles all compute pipelines plus only the graphics
+/// pipelines previously drawn (`hot-pipelines.txt`), skipping cold graphics
+/// permutations until first draw. Disabled by default so full startup
+/// precompilation prevents mid-game pipeline compilation stalls.
 fn parse_hot_pipelines_env(raw: Option<&str>) -> Option<bool> {
     match raw?.trim().to_ascii_lowercase().as_str() {
         "1" | "on" | "true" | "yes" => Some(true),
@@ -1033,13 +1034,16 @@ fn parse_hot_pipelines_env(raw: Option<&str>) -> Option<bool> {
     }
 }
 
+fn resolve_hot_pipelines_only(raw: Option<&str>) -> bool {
+    parse_hot_pipelines_env(raw).unwrap_or(false)
+}
+
 fn hot_pipelines_only() -> bool {
-    static OVERRIDE: OnceLock<Option<bool>> = OnceLock::new();
-    let env_override = *OVERRIDE.get_or_init(|| {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
         let raw = std::env::var("LARP_HOT_PIPELINES").ok();
-        parse_hot_pipelines_env(raw.as_deref())
-    });
-    env_override.unwrap_or_else(crate::console::is_pc_optimized)
+        resolve_hot_pipelines_only(raw.as_deref())
+    })
 }
 
 /// Snapshot of `hot-pipelines.txt` loaded once at startup when Hot-Set mode is active.
@@ -2178,7 +2182,8 @@ mod tests {
         assert_eq!(default_worker_counts(12, Some(16), Some(8 * GIB), true), (4, 4));
         assert_eq!(default_worker_counts(12, Some(31), Some(8 * GIB), true), (8, 8));
 
-        // Smart Hot-Set precompile: compute always queued, cold graphics skipped.
+        // Smart Hot-Set precompile: strictly opt-in (default OFF) so cold
+        // graphics pipelines are precompiled at startup without mid-game stalls.
         let mut hot = HashSet::new();
         hot.insert("gfx-hot".to_owned());
         assert!(should_eager_queue(true, "comp-any", true, &hot));
@@ -2188,5 +2193,11 @@ mod tests {
         assert_eq!(parse_hot_pipelines_env(Some("1")), Some(true));
         assert_eq!(parse_hot_pipelines_env(Some("0")), Some(false));
         assert_eq!(parse_hot_pipelines_env(None), None);
+        assert!(!resolve_hot_pipelines_only(None));
+        assert!(!resolve_hot_pipelines_only(Some("")));
+        assert!(!resolve_hot_pipelines_only(Some("invalid")));
+        assert!(!resolve_hot_pipelines_only(Some("0")));
+        assert!(resolve_hot_pipelines_only(Some("1")));
+        assert!(resolve_hot_pipelines_only(Some("true")));
     }
 }
