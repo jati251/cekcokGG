@@ -58,6 +58,8 @@ const SHADERS_FILE: &str = "created-shaders.bin";
 const SHADERS_TAG: &[u8; 8] = b"VICPSHD1";
 /// The keys of the pipelines a draw asked a quad mask variant of, a line each.
 const QUADS_FILE: &str = "quad-pipelines.txt";
+/// The keys of the pipelines actually drawn or dispatched in previous runs, a line each.
+const HOT_FILE: &str = "hot-pipelines.txt";
 
 /// The stages a record names, by their number in it.
 const STAGES: [&str; 8] = ["vertex", "pixel", "domain", "hull", "geometry", "compute", "amplification", "mesh"];
@@ -152,6 +154,8 @@ struct Noted {
     fresh_shaders: Vec<(String, Vec<u8>)>,
     quads: HashSet<String>,
     fresh_quads: Vec<String>,
+    hots: HashSet<String>,
+    fresh_hots: Vec<String>,
 }
 
 static NOTED: Mutex<Option<Noted>> = Mutex::new(None);
@@ -188,13 +192,26 @@ pub(crate) fn note_quad(key: &str) {
     }
 }
 
+/// A draw or dispatch actually used the pipeline with `key`.
+pub(crate) fn note_hot(key: &str) {
+    if super::blobs::dir().is_none() {
+        return;
+    }
+    let mut noted = NOTED.lock().unwrap_or_else(|e| e.into_inner());
+    let noted = noted.get_or_insert_with(Noted::default);
+    if noted.hots.insert(key.to_owned()) {
+        noted.fresh_hots.push(key.to_owned());
+    }
+}
+
 /// Whether anything waits for a save.
 pub(crate) fn waiting() -> bool {
-    NOTED
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .is_some_and(|n| !n.fresh.is_empty() || !n.fresh_shaders.is_empty() || !n.fresh_quads.is_empty())
+    NOTED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|n| {
+        !n.fresh.is_empty()
+            || !n.fresh_shaders.is_empty()
+            || !n.fresh_quads.is_empty()
+            || !n.fresh_hots.is_empty()
+    })
 }
 
 /// The files as the saves of this run know them: the keys of the list's
@@ -206,6 +223,7 @@ struct Disk {
     shaders: HashSet<String>,
     shaders_whole: u64,
     quads: HashSet<String>,
+    hots: HashSet<String>,
 }
 
 static DISK: Mutex<Option<Disk>> = Mutex::new(None);
@@ -238,16 +256,17 @@ pub(crate) fn save() -> Option<std::io::Result<(usize, usize)>> {
     let dir = super::blobs::dir()?;
     // Held over the writes: one save at a time.
     let mut disk = DISK.lock().unwrap_or_else(|e| e.into_inner());
-    let (fresh, fresh_shaders, fresh_quads) = {
+    let (fresh, fresh_shaders, fresh_quads, fresh_hots) = {
         let mut noted = NOTED.lock().unwrap_or_else(|e| e.into_inner());
         let noted = noted.as_mut()?;
         (
             std::mem::take(&mut noted.fresh),
             std::mem::take(&mut noted.fresh_shaders),
             std::mem::take(&mut noted.fresh_quads),
+            std::mem::take(&mut noted.fresh_hots),
         )
     };
-    if fresh.is_empty() && fresh_shaders.is_empty() && fresh_quads.is_empty() {
+    if fresh.is_empty() && fresh_shaders.is_empty() && fresh_quads.is_empty() && fresh_hots.is_empty() {
         return None;
     }
     let disk = disk.get_or_insert_with(|| {
@@ -259,16 +278,19 @@ pub(crate) fn save() -> Option<std::io::Result<(usize, usize)>> {
             shaders: stored.into_keys().collect(),
             shaders_whole,
             quads: quads(),
+            hots: hot(),
         }
     });
     let new_shaders: Vec<_> = fresh_shaders.into_iter().filter(|(hash, _)| !disk.shaders.contains(hash)).collect();
     let new: Vec<_> = fresh.into_iter().filter(|(key, _)| !disk.keys.contains(key)).collect();
     let new_quads: Vec<_> = fresh_quads.into_iter().filter(|key| !disk.quads.contains(key)).collect();
-    let put_back = |new_shaders, new, new_quads: Vec<String>| {
+    let new_hots: Vec<_> = fresh_hots.into_iter().filter(|key| !disk.hots.contains(key)).collect();
+    let put_back = |new_shaders, new, new_quads: Vec<String>, new_hots: Vec<String>| {
         if let Some(noted) = NOTED.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             noted.fresh_shaders.extend::<Vec<_>>(new_shaders);
             noted.fresh.extend::<Vec<_>>(new);
             noted.fresh_quads.extend(new_quads);
+            noted.fresh_hots.extend(new_hots);
         }
     };
     if !new_shaders.is_empty() {
@@ -278,7 +300,7 @@ pub(crate) fn save() -> Option<std::io::Result<(usize, usize)>> {
                 disk.shaders.extend(new_shaders.into_iter().map(|(hash, _)| hash));
             }
             Err(e) => {
-                put_back(new_shaders, new, new_quads);
+                put_back(new_shaders, new, new_quads, new_hots);
                 return Some(Err(e));
             }
         }
@@ -287,7 +309,7 @@ pub(crate) fn save() -> Option<std::io::Result<(usize, usize)>> {
         match append(&dir.join(FILE), disk.whole, TAG, &new) {
             Ok(whole) => disk.whole = whole,
             Err(e) => {
-                put_back(Vec::new(), new, new_quads);
+                put_back(Vec::new(), new, new_quads, new_hots);
                 return Some(Err(e));
             }
         }
@@ -301,7 +323,19 @@ pub(crate) fn save() -> Option<std::io::Result<(usize, usize)>> {
         match written {
             Ok(()) => disk.quads.extend(new_quads),
             Err(e) => {
-                put_back(Vec::new(), Vec::new(), new_quads);
+                put_back(Vec::new(), Vec::new(), new_quads, new_hots);
+                return Some(Err(e));
+            }
+        }
+    }
+    if !new_hots.is_empty() {
+        let written = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(HOT_FILE)).and_then(|mut file| {
+            file.write_all(new_hots.iter().map(|key| format!("{key}\n")).collect::<String>().as_bytes())
+        });
+        match written {
+            Ok(()) => disk.hots.extend(new_hots),
+            Err(e) => {
+                put_back(Vec::new(), Vec::new(), Vec::new(), new_hots);
                 return Some(Err(e));
             }
         }
@@ -376,6 +410,13 @@ pub(crate) fn quads() -> HashSet<String> {
     listed.lines().filter(|l| !l.is_empty()).map(str::to_owned).collect()
 }
 
+/// The keys of the pipelines actually drawn or dispatched in earlier runs.
+pub(crate) fn hot() -> HashSet<String> {
+    let Some(dir) = super::blobs::dir() else { return HashSet::new() };
+    let listed = std::fs::read_to_string(dir.join(HOT_FILE)).unwrap_or_default();
+    listed.lines().filter(|l| !l.is_empty()).map(str::to_owned).collect()
+}
+
 /// One creation read back from the file.
 pub(crate) struct Listed {
     /// Stage and container hash, as `Shader` has them.
@@ -385,6 +426,11 @@ pub(crate) struct Listed {
 }
 
 impl Listed {
+    /// Whether this listed pipeline is a compute pipeline (no graphics stream state).
+    pub(crate) fn is_compute(&self) -> bool {
+        self.state.is_none()
+    }
+
     /// The graphics state the title's call made of these subobjects.
     pub(crate) fn graphics(&self) -> Option<Box<GraphicsState>> {
         let mut graphics = Box::new(GraphicsState::default());

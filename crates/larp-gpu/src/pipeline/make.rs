@@ -447,11 +447,12 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
     if let Some(made) = p.made.get() {
         if p.asked.load(Ordering::Relaxed) == u64::MAX {
             let frame = crate::frame::current();
-            if p.asked.compare_exchange(u64::MAX, frame, Ordering::Relaxed, Ordering::Relaxed).is_ok()
-                && let Some(base) = &p.base
-            {
-                // The next start makes the variant with its pipeline ([`listed`]).
-                super::created::note_quad(&base.key);
+            if p.asked.compare_exchange(u64::MAX, frame, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+                super::created::note_hot(&p.key);
+                if let Some(base) = &p.base {
+                    // The next start makes the variant with its pipeline ([`listed`]).
+                    super::created::note_quad(&base.key);
+                }
             }
         }
         return made.as_ref();
@@ -459,10 +460,12 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
     let frame = crate::frame::current();
     if p.asked.load(Ordering::Relaxed) == u64::MAX
         && p.asked.compare_exchange(u64::MAX, frame, Ordering::Relaxed, Ordering::Relaxed).is_ok()
-        && let Some(base) = &p.base
     {
-        // The next start makes the variant with its pipeline ([`listed`]).
-        super::created::note_quad(&base.key);
+        super::created::note_hot(&p.key);
+        if let Some(base) = &p.base {
+            // The next start makes the variant with its pipeline ([`listed`]).
+            super::created::note_quad(&base.key);
+        }
     }
     start(p, REQUESTED);
     if p.shaders.iter().any(|shader| shader.cull) {
@@ -1018,6 +1021,44 @@ fn lazy_pipelines() -> bool {
     })
 }
 
+/// `LARP_HOT_PIPELINES`: when active (default ON in `pc-optimized`, opt-out via
+/// `LARP_HOT_PIPELINES=0`), precompile all compute pipelines plus only the
+/// graphics pipelines previously drawn (`hot-pipelines.txt`), skipping the ~85k
+/// unused cold graphics permutations until first draw.
+fn parse_hot_pipelines_env(raw: Option<&str>) -> Option<bool> {
+    match raw?.trim().to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" | "yes" => Some(true),
+        "0" | "off" | "false" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+fn hot_pipelines_only() -> bool {
+    static OVERRIDE: OnceLock<Option<bool>> = OnceLock::new();
+    let env_override = *OVERRIDE.get_or_init(|| {
+        let raw = std::env::var("LARP_HOT_PIPELINES").ok();
+        parse_hot_pipelines_env(raw.as_deref())
+    });
+    env_override.unwrap_or_else(crate::console::is_pc_optimized)
+}
+
+/// Snapshot of `hot-pipelines.txt` loaded once at startup when Hot-Set mode is active.
+fn hot_at_start() -> &'static HashSet<String> {
+    static HOT: OnceLock<HashSet<String>> = OnceLock::new();
+    HOT.get_or_init(|| {
+        let set = super::created::hot();
+        tracing::info!(
+            hot_pipelines = set.len(),
+            "pipelines: Smart Hot-Set precompile active (all compute + previously drawn graphics)"
+        );
+        set
+    })
+}
+
+fn should_eager_queue(is_compute: bool, key: &str, hot_only: bool, hot_set: &HashSet<String>) -> bool {
+    !hot_only || is_compute || hot_set.contains(key)
+}
+
 /// At the title's creation of a pipeline: the one with its key, queued for
 /// the workers. The first creation starts the listed ones ([`listed`]).
 pub(crate) fn created(p: Pending) -> Arc<Pending> {
@@ -1028,7 +1069,10 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
     CREATED[usize::from(p.computes())].fetch_add(1, Ordering::Relaxed);
     let p = shared(p);
     if !lazy_pipelines() {
-        queue(&p);
+        let hot_only = hot_pipelines_only();
+        if !hot_only || p.computes() || hot_at_start().contains(&p.key) {
+            queue(&p);
+        }
     }
     p
 }
@@ -1059,13 +1103,26 @@ fn listed() {
         let list = super::created::list();
         let containers = super::created::containers();
         let with_variant = super::created::quads();
-        let target_sets: HashSet<String> = list
-            .iter()
-            .filter(|listed| with_variant.contains(&listed.key()))
-            .filter_map(|listed| Some(listed.graphics()?.target_set()))
-            .collect();
-        let [mut queued, mut variants, mut without_shader] = [0u64; 3];
+        let hot_only = hot_pipelines_only();
+        let hot_set = if hot_only { Some(hot_at_start()) } else { None };
+        let target_sets: HashSet<String> = if hot_only {
+            HashSet::new()
+        } else {
+            list.iter()
+                .filter(|listed| with_variant.contains(&listed.key()))
+                .filter_map(|listed| Some(listed.graphics()?.target_set()))
+                .collect()
+        };
+        let [mut queued, mut variants, mut without_shader, mut skipped_cold] = [0u64; 4];
         for listed in &list {
+            let is_compute = listed.is_compute();
+            let listed_key = if hot_only && !is_compute { Some(listed.key()) } else { None };
+            if let (Some(hot_set), Some(key)) = (hot_set, listed_key.as_deref())
+                && !should_eager_queue(false, key, true, hot_set)
+            {
+                skipped_cold += 1;
+                continue;
+            }
             let shaders: Option<Vec<Arc<Shader>>> = listed
                 .shaders
                 .iter()
@@ -1076,7 +1133,11 @@ fn listed() {
                 continue;
             };
             let graphics = listed.graphics();
-            let variant = graphics.as_ref().is_some_and(|g| target_sets.contains(&g.target_set()));
+            let variant = if hot_only {
+                listed_key.as_deref().is_some_and(|key| with_variant.contains(key))
+            } else {
+                graphics.as_ref().is_some_and(|g| target_sets.contains(&g.target_set()))
+            };
             let p = shared(Pending::new(shaders, graphics));
             queue(&p);
             queued += 1;
@@ -1088,6 +1149,8 @@ fn listed() {
         tracing::info!(
             listed = list.len(),
             queued,
+            skipped_cold,
+            hot_only,
             quad_mask_variants = variants,
             their_target_sets = target_sets.len(),
             without_a_stored_shader = without_shader,
@@ -1575,12 +1638,13 @@ fn hold_workers_for(logical: usize, ram_gib: Option<u64>) -> usize {
     logical.clamp(2, 24).min(memory_cap(ram_gib)).max(default_workers_for(logical, ram_gib))
 }
 
-const PC_OPT_AVAIL_RAM_CAP_BYTES: u64 = 12 << 30;
+const PC_OPT_AVAIL_RAM_CAP_BYTES: u64 = 4 << 30;
 const PC_OPT_LOW_RAM_WORKERS: usize = 2;
 
 /// Default `(steady, while_held)` pipeline workers when no env override is set.
-/// Under `PcOptimized` when available physical RAM is below 12 GiB, cap compile
-/// workers to 2 to prevent pagefile thrashing on 16 GB PCs.
+/// Under `PcOptimized` when available physical RAM is below 4 GiB, cap compile
+/// workers to 2 to prevent pagefile thrashing while keeping full compile speed
+/// whenever ample RAM is free.
 fn default_worker_counts(
     logical: usize,
     ram_gib: Option<u64>,
@@ -2108,9 +2172,21 @@ mod tests {
         assert!(leaves(15, 12, false));
         assert!(!leaves(11, 12, false));
 
-        // PcOptimized caps compile workers to 2 when available RAM < 12 GiB.
-        assert_eq!(default_worker_counts(12, Some(16), Some(10 * GIB), true), (2, 2));
-        assert_eq!(default_worker_counts(12, Some(16), Some(10 * GIB), false), (4, 4));
-        assert_eq!(default_worker_counts(12, Some(31), Some(12 * GIB), true), (8, 8));
+        // PcOptimized caps compile workers to 2 only when available RAM < 4 GiB.
+        assert_eq!(default_worker_counts(12, Some(16), Some(3 * GIB), true), (2, 2));
+        assert_eq!(default_worker_counts(12, Some(16), Some(3 * GIB), false), (4, 4));
+        assert_eq!(default_worker_counts(12, Some(16), Some(8 * GIB), true), (4, 4));
+        assert_eq!(default_worker_counts(12, Some(31), Some(8 * GIB), true), (8, 8));
+
+        // Smart Hot-Set precompile: compute always queued, cold graphics skipped.
+        let mut hot = HashSet::new();
+        hot.insert("gfx-hot".to_owned());
+        assert!(should_eager_queue(true, "comp-any", true, &hot));
+        assert!(should_eager_queue(false, "gfx-hot", true, &hot));
+        assert!(!should_eager_queue(false, "gfx-cold", true, &hot));
+        assert!(should_eager_queue(false, "gfx-cold", false, &hot));
+        assert_eq!(parse_hot_pipelines_env(Some("1")), Some(true));
+        assert_eq!(parse_hot_pipelines_env(Some("0")), Some(false));
+        assert_eq!(parse_hot_pipelines_env(None), None);
     }
 }
