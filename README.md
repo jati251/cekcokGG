@@ -1,15 +1,16 @@
 ![cekcokGG Banner](assets/banner.png)
 
-# cekcokGG v0.2.1 (forked from VODKA)
+# cekcokGG v0.2.2 (forked from VODKA)
 
-**cekcokGG** (`v0.2.1`) is a custom Windows x64 fork of **VODKA** (by **skuza**, forked from `larp`), an Xbox Series compatibility layer focused on maximum frame rates, low-VRAM/entry-RTX efficiency, adaptive PC stability, and smooth gameplay without sacrificing visual authenticity.
+**cekcokGG** (`v0.2.2`) is a custom Windows x64 fork of **VODKA** (by **skuza**, forked from `larp`), an Xbox Series compatibility layer focused on maximum frame rates, low-VRAM/entry-RTX efficiency, adaptive PC stability, and smooth gameplay without sacrificing visual authenticity.
 
 > **No game files included.** This repository and its release archives contain no original game files, game code, game assets, saves, caches, or proprietary SDK binaries. Supply your own copy of the Xbox Series title. This project is independent of the game's developer and publisher. Replacement HLSL shaders are written by hand or adapted from the layer's own translation output — see [`shaders/replace/README.md`](shaders/replace/README.md).
 
 ## Overview
 
 - **High-throughput D3D12 runtime (`cekcokgg.exe`)** built with Fat LTO (`x86-64-v3` for portable ZIPs, or `-NativeCpu` for host-tuned local builds), Warm Pipeline Manifest (`warm-manifest-v1.bin`) for ~10 s warm launches, multi-threaded deferred command lists, async compute, and **PC-Optimized Mode** (`--console pc-optimized`).
-- **v0.2.1 Low-Usage & Max-FPS Breakthroughs:**
+- **v0.2.2 Low-Usage, Slim-Cache & Max-FPS Breakthroughs:**
+  - **Smart Hot-Set Pipeline Precompile (`LARP_HOT_PIPELINES`, default ON in `PC-Optimized`):** Precompiles all ~2,682 compute pipelines + only actually-drawn graphics pipelines (`hot-pipelines.txt`), skipping ~85,000+ unused cold permutations to slash startup compile time and pipeline disk cache by **>90%**.
   - **Turbo / Max-FPS Mode (`LARP_TURBO=1`, Default On in `PC-Optimized`):** Enabled by default under `PC-Optimized` (opt-out via the Launcher toggle or `LARP_TURBO=0`) — applies imperceptible RAGE visual cuts (`tree_tessellation_enabled = off`, `shadow_grass_shadows = off`, `draw_scale = 85%`, low volumetrics/hair/deepsurface/imposter/decal/particles) and automatically stacks **Hybrid RT Lite** + **Dynamic VRS++** for maximum FPS while keeping authentic hardware RTGI **ON** (zero indoor bloom bugs). Explicit `settings.ini` or `LARP_*` overrides always win.
   - **Dynamic VRS+ & Aggressive VRS++ (`LARP_VRS=auto|foveated-aggressive|foveated|on|off`):** Forwards RAGE's native Hardware VRS and layers a Tier-2 Foveated Shading Rate Image (`auto` enables **Dynamic VRS++** in Turbo mode with a `0.55`/`0.76` foveated profile, or **Dynamic VRS+** in non-Turbo `PC-Optimized` with `0.68`/`0.86`).
   - **Hybrid "RT Lite" (`LARP_RT_LITE=1`):** Tailored for entry-level RTX GPUs (RTX 2060 / 3050 6 GB) and auto-engaged by Turbo — keeps hardware RTGI **ON** (zero indoor bloom bugs) while shifting secondary RT shadows & reflections to RAGE's native raster/screen-space fallbacks (**+15–35% FPS**, **−300–600 MB VRAM**). Explicit `LARP_RT_LITE=0` opts out even in Turbo mode.
@@ -18,7 +19,7 @@
 - **Display & Visuals:** Borderless Fullscreen default, HDR10, built-in **VI-Ultrawide** (21:9, 32:9, and 16:10 presets), and optional post-processing toggles (Motion Blur, Depth of Field, Vignette, Aim/Speed Vignette, Dark Screen Edges, Heat Haze).
 - **GUI Launcher (`cekcokgg-launcher.exe`):** Tauri + WebView2 launcher with 1-click SHA-256-verified runtime downloads, **Turbo / Max-FPS**, **VRS / VRS++**, & **Hybrid RT Lite** controls, **PC Setup** diagnostics (pagefile, NVIDIA profile, GPU preference, LarpCity save import), 12-language UI, theme sync to in-game overlays, and `.dll`/`.asi` mod loading (`mods\`).
 
-See [`CHANGELOG.md`](CHANGELOG.md) for the full v0.2.1 release notes and upstream VODKA history.
+See [`CHANGELOG.md`](CHANGELOG.md) for the full v0.2.2 release notes and upstream VODKA history.
 
 ## Console Profiles & PC-Optimized Mode
 

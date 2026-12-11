@@ -2765,7 +2765,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 function drawUpdateUi(): void {
-  const version = boot?.appVersion || '0.2.1'
+  const version = boot?.appVersion || '0.2.2'
   const railBtn = el<HTMLButtonElement>('rail-update-btn')
   if (railBtn) {
     railBtn.disabled = updateChecking || updateInstalling
@@ -3307,7 +3307,7 @@ function mountShell(): void {
               </button>
             </div>
             <button type="button" class="rail-update-btn" id="rail-update-btn" data-action="check-update" title="Check for updates (GitHub, mirror git.gtahub.st)">
-              <span class="rail-update-ver">v0.2.1</span>
+              <span class="rail-update-ver">v0.2.2</span>
               <span class="rail-update-label">Check updates</span>
             </button>
           </div>
