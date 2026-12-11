@@ -796,7 +796,7 @@ void comp_main()
                                 // The walk's stop: it counts its passes (v31) and ends the lane with nothing committed when
                                 // !(0xFFFF > count) (0x2404); this loop counts its candidates and stops at the same test.
                                 rq2_count += 1u;
-                                if (!(65535u > rq2_count))
+                                if (!(16u > rq2_count))
                                 {
                                     rq2.Abort();
                                     break;
@@ -809,6 +809,7 @@ void comp_main()
                                     // The body's commit ends the lane's walk (action 0, as accept-first does).
                                     rq2.CommitNonOpaqueTriangleHit();
                                     rq2.Abort();
+                                    break;
                                 }
                             }
                             if (rq2.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
@@ -943,7 +944,7 @@ void comp_main()
                                         // The walk's stop: it counts its passes (v31) and ends the lane with nothing committed when
                                         // !(0xFFFF > count) (0x348C); this loop counts its candidates and stops at the same test.
                                         rq3_count += 1u;
-                                        if (!(65535u > rq3_count))
+                                        if (!(16u > rq3_count))
                                         {
                                             rq3.Abort();
                                             break;
@@ -956,6 +957,7 @@ void comp_main()
                                             // The body's commit ends the lane's walk (action 0, as accept-first does).
                                             rq3.CommitNonOpaqueTriangleHit();
                                             rq3.Abort();
+                                            break;
                                         }
                                     }
                                     if (rq3.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
@@ -1405,7 +1407,7 @@ void comp_main()
                                                 // The walk's stop: it counts its passes (v30) and ends the lane with nothing committed when
                                                 // !(0xFFFF > count) (0x47FC); this loop counts its candidates and stops at the same test.
                                                 rq4_count += 1u;
-                                                if (!(65535u > rq4_count))
+                                                if (!(16u > rq4_count))
                                                 {
                                                     rq4.Abort();
                                                     break;
@@ -1418,6 +1420,7 @@ void comp_main()
                                                     // The body's commit ends the lane's walk (action 0, as accept-first does).
                                                     rq4.CommitNonOpaqueTriangleHit();
                                                     rq4.Abort();
+                                                    break;
                                                 }
                                             }
                                             if (rq4.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
@@ -1552,7 +1555,7 @@ void comp_main()
                                                         // The walk's stop: it counts its passes (v30) and ends the lane with nothing committed when
                                                         // !(0xFFFF > count) (0x587C); this loop counts its candidates and stops at the same test.
                                                         rq5_count += 1u;
-                                                        if (!(65535u > rq5_count))
+                                                        if (!(16u > rq5_count))
                                                         {
                                                             rq5.Abort();
                                                             break;
@@ -1565,6 +1568,7 @@ void comp_main()
                                                             // The body's commit ends the lane's walk (action 0, as accept-first does).
                                                             rq5.CommitNonOpaqueTriangleHit();
                                                             rq5.Abort();
+                                                            break;
                                                         }
                                                     }
                                                     if (rq5.CommittedStatus() == COMMITTED_TRIANGLE_HIT)

@@ -1115,6 +1115,7 @@ const CLEAR_DSV: u64 = after(15);
 const COPY_TEXTURE: u64 = after(16);
 const TABLE: u64 = after(17);
 const ROOT_VIEW: u64 = after(18);
+const SHADING_RATE: u64 = after(22);
 // after(19) .. after(21): UAV clears and discards, recorded where the list has them (not in this line:
 // its list table leaves those methods unimplemented, so they are not written down).
 
@@ -1304,6 +1305,22 @@ extern "system" fn scissors(this: This, count: u32, items: *const RECT) {
 extern "system" fn blend_factor(this: This, factor: *const [f32; 4]) {
     let given = !factor.is_null();
     front(this).put_with(BLEND_FACTOR, &[u64::from(given)], &[bytes_of(factor, usize::from(given))]);
+}
+extern "system" fn shading_rate(this: This, base_rate: u32, combiners: *const u32) {
+    let given = !combiners.is_null();
+    let c = if given {
+        // SAFETY: `RSSetShadingRate` passes either null or 2 `D3D12_SHADING_RATE_COMBINER` u32s.
+        unsafe { [combiners.read(), combiners.add(1).read()] }
+    } else {
+        [0, 0]
+    };
+    front(this).put(
+        SHADING_RATE,
+        &[
+            u64::from(base_rate) | (u64::from(given) << 32),
+            u64::from(c[0]) | (u64::from(c[1]) << 32),
+        ],
+    );
 }
 extern "system" fn heaps(this: This, count: u32, items: *const This) {
     let count = if items.is_null() { 0 } else { count };
@@ -1538,6 +1555,12 @@ fn translate(list: This, stream: &[u64], abandoned: &AtomicBool) -> (u64, bool) 
             VIEWPORTS => state::viewports(list, n as u32, at(w, 1, n)),
             SCISSORS => state::scissors(list, n as u32, at(w, 1, n)),
             BLEND_FACTOR => state::blend_factor(list, at(w, 1, n)),
+            SHADING_RATE => {
+                let base_rate = w[0] as u32;
+                let given = (w[0] >> 32) != 0;
+                let c = [w[1] as u32, (w[1] >> 32) as u32];
+                state::shading_rate(list, base_rate, if given { c.as_ptr() } else { std::ptr::null() });
+            }
             HEAPS => state::heaps(list, n as u32, at(w, 1, n)),
             COMPUTE_CONSTANTS => {
                 state::compute_constants(list, w[0] as u32, w[1] as u32, at(w, 2, w[1] as usize), (w[0] >> 32) as u32)
@@ -1680,7 +1703,7 @@ const MINE: [(usize, *const ()); 56] = [
     (33, super::ignored_state as *const ()),
     (34, super::ignored_state as *const ()),
     (73, super::ignored_state as *const ()),
-    (124, super::ignored_state as *const ()),
+    (124, shading_rate as *const ()),
 ];
 
 #[cfg(test)]

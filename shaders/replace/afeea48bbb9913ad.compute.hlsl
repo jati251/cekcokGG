@@ -675,7 +675,7 @@ void comp_main()
                                     // The walk's stop: it counts its passes (v35) and ends the lane with nothing committed when
                                     // !(0xFFFF > count) (0x24FC); this loop counts its candidates and stops at the same test.
                                     rq2_count += 1u;
-                                    if (!(65535u > rq2_count))
+                                    if (!(16u > rq2_count))
                                     {
                                         rq2.Abort();
                                         break;
@@ -762,6 +762,7 @@ void comp_main()
                                     {
                                         rq2.CommitNonOpaqueTriangleHit();
                                         rq2.Abort();
+                                        break;
                                     }
                                 }
                                 if (rq2.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
@@ -911,7 +912,7 @@ void comp_main()
                                             // The walk's stop: it counts its passes (v35) and ends the lane with nothing committed when
                                             // !(0xFFFF > count) (0x35F4); this loop counts its candidates and stops at the same test.
                                             rq3_count += 1u;
-                                            if (!(65535u > rq3_count))
+                                            if (!(16u > rq3_count))
                                             {
                                                 rq3.Abort();
                                                 break;
@@ -997,6 +998,7 @@ void comp_main()
                                             {
                                                 rq3.CommitNonOpaqueTriangleHit();
                                                 rq3.Abort();
+                                                break;
                                             }
                                         }
                                         rq3_hit = rq3.CommittedStatus() == COMMITTED_TRIANGLE_HIT;

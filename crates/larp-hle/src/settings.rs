@@ -49,6 +49,9 @@ struct Opt {
     /// an option that takes effect at the next start, the last one given to
     /// the title for one that takes effect at once.
     running: Pick,
+    /// A soft default supplied by an active profile/preset (`pc-optimized` or
+    /// Hybrid `RT Lite`). Always yields to `env` and explicit `running`/`wanted`.
+    soft_default: Pick,
     /// A change of an option that takes effect at once, waiting for the
     /// manager's next update.
     queued: Option<Pick>,
@@ -67,6 +70,7 @@ impl Opt {
             .as_ref()
             .map(|e| e.1)
             .or_else(|| self.running.map(|i| self.def.choices[i].value))
+            .or_else(|| self.soft_default.map(|i| self.def.choices[i].value))
     }
 
     /// When a change takes effect in this run. One of the layer's own
@@ -87,6 +91,7 @@ impl Opt {
         match pick {
             Some(i) => self.def.choices[i].text.to_owned(),
             None if let Some(ours) = self.def.target.layer_default() => format!("default ({ours})"),
+            None if let Some(i) = self.soft_default => format!("default ({})", self.def.choices[i].text),
             None => match self.title {
                 Some(v) => format!("title ({})", self.number(v)),
                 None => "title".to_owned(),
@@ -316,44 +321,100 @@ fn save(path: &Path, text: &str) -> std::io::Result<()> {
     std::fs::rename(&new, path)
 }
 
-/// Reads the settings file at `path`, writing it with its defaults first
-/// if there is none, and says in the log what it changes. Call before the
-/// title runs.
-pub fn load(path: PathBuf) {
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let text = file::default_text();
-            match save(&path, &text) {
-                Ok(()) => println!(
-                    "settings       {} written with its defaults",
-                    path.display()
-                ),
-                Err(e) => tracing::warn!(
-                    "settings: {} not written ({e}), the defaults are used",
-                    path.display()
-                ),
+/// Layer 1: visual-safe RAGE soft defaults active under `pc-optimized`
+/// (unless `LARP_PC_OPT_RAGE_TUNING` is `"0"`, `"off"`, `"false"`, or `"no"`).
+/// Never touches RTGI, primary RT shadows, or artistic screen effects.
+const PC_OPT_SOFT_DEFAULTS: &[(&str, &str)] = &[
+    ("vrs_enabled", "on"),
+    ("volumetrics_raymarch_resolution_unclamped", "off"),
+    ("shadow_particle_shadows", "off"),
+    ("rt_lod_light_shadows", "off"),
+    ("max_tex_upgrades_per_frame", "8"),
+    ("lens_flares_screen_res_div_exponent", "2"),
+];
+
+/// Layer 2: Hybrid "RT Lite" soft defaults active when `LARP_RT_LITE` is
+/// enabled. Keeps RTGI ON (`global_illumination_quality = low`) to avoid
+/// indoor lighting/bloom bugs while moving heavy secondary RT passes to
+/// lightweight / screen-space fallbacks.
+const RT_LITE_SOFT_DEFAULTS: &[(&str, &str)] = &[
+    ("global_illumination_quality", "low"),
+    ("bvh_quality", "low"),
+    ("rt_directional_shadows", "low"),
+    ("rt_local_shadows", "low"),
+    ("rt_lod_light_shadows", "off"),
+    ("rt_dynamic_shadows", "off"),
+    ("reflection_quality", "low"),
+    ("ssro_sample_count", "2"),
+    ("water_reflection_res_x", "512"),
+    ("water_reflection_res_y", "256"),
+    ("vehicle_hd_count", "3"),
+];
+
+/// Whether `LARP_PC_OPT_RAGE_TUNING` permits Layer 1 soft defaults (enabled by
+/// default; disabled only by `"0"`, `"off"`, `"false"`, or `"no"`).
+fn pc_opt_rage_tuning_enabled(env_val: Option<&str>) -> bool {
+    !env_val.is_some_and(|v| {
+        matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")
+    })
+}
+
+/// Applies Layer 1 (`pc-optimized`) and Layer 2 (Hybrid `RT Lite`) soft
+/// defaults to `opts`. Returns the keys actively taking effect from each layer
+/// (i.e. not overridden by an explicit `settings.ini` choice or `LARP_*` env).
+fn apply_soft_defaults(
+    opts: &mut [Opt],
+    pc_optimized: bool,
+    rage_tuning: bool,
+    rt_lite: bool,
+) -> (Vec<&'static str>, Vec<&'static str>) {
+    let mut pc_opt_applied = Vec::new();
+    let mut rt_lite_applied = Vec::new();
+    let mut apply_layer = |entries: &[(&'static str, &'static str)], applied: &mut Vec<&'static str>| {
+        for &(key, value) in entries {
+            let Some(opt) = opts.iter_mut().find(|o| o.def.key == key) else {
+                tracing::warn!(key, "settings: unknown soft-default key, ignored");
+                continue;
+            };
+            let Some(Some(choice_idx)) = parse(opt.def, value) else {
+                tracing::warn!(key, value, "settings: invalid soft-default value, ignored");
+                continue;
+            };
+            opt.soft_default = Some(choice_idx);
+            if opt.env.is_none() && opt.wanted.is_none() {
+                applied.push(key);
             }
-            text
-        }
-        Err(e) => {
-            tracing::warn!(
-                "settings: {} not read ({e}), the defaults are used",
-                path.display()
-            );
-            String::new()
         }
     };
-    let file = file::File::parse(&text);
+    if pc_optimized && rage_tuning {
+        apply_layer(PC_OPT_SOFT_DEFAULTS, &mut pc_opt_applied);
+    }
+    if rt_lite {
+        apply_layer(RT_LITE_SOFT_DEFAULTS, &mut rt_lite_applied);
+    }
+    (pc_opt_applied, rt_lite_applied)
+}
+
+/// Builds the full option table from a parsed `settings.ini`, an environment
+/// lookup, and the active soft-default flags.
+fn build_opts(
+    file: &file::File,
+    path: &Path,
+    env_lookup: impl Fn(&Setting) -> Option<(String, f64)>,
+    pc_optimized: bool,
+    rage_tuning: bool,
+    rt_lite: bool,
+) -> (Vec<Opt>, Vec<&'static str>, Vec<&'static str>) {
     let mut opts: Vec<Opt> = SETTINGS
         .iter()
         .map(|def| Opt {
             def,
             wanted: None,
             running: None,
+            soft_default: None,
             queued: None,
             title: None,
-            env: env(def),
+            env: env_lookup(def),
         })
         .collect();
     for line in file.strays() {
@@ -397,8 +458,68 @@ pub fn load(path: PathBuf) {
             ),
         }
     }
+    let (pc_opt_applied, rt_lite_applied) =
+        apply_soft_defaults(&mut opts, pc_optimized, rage_tuning, rt_lite);
     for o in &mut opts {
         o.running = o.wanted;
+    }
+    (opts, pc_opt_applied, rt_lite_applied)
+}
+
+/// Reads the settings file at `path`, writing it with its defaults first
+/// if there is none, and says in the log what it changes. Call before the
+/// title runs.
+pub fn load(path: PathBuf) {
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let text = file::default_text();
+            match save(&path, &text) {
+                Ok(()) => println!(
+                    "settings       {} written with its defaults",
+                    path.display()
+                ),
+                Err(e) => tracing::warn!(
+                    "settings: {} not written ({e}), the defaults are used",
+                    path.display()
+                ),
+            }
+            text
+        }
+        Err(e) => {
+            tracing::warn!(
+                "settings: {} not read ({e}), the defaults are used",
+                path.display()
+            );
+            String::new()
+        }
+    };
+    let file = file::File::parse(&text);
+    let pc_opt = larp_gpu::console::is_pc_optimized();
+    let rage_tuning_env = std::env::var("LARP_PC_OPT_RAGE_TUNING").ok();
+    let rage_tuning = pc_opt_rage_tuning_enabled(rage_tuning_env.as_deref());
+    let rt_lite = larp_gpu::rt::is_rt_lite();
+    let (opts, pc_opt_applied, rt_lite_applied) =
+        build_opts(&file, &path, env, pc_opt, rage_tuning, rt_lite);
+    if pc_opt && !rage_tuning {
+        tracing::info!(
+            "settings: pc-optimized RAGE soft defaults disabled by LARP_PC_OPT_RAGE_TUNING"
+        );
+    } else if !pc_opt_applied.is_empty() {
+        tracing::info!(
+            count = pc_opt_applied.len(),
+            keys = %pc_opt_applied.join(", "),
+            "settings: pc-optimized visual-safe RAGE soft defaults active"
+        );
+    }
+    if rt_lite {
+        tracing::info!(
+            count = rt_lite_applied.len(),
+            keys = %rt_lite_applied.join(", "),
+            "settings: Hybrid RT Lite soft defaults active (RTGI kept on at low; secondary RT tuned)"
+        );
+    }
+    for o in &opts {
         ours(o.def.target, o.written());
     }
     let set: Vec<String> = opts
@@ -733,21 +854,20 @@ unsafe fn apply_draw_scale(block: *mut u8, opts: &[Opt], scale: Option<f64>) {
     }
 }
 
-/// At the entry of `frame_settings_mgr_apply(manager, block, flag)`: our
-/// values into `block`, which the title is about to make current; the
-/// title's own values read from it first where ours are not in it.
+/// Writes all active option overrides (env, explicit user choice, or soft
+/// default) into RAGE's `0x6F8` settings block, capturing the title's own
+/// values on the first apply.
 ///
 /// # Safety
-/// `block` must be the title's settings block, [`BLOCK_SIZE`] bytes,
-/// writable, and not read by another thread meanwhile.
-pub unsafe fn applying(block: *mut u8) {
-    let mut guard = state();
-    let Some(s) = guard.as_mut() else { return };
-    let first = !s.applied;
-    s.applied = true;
-    let draw_scale = draw_scale_value(&s.opts);
+/// `block` must be a writable settings block of [`BLOCK_SIZE`] bytes.
+unsafe fn apply_opts_to_block(
+    block: *mut u8,
+    opts: &mut [Opt],
+    first: bool,
+    draw_scale: Option<f64>,
+) -> Vec<String> {
     let mut ours = Vec::new();
-    for o in &mut s.opts {
+    for o in opts {
         // SAFETY: the caller's block.
         let Some(was) = (unsafe { get(block, o.def.target) }) else {
             continue;
@@ -783,6 +903,24 @@ pub unsafe fn applying(block: *mut u8) {
             }
         }
     }
+    ours
+}
+
+/// At the entry of `frame_settings_mgr_apply(manager, block, flag)`: our
+/// values into `block`, which the title is about to make current; the
+/// title's own values read from it first where ours are not in it.
+///
+/// # Safety
+/// `block` must be the title's settings block, [`BLOCK_SIZE`] bytes,
+/// writable, and not read by another thread meanwhile.
+pub unsafe fn applying(block: *mut u8) {
+    let mut guard = state();
+    let Some(s) = guard.as_mut() else { return };
+    let first = !s.applied;
+    s.applied = true;
+    let draw_scale = draw_scale_value(&s.opts);
+    // SAFETY: `block` is writable (`BLOCK_SIZE` bytes) per caller contract.
+    let mut ours = unsafe { apply_opts_to_block(block, &mut s.opts, first, draw_scale) };
     if let Some(scale) = draw_scale {
         // SAFETY: `block` is writable (`BLOCK_SIZE` bytes) per caller contract.
         unsafe { apply_draw_scale(block, &s.opts, Some(scale)) };
@@ -1029,7 +1167,10 @@ pub unsafe fn asking(manager: usize) {
                 pick.map_or("default", |i| o.def.choices[i].text)
             ));
         } else if o.def.target.in_block()
-            && let Some(v) = pick.map(|i| o.def.choices[i].value).or(o.title)
+            && let Some(v) = pick
+                .or(o.soft_default)
+                .map(|i| o.def.choices[i].value)
+                .or(o.title)
         {
             // SAFETY: our copy, BLOCK_SIZE bytes.
             unsafe { put(block, o.def.target, v) };
@@ -1185,7 +1326,15 @@ mod tests {
         *state() = Some(State {
             path: path.clone(),
             file: file::File::parse(contents),
-            opts: vec![Opt { def, wanted: off, running: off, queued: None, title: None, env: None }],
+            opts: vec![Opt {
+                def,
+                wanted: off,
+                running: off,
+                soft_default: None,
+                queued: None,
+                title: None,
+                env: None,
+            }],
             menu: menu::Menu::default(),
             manager: None,
             live: false,
@@ -1216,5 +1365,210 @@ mod tests {
         *state() = None;
         larp_gpu::rr::ask(None);
         std::fs::remove_file(path).unwrap();
+    }
+
+    fn opt_by_key<'a>(opts: &'a [Opt], key: &str) -> &'a Opt {
+        opts.iter().find(|o| o.def.key == key).unwrap_or_else(|| panic!("missing setting {key}"))
+    }
+
+    #[test]
+    fn soft_default_tables_match_exact_game_settings_choices() {
+        for &(key, value) in PC_OPT_SOFT_DEFAULTS.iter().chain(RT_LITE_SOFT_DEFAULTS.iter()) {
+            let def = SETTINGS
+                .iter()
+                .find(|s| s.key == key)
+                .unwrap_or_else(|| panic!("unknown soft-default key `{key}`"));
+            let parsed = parse(def, value);
+            assert!(
+                matches!(parsed, Some(Some(_))),
+                "soft-default `{key} = {value}` is not a valid choice in larp_game::settings"
+            );
+        }
+    }
+
+    #[test]
+    fn pc_opt_soft_defaults_apply_when_unset_and_preserve_visual_settings() {
+        let f = file::File::parse(&file::default_text());
+        let (mut opts, pc_applied, rt_applied) =
+            build_opts(&f, Path::new("settings.ini"), |_| None, true, true, false);
+        assert_eq!(pc_applied.len(), PC_OPT_SOFT_DEFAULTS.len());
+        assert!(rt_applied.is_empty());
+
+        // Layer 1 keys all take their visual-safe soft defaults.
+        assert_eq!(opt_by_key(&opts, "vrs_enabled").written(), Some(1.0));
+        assert_eq!(opt_by_key(&opts, "volumetrics_raymarch_resolution_unclamped").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "shadow_particle_shadows").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "rt_lod_light_shadows").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "max_tex_upgrades_per_frame").written(), Some(8.0));
+        assert_eq!(opt_by_key(&opts, "lens_flares_screen_res_div_exponent").written(), Some(2.0));
+
+        // Standard pc-optimized NEVER touches RTGI, primary RT shadows, or artistic screen effects.
+        for untouched in [
+            "global_illumination_quality",
+            "rt_directional_shadows",
+            "rt_local_shadows",
+            "rt_dynamic_shadows",
+            "depth_of_field",
+            "vignette",
+            "heat_haze",
+            "timecycle_quality",
+        ] {
+            assert_eq!(
+                opt_by_key(&opts, untouched).written(),
+                None,
+                "standard pc-optimized must not touch `{untouched}`"
+            );
+        }
+
+        // Verify exact writes into RAGE's 0x6F8 settings block.
+        let mut block = vec![0u8; BLOCK_SIZE];
+        let b = block.as_mut_ptr();
+        unsafe {
+            write(b, 0x619, Kind::Bool, 0.0); // vrs_enabled
+            write(b, 0x5e8, Kind::Bool, 1.0); // volumetrics_raymarch_resolution_unclamped
+            write(b, 0x5a9, Kind::Bool, 1.0); // shadow_particle_shadows
+            write(b, 0x590, Kind::Bool, 1.0); // rt_lod_light_shadows
+            write(b, 0x560, Kind::I32, 20.0); // max_tex_upgrades_per_frame
+            write(b, 0x568, Kind::I32, 0.0); // lens_flares_screen_res_div_exponent
+            write(b, 0x4a8, Kind::I32, 2.0); // global_illumination_quality (high)
+            apply_opts_to_block(b, &mut opts, true, None);
+            assert_eq!(read(b, 0x619, Kind::Bool), 1.0);
+            assert_eq!(read(b, 0x5e8, Kind::Bool), 0.0);
+            assert_eq!(read(b, 0x5a9, Kind::Bool), 0.0);
+            assert_eq!(read(b, 0x590, Kind::Bool), 0.0);
+            assert_eq!(read(b, 0x560, Kind::I32), 8.0);
+            assert_eq!(read(b, 0x568, Kind::I32), 2.0);
+            assert_eq!(read(b, 0x4a8, Kind::I32), 2.0); // untouched!
+        }
+    }
+
+    #[test]
+    fn explicit_ini_and_env_values_always_override_soft_defaults() {
+        let ini = "\
+[untested]
+vrs_enabled = off
+max_tex_upgrades_per_frame = 20
+global_illumination_quality = high
+rt_dynamic_shadows = on
+water_reflection_res_x = 1024
+";
+        let f = file::File::parse(ini);
+        let (opts, pc_applied, rt_applied) = build_opts(
+            &f,
+            Path::new("settings.ini"),
+            |def| {
+                // Simulate an explicit env override winning over a soft default.
+                if def.key == "reflection_quality" {
+                    Some(("ultra".to_owned(), 3.0))
+                } else {
+                    None
+                }
+            },
+            true,
+            true,
+            true,
+        );
+
+        // User settings.ini overrides Layer 1 and Layer 2 soft defaults.
+        assert_eq!(opt_by_key(&opts, "vrs_enabled").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "max_tex_upgrades_per_frame").written(), Some(20.0));
+        assert_eq!(opt_by_key(&opts, "global_illumination_quality").written(), Some(2.0));
+        assert_eq!(opt_by_key(&opts, "rt_dynamic_shadows").written(), Some(1.0));
+        assert_eq!(opt_by_key(&opts, "water_reflection_res_x").written(), Some(1024.0));
+        // Env overrides soft default.
+        assert_eq!(opt_by_key(&opts, "reflection_quality").written(), Some(3.0));
+        // Unset keys still get their soft defaults.
+        assert_eq!(opt_by_key(&opts, "shadow_particle_shadows").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "bvh_quality").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "ssro_sample_count").written(), Some(2.0));
+        assert_eq!(opt_by_key(&opts, "water_reflection_res_y").written(), Some(256.0));
+        assert_eq!(opt_by_key(&opts, "vehicle_hd_count").written(), Some(3.0));
+
+        assert!(!pc_applied.contains(&"vrs_enabled"));
+        assert!(!pc_applied.contains(&"max_tex_upgrades_per_frame"));
+        assert!(!rt_applied.contains(&"global_illumination_quality"));
+        assert!(!rt_applied.contains(&"reflection_quality"));
+    }
+
+    #[test]
+    fn rage_tuning_env_flag_disables_layer_1_cleanly() {
+        for off_val in ["0", "off", "OFF", "false", "False", "no", " 0 "] {
+            assert!(!pc_opt_rage_tuning_enabled(Some(off_val)), "expected disabled for {off_val:?}");
+        }
+        for on_val in [None, Some(""), Some("1"), Some("on"), Some("true")] {
+            assert!(pc_opt_rage_tuning_enabled(on_val), "expected enabled for {on_val:?}");
+        }
+
+        let f = file::File::parse("");
+        // Layer 1 disabled by LARP_PC_OPT_RAGE_TUNING=0 (with RT Lite off).
+        let (opts, pc_applied, rt_applied) =
+            build_opts(&f, Path::new("settings.ini"), |_| None, true, false, false);
+        assert!(pc_applied.is_empty());
+        assert!(rt_applied.is_empty());
+        for &(key, _) in PC_OPT_SOFT_DEFAULTS {
+            assert_eq!(opt_by_key(&opts, key).written(), None, "{key} should be untouched");
+        }
+
+        // Non-pc-optimized profile also leaves Layer 1 inactive.
+        let (opts_xsx, pc_applied_xsx, _) =
+            build_opts(&f, Path::new("settings.ini"), |_| None, false, true, false);
+        assert!(pc_applied_xsx.is_empty());
+        for &(key, _) in PC_OPT_SOFT_DEFAULTS {
+            assert_eq!(opt_by_key(&opts_xsx, key).written(), None, "{key} should be untouched on Series X");
+        }
+    }
+
+    #[test]
+    fn rt_lite_keeps_rtgi_low_and_applies_all_secondary_rt_fallbacks() {
+        let f = file::File::parse(&file::default_text());
+        let (mut opts, _, rt_applied) =
+            build_opts(&f, Path::new("settings.ini"), |_| None, true, true, true);
+        assert_eq!(rt_applied.len(), RT_LITE_SOFT_DEFAULTS.len());
+
+        // RTGI stays ON at low (value 0.0, never disabled!).
+        assert_eq!(opt_by_key(&opts, "global_illumination_quality").written(), Some(0.0));
+        // Secondary RT fallbacks & budgets.
+        assert_eq!(opt_by_key(&opts, "bvh_quality").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "rt_directional_shadows").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "rt_local_shadows").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "rt_lod_light_shadows").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "rt_dynamic_shadows").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "reflection_quality").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "ssro_sample_count").written(), Some(2.0));
+        assert_eq!(opt_by_key(&opts, "water_reflection_res_x").written(), Some(512.0));
+        assert_eq!(opt_by_key(&opts, "water_reflection_res_y").written(), Some(256.0));
+        assert_eq!(opt_by_key(&opts, "vehicle_hd_count").written(), Some(3.0));
+        // Layer 1 defaults still apply underneath RT Lite.
+        assert_eq!(opt_by_key(&opts, "vrs_enabled").written(), Some(1.0));
+        assert_eq!(opt_by_key(&opts, "max_tex_upgrades_per_frame").written(), Some(8.0));
+
+        // Verify block writes for RT Lite fields.
+        let mut block = vec![0u8; BLOCK_SIZE];
+        let b = block.as_mut_ptr();
+        unsafe {
+            write(b, 0x4a8, Kind::I32, 2.0); // global_illumination_quality
+            write(b, 0x4f8, Kind::I32, 2.0); // bvh_quality
+            write(b, 0x588, Kind::I32, 2.0); // rt_directional_shadows
+            write(b, 0x58c, Kind::I32, 2.0); // rt_local_shadows
+            write(b, 0x590, Kind::Bool, 1.0); // rt_lod_light_shadows
+            write(b, 0x591, Kind::Bool, 1.0); // rt_dynamic_shadows
+            write(b, 0x4c4, Kind::I32, 2.0); // reflection_quality
+            write(b, 0x5b8, Kind::I32, 8.0); // ssro_sample_count
+            write(b, 0x5f0, Kind::I32, 1024.0); // water_reflection_res_x
+            write(b, 0x5f4, Kind::I32, 512.0); // water_reflection_res_y
+            write(b, 0x5dc, Kind::I32, 8.0); // vehicle_hd_count
+            apply_opts_to_block(b, &mut opts, true, None);
+            assert_eq!(read(b, 0x4a8, Kind::I32), 0.0);
+            assert_eq!(read(b, 0x4f8, Kind::I32), 0.0);
+            assert_eq!(read(b, 0x588, Kind::I32), 0.0);
+            assert_eq!(read(b, 0x58c, Kind::I32), 0.0);
+            assert_eq!(read(b, 0x590, Kind::Bool), 0.0);
+            assert_eq!(read(b, 0x591, Kind::Bool), 0.0);
+            assert_eq!(read(b, 0x4c4, Kind::I32), 0.0);
+            assert_eq!(read(b, 0x5b8, Kind::I32), 2.0);
+            assert_eq!(read(b, 0x5f0, Kind::I32), 512.0);
+            assert_eq!(read(b, 0x5f4, Kind::I32), 256.0);
+            assert_eq!(read(b, 0x5dc, Kind::I32), 3.0);
+        }
     }
 }

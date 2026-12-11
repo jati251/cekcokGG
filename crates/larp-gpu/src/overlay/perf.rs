@@ -586,6 +586,17 @@ mod sampler {
         }
     }
 
+    fn header_badge(rt_lite: bool, vrs: Option<&'static str>) -> (&'static str, Tone) {
+        let ok = Tone::Rgb(super::super::ok_rgb());
+        match (rt_lite, vrs) {
+            (true, Some("VRS+")) => ("VRS+·RTL", ok),
+            (true, Some(_)) => ("VRS·RTL", ok),
+            (true, None) => ("RT-Lite", ok),
+            (false, Some(label)) => (label, ok),
+            (false, None) => ("VODKA", Tone::Dim),
+        }
+    }
+
     /// A frame time as the rate it makes and itself, in the columns every
     /// such row shares: "<rate> fps  <time> ms", the time with a decimal
     /// under 100 ms.
@@ -717,12 +728,13 @@ mod sampler {
                 head.push(span(0, "-", Tone::Dim));
                 head.push(span(3, "fps", Tone::Dim));
             }
+            let (badge_text, badge_tone) = header_badge(crate::rt::is_rt_lite(), crate::vrs::active_label());
             let mut rows = vec![
                 Row {
                     band: Band::Plain,
                     spans: vec![
                         span(0, profile_header(crate::console::current()), Tone::Heading),
-                        right("VODKA".to_owned(), Tone::Dim),
+                        right(badge_text.to_owned(), badge_tone),
                     ],
                 },
                 Row { band: Band::Head, spans: head },
@@ -812,5 +824,28 @@ mod sampler {
             }
             Panel { columns: COLUMNS, rows }
         }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn header_rt_lite_badge_fits_alongside_every_profile() {
+        use crate::console::Console;
+        for console in [Console::PcOptimized, Console::SeriesS, Console::SeriesX] {
+            let left = profile_header(console).chars().count() as u16;
+            for rt_lite in [false, true] {
+                for vrs in [None, Some("VRS"), Some("VRS+")] {
+                    let (badge, _) = header_badge(rt_lite, vrs);
+                    let badge_len = badge.chars().count() as u16;
+                    assert!(
+                        left + 1 + badge_len <= COLUMNS,
+                        "{console:?} + {badge} overflows {COLUMNS} columns"
+                    );
+                }
+            }
+        }
+        assert_eq!(header_badge(true, Some("VRS+")).0, "VRS+·RTL");
+        assert_eq!(header_badge(true, None).0, "RT-Lite");
+        assert_eq!(header_badge(false, Some("VRS+")).0, "VRS+");
+        assert_eq!(header_badge(false, None).0, "VODKA");
     }
 }

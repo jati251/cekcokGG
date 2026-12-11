@@ -419,6 +419,18 @@ pub(crate) struct State {
     blend: Option<[f32; 4]>,
     stencil: Option<u32>,
     depth_bounds: Option<[f32; 2]>,
+    /// Title's shading rate (`RSSetShadingRate`, slot 124): `(base_rate, combiners)`.
+    shading_rate: (u32, [u32; 2]),
+    /// Whether the title explicitly called `RSSetShadingRate` since last reset.
+    shading_rate_set: bool,
+    /// Effective host VRS state currently bound on the open `HostList`:
+    /// `(base_rate, combiners_opt, sri_raw_ptr)`. `None` when freshly reset or invalidated.
+    host_vrs: Option<(u32, Option<[u32; 2]>, usize)>,
+    /// A foreign pass (`after_foreign`, `twin_out`) may have touched VRS state on this host list.
+    dirty_vrs: bool,
+    /// Cached render-target dimensions for Tier-2 Foveated VRS+ eligibility:
+    /// `(num_rtvs, first_rt_w, first_rt_h, max_bound_w, max_bound_h, sample_count)`.
+    target_vrs_dims: (usize, u32, u32, u32, u32, u32),
     /// The quad sample mask the title set since it last set a pipeline
     /// ([`State::set_quad_mask`]); none: the pipeline's own sample mask on all
     /// four pixels of the quad. A host list that continues this one after a
@@ -2733,6 +2745,11 @@ impl State {
             blend,
             stencil,
             depth_bounds,
+            shading_rate,
+            shading_rate_set,
+            host_vrs,
+            dirty_vrs,
+            target_vrs_dims,
             quad_mask,
             quad_classed,
             quad_bits,
@@ -2807,6 +2824,11 @@ impl State {
         *blend = None;
         *stencil = None;
         *depth_bounds = None;
+        *shading_rate = (0, [0, 0]);
+        *shading_rate_set = false;
+        *host_vrs = None;
+        *dirty_vrs = false;
+        *target_vrs_dims = (0, 0, 0, 0, 0, 0);
         *quad_mask = None;
         *quad_classed = None;
         *quad_bits = 0;
@@ -3247,6 +3269,13 @@ impl State {
         let mut rtvs = std::mem::take(&mut self.scratch.rtvs);
         rtvs.clear();
         let collect_rr = crate::rr::gbuffer::active();
+        let track_vrs = crate::vrs::foveated_active(host);
+        let mut vrs_first_w = 0u32;
+        let mut vrs_first_h = 0u32;
+        let mut vrs_max_w = 0u32;
+        let mut vrs_max_h = 0u32;
+        let mut vrs_samples = 0u32;
+        let mut vrs_all_2d = true;
         let mut gb_slots = if collect_rr { Vec::with_capacity(self.target_views.len()) } else { Vec::new() };
         for record in &self.target_views {
             let Some(texture) = crate::resource::host_resource(record.resource) else {
@@ -3267,14 +3296,34 @@ impl State {
                 }
                 continue;
             };
+            let desc_opt = record.desc();
+            if track_vrs {
+                // SAFETY: `texture` is a live host `ID3D12Resource`.
+                let td = unsafe { texture.GetDesc() };
+                if td.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D {
+                    vrs_all_2d = false;
+                }
+                let mip = desc_opt.as_ref().map_or(0, rtv_mip_slice).min(31);
+                let w = ((td.Width as u32) >> mip).max(1);
+                let h = (td.Height >> mip).max(1);
+                if vrs_first_w == 0 {
+                    vrs_first_w = w;
+                    vrs_first_h = h;
+                    vrs_samples = td.SampleDesc.Count;
+                } else {
+                    vrs_samples = vrs_samples.max(td.SampleDesc.Count);
+                }
+                vrs_max_w = vrs_max_w.max(w);
+                vrs_max_h = vrs_max_h.max(h);
+            }
             if collect_rr {
-                let fmt = record.desc().map_or(0, |d| d.Format.0 as u32);
+                let fmt = desc_opt.as_ref().map_or(0, |d| d.Format.0 as u32);
                 gb_slots.push((record.resource as usize, fmt));
             }
             self.targets.push(record.resource as usize);
             #[cfg(feature = "diagnostics")]
             crate::capture::note_target(record.resource);
-            rtvs.push(host.rtv(rtvs.len() as u32, Some(texture), record.desc().as_ref()));
+            rtvs.push(host.rtv(rtvs.len() as u32, Some(texture), desc_opt.as_ref()));
         }
         self.depth = 0;
         self.depth_state = DEPTH_WRITE;
@@ -3283,12 +3332,33 @@ impl State {
             let texture = crate::resource::host_resource(record.resource)?;
             self.depth = record.resource as usize;
             let dd = record.depth_desc();
+            if track_vrs {
+                // SAFETY: `texture` is a live host `ID3D12Resource`.
+                let td = unsafe { texture.GetDesc() };
+                let mip = dd.as_ref().map_or(0, dsv_mip_slice).min(31);
+                let w = ((td.Width as u32) >> mip).max(1);
+                let h = (td.Height >> mip).max(1);
+                vrs_max_w = vrs_max_w.max(w);
+                vrs_max_h = vrs_max_h.max(h);
+            }
             gb_depth_fmt = dd.as_ref().map_or(0, |d| d.Format.0 as u32);
             self.depth_state = depth_state(texture, dd.as_ref());
             #[cfg(feature = "diagnostics")]
             crate::capture::note_target(record.resource);
             Some(host.dsv(texture, dd.as_ref()))
         });
+        self.target_vrs_dims = if track_vrs {
+            (
+                self.targets.len(),
+                vrs_first_w,
+                vrs_first_h,
+                vrs_max_w,
+                vrs_max_h,
+                if vrs_all_2d { vrs_samples } else { 0 },
+            )
+        } else {
+            (self.targets.len(), 0, 0, 0, 0, 0)
+        };
         if collect_rr {
             crate::rr::gbuffer::bound(&gb_slots, self.depth, gb_depth_fmt);
         }
@@ -3380,6 +3450,17 @@ impl State {
         }
     }
 
+    /// Title's `RSSetShadingRate` (List5 slot 124): stored lazily and synced
+    /// before graphics draws in [`Self::sync_vrs`] with zero overhead when unchanged.
+    pub(crate) fn set_shading_rate(&mut self, base_rate: u32, combiners: Option<[u32; 2]>) {
+        let c = combiners.map_or([0, 0], |[c0, c1]| [
+            crate::vrs::sanitize_combiner(c0),
+            crate::vrs::sanitize_combiner(c1),
+        ]);
+        self.shading_rate = (base_rate, c);
+        self.shading_rate_set = true;
+    }
+
     /// Work of the layer's recorded on the host list set its own compute root signature and
     /// pipeline (`crate::rt`): the next dispatch sets the title's again.
     pub(crate) fn host_compute_lost(&mut self) {
@@ -3421,8 +3502,10 @@ impl State {
         self.input_vertex = None;
         self.input_index = None;
         self.host_topology = None;
+        self.host_vrs = None;
         self.pending_replay = true;
         self.dirty_targets |= dirty_targets;
+        self.dirty_vrs |= dirty_targets;
     }
 
     /// Replays deferred graphics fixed-function state onto `list` just before
@@ -3441,6 +3524,7 @@ impl State {
             // The title set none: clear any foreign/plane-pass depth target.
             // SAFETY: an open list.
             unsafe { list.list.OMSetRenderTargets(0, None, false, None) };
+            self.target_vrs_dims = (0, 0, 0, 0, 0, 0);
         }
         self.dirty_targets = false;
         if !self.viewports.is_empty() {
@@ -3641,6 +3725,7 @@ impl State {
         if !self.bind(list, p, false) {
             return false;
         }
+        self.sync_vrs(list);
         if !self.input_buffers(list, p.slots, indexed) {
             return false;
         }
@@ -3653,6 +3738,118 @@ impl State {
             crate::barriers::drawn(list, key.finish());
         }
         true
+    }
+
+    /// Applies RAGE's native `RSSetShadingRate` and (when active on eligible
+    /// full-res color targets) cekcokGG's Tier-2 Foveated Shading Rate Image.
+    /// Zero COM calls when VRS is off/unsupported or when the effective state
+    /// already matches the open host list.
+    fn sync_vrs(&mut self, list: &HostList) {
+        if list.compute {
+            return;
+        }
+        let mode = crate::vrs::mode();
+        if mode == crate::vrs::Mode::Off {
+            return;
+        }
+        let Some(host) = crate::host::host() else {
+            return;
+        };
+        let caps = crate::vrs::caps(host);
+        if caps.tier == 0 {
+            return;
+        }
+        if mode == crate::vrs::Mode::On
+            && !self.shading_rate_set
+            && !self.dirty_vrs
+            && self.host_vrs.is_none()
+        {
+            return;
+        }
+
+        let foveated = if mode == crate::vrs::Mode::Foveated && caps.tier >= 2 && caps.tile_size > 0 {
+            let (num_rtvs, rt_w, rt_h, max_w, max_h, samples) = self.target_vrs_dims;
+            if num_rtvs > 0 && samples == 1 {
+                crate::vrs::foveated_image(host).filter(|img| {
+                    let vp = self.viewports.first().map(|v| (v.Width, v.Height));
+                    crate::vrs::is_foveated_eligible(
+                        num_rtvs,
+                        rt_w,
+                        rt_h,
+                        max_w,
+                        max_h,
+                        img.width,
+                        img.height,
+                        samples,
+                        vp,
+                        img.tiles_x,
+                        img.tiles_y,
+                        img.tile_size,
+                    )
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let num_rtvs = self.targets.len();
+        let (rate, combiners, use_sri) = crate::vrs::effective_state(
+            mode,
+            caps,
+            self.shading_rate.0,
+            num_rtvs,
+            foveated.is_some(),
+        );
+        let sri_raw = if use_sri {
+            foveated.as_ref().map_or(0, |img| img.raw)
+        } else {
+            0
+        };
+        let desired = (rate, combiners, sri_raw);
+
+        if !self.dirty_vrs {
+            if self.host_vrs == Some(desired) {
+                return;
+            }
+            if self.host_vrs.is_none() && desired == (0, None, 0) {
+                self.host_vrs = Some(desired);
+                return;
+            }
+        }
+
+        if let Some(img) = foveated.as_ref().filter(|_| use_sri) {
+            self.keep_unk(list, img.raw, Some(&img.unknown));
+        }
+
+        let prev_sri = self.host_vrs.map_or(0, |v| v.2);
+        let prev_rate = self.host_vrs.map(|v| (v.0, v.1));
+        let need_sri_call = caps.tier >= 2 && (self.dirty_vrs || prev_sri != sri_raw);
+        let need_rate_call = self.dirty_vrs || prev_rate != Some((rate, combiners));
+
+        // SAFETY: an open direct `ID3D12GraphicsCommandList7` (which inherits `List5`)
+        // on a VRS-capable device; any bound foveated SRI is permanently in
+        // `D3D12_RESOURCE_STATE_SHADING_RATE_SOURCE`, validated to cover all bound
+        // targets, and pinned to `list` via `keep_unk`.
+        unsafe {
+            if need_sri_call {
+                let res = foveated.as_ref().filter(|_| use_sri).map(|img| &img.resource);
+                list.list7.RSSetShadingRateImage(res);
+            }
+            if need_rate_call {
+                let c = combiners.map(|[c0, c1]| [
+                    D3D12_SHADING_RATE_COMBINER(c0 as i32),
+                    D3D12_SHADING_RATE_COMBINER(c1 as i32),
+                ]);
+                list.list7.RSSetShadingRate(
+                    D3D12_SHADING_RATE(rate as i32),
+                    c.as_ref().map(|arr| arr.as_ptr()),
+                );
+            }
+        }
+        self.host_vrs = Some(desired);
+        self.dirty_vrs = false;
     }
 
     /// The vertex buffers the pipeline's input layout reads (`slots`) and,
@@ -8624,6 +8821,33 @@ pub(crate) fn depth_bounds(list: &HostList, min: f32, max: f32) {
         // `OMSetDepthBounds` (from List1): no QueryInterface per call.
         // SAFETY: an open list on a device that supports depth bounds.
         unsafe { list.list7.OMSetDepthBounds(min, max) };
+    }
+}
+
+fn rtv_mip_slice(d: &D3D12_RENDER_TARGET_VIEW_DESC) -> u32 {
+    // SAFETY: reading only the active union member matching `d.ViewDimension`.
+    unsafe {
+        match d.ViewDimension {
+            D3D12_RTV_DIMENSION_TEXTURE1D => d.Anonymous.Texture1D.MipSlice,
+            D3D12_RTV_DIMENSION_TEXTURE1DARRAY => d.Anonymous.Texture1DArray.MipSlice,
+            D3D12_RTV_DIMENSION_TEXTURE2D => d.Anonymous.Texture2D.MipSlice,
+            D3D12_RTV_DIMENSION_TEXTURE2DARRAY => d.Anonymous.Texture2DArray.MipSlice,
+            D3D12_RTV_DIMENSION_TEXTURE3D => d.Anonymous.Texture3D.MipSlice,
+            _ => 0,
+        }
+    }
+}
+
+fn dsv_mip_slice(d: &D3D12_DEPTH_STENCIL_VIEW_DESC) -> u32 {
+    // SAFETY: reading only the active union member matching `d.ViewDimension`.
+    unsafe {
+        match d.ViewDimension {
+            D3D12_DSV_DIMENSION_TEXTURE1D => d.Anonymous.Texture1D.MipSlice,
+            D3D12_DSV_DIMENSION_TEXTURE1DARRAY => d.Anonymous.Texture1DArray.MipSlice,
+            D3D12_DSV_DIMENSION_TEXTURE2D => d.Anonymous.Texture2D.MipSlice,
+            D3D12_DSV_DIMENSION_TEXTURE2DARRAY => d.Anonymous.Texture2DArray.MipSlice,
+            _ => 0,
+        }
     }
 }
 

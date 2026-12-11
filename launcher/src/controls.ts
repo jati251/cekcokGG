@@ -74,13 +74,31 @@ export const launchFields: LaunchFieldMeta[] = [
   {
     key: 'console',
     label: 'Console Profile',
-    description: 'PC-Optimized uses Series S base + adaptive CPU/VRAM shield + auto texture relief while preserving original RTGI visuals. Series S uses less VRAM; Series X uses higher console presets.',
+    description: 'PC-Optimized uses Series S base + adaptive CPU/VRAM shield + Dynamic VRS+ + auto texture relief while preserving original RTGI visuals. Series S uses less VRAM; Series X uses higher console presets.',
     control: 'segmented',
     choices: [
       ['pc-optimized', 'PC-Optimized (cekcokGG)'],
       ['series-s', 'Series S'],
       ['series-x', 'Series X'],
     ],
+  },
+  {
+    key: 'vrs',
+    label: 'Variable Rate Shading (VRS)',
+    description: 'Uses hardware Variable Rate Shading to cut GPU pixel-shading cost while keeping central image detail sharp. Auto enables Dynamic VRS+ (Foveated) in PC-Optimized mode.',
+    control: 'select',
+    choices: [
+      ['auto', 'Auto (VRS+ in PC-Opt)'],
+      ['foveated', 'Dynamic VRS+ (Foveated)'],
+      ['on', 'Native VRS Only'],
+      ['off', 'Off'],
+    ],
+  },
+  {
+    key: 'rtLite',
+    label: 'Hybrid RT Lite (Low-End RTX)',
+    description: 'Keeps RTGI ON (no indoor bloom bugs) while shifting RT shadows & reflections to raster/screen-space fallbacks (+15–35% FPS, −300–600 MB VRAM).',
+    control: 'toggle',
   },
   {
     key: 'useMfgUnlocker',
@@ -422,6 +440,8 @@ export const graphicsTabFields: string[] = [
   'vsync',
   'frame_rate',
   'texture_detail',
+  'vrs',
+  'rtLite',
   'gamma',
   'perfOverlay',
   'hidePipelineBanner',

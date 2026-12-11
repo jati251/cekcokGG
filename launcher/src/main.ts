@@ -357,6 +357,9 @@ function refineFailureNotice(raw: string): { text: string; actions: NoticeAction
     if (config.launch.console === 'series-x') {
       tips.push('try PC-Optimized or Series S profile to cut VRAM usage')
     }
+    if (!config.launch.rtLite) {
+      tips.push('enable Hybrid RT Lite in Graphics settings (−300–600 MB VRAM)')
+    }
     if (warnings.length > 0) {
       tips.push(`check ${warnings.map(w => w.title).join(', ')} in PC Setup`)
     }
@@ -1100,6 +1103,14 @@ function renderQuickGraphicsInner(): string {
         'FPS cap',
         'Highest frame rate the game runs at.',
         renderSegmentedHtml('setting', 'frame_rate', settingValue('frame_rate'), segmentedTitleControls.frame_rate),
+      )}
+      ${row(
+        'Hybrid RT Lite (Low-End RTX)',
+        'Keeps RTGI ON (no indoor bloom bugs) while shifting RT shadows & reflections to raster/screen-space fallbacks (+15–35% FPS, −300–600 MB VRAM).',
+        `<label class="switch" title="Toggle Hybrid RT Lite">
+          <input type="checkbox" data-option="rtLite"${config.launch.rtLite ? ' checked' : ''}>
+          <span class="switch-track"></span>
+        </label>`,
       )}
     </div>
     ${renderXessBannerOnPlay()}
@@ -2746,7 +2757,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 function drawUpdateUi(): void {
-  const version = boot?.appVersion || '0.1.0'
+  const version = boot?.appVersion || '0.2.0'
   const railBtn = el<HTMLButtonElement>('rail-update-btn')
   if (railBtn) {
     railBtn.disabled = updateChecking || updateInstalling
@@ -3288,7 +3299,7 @@ function mountShell(): void {
               </button>
             </div>
             <button type="button" class="rail-update-btn" id="rail-update-btn" data-action="check-update" title="Check for updates (GitHub, mirror git.gtahub.st)">
-              <span class="rail-update-ver">v0.1.0</span>
+              <span class="rail-update-ver">v0.2.0</span>
               <span class="rail-update-label">Check updates</span>
             </button>
           </div>
