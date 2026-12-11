@@ -8,7 +8,9 @@ Also ensures runtime DLLs (copied from existing sources\vodka or sources\cekcokg
 .launcher-source, .al-exe.txt, and AmericasLauncher\config.json are configured so cekcokGG
 appears in the Americas Launcher sidebar.
 .PARAMETER Build
-Compiles a release build of cekcokgg.exe (-C target-cpu=x86-64-v3) before deploying.
+Compiles a release build of cekcokgg.exe (-C target-cpu=x86-64-v3, or -C target-cpu=native with -NativeCpu) before deploying.
+.PARAMETER NativeCpu
+When combined with -Build, compiles with -C target-cpu=native for the host CPU's exact instruction set.
 .PARAMETER Slot
 Americas Launcher custom runner slot ID: 'custom' (default), 'custom2', or 'custom3'.
 .EXAMPLE
@@ -21,7 +23,8 @@ Americas Launcher custom runner slot ID: 'custom' (default), 'custom2', or 'cust
 [CmdletBinding()]
 param(
     [switch]$Build,
-    [ValidateSet('custom', 'custom2', 'custom3')]
+    [switch]$NativeCpu,
+    [ValidateSet('custom', 'custom2', 'custom3', 'cekcokgg')]
     [string]$Slot = 'custom',
     [switch]$Help
 )
@@ -38,7 +41,7 @@ if ($Build) {
     $previousRustflags = [Environment]::GetEnvironmentVariable('RUSTFLAGS', 'Process')
     Push-Location -LiteralPath $repo
     try {
-        $env:RUSTFLAGS = '-C target-cpu=x86-64-v3'
+        $env:RUSTFLAGS = if ($NativeCpu) { '-C target-cpu=native' } else { '-C target-cpu=x86-64-v3' }
         cargo build --release --locked -p larp
         if ($LASTEXITCODE -ne 0) { throw "cargo build failed with exit code $LASTEXITCODE." }
     } finally {
@@ -99,9 +102,11 @@ $headSha = (git -C $repo rev-parse --short HEAD 2>$null)
 if (-not $headSha) { $headSha = 'local' } else { $headSha = $headSha.Trim() }
 $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 [System.IO.File]::WriteAllText((Join-Path $destRoot '.al-exe.txt'), "target\release\cekcokgg.exe`n", $utf8NoBom)
+$pkgVersion = (Get-Content -LiteralPath (Join-Path $repo 'launcher\package.json') -Raw | ConvertFrom-Json).version
+if (-not $pkgVersion) { $pkgVersion = '0.2.1' }
 $sourceMeta = @(
     'channel=local'
-    'tag=v0.1.0-cekcokgg'
+    "tag=v$pkgVersion-cekcokgg"
     "head=$headSha"
     "built=$headSha"
 ) -join "`n"
@@ -109,7 +114,7 @@ $sourceMeta = @(
 
 # Register the custom runner slot in AmericasLauncher\config.json so it appears in the menu
 $configPath = Join-Path $launcherRoot 'config.json'
-if (Test-Path -LiteralPath $configPath -PathType Leaf) {
+if ($Slot -ne 'cekcokgg' -and (Test-Path -LiteralPath $configPath -PathType Leaf)) {
     $cfg = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
 
     $added = [System.Collections.ArrayList]::new()

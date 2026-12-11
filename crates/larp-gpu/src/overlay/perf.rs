@@ -586,14 +586,19 @@ mod sampler {
         }
     }
 
-    fn header_badge(rt_lite: bool, vrs: Option<&'static str>) -> (&'static str, Tone) {
+    fn header_badge(turbo: bool, rt_lite: bool, vrs: Option<&'static str>) -> (&'static str, Tone) {
         let ok = Tone::Rgb(super::super::ok_rgb());
-        match (rt_lite, vrs) {
-            (true, Some("VRS+")) => ("VRS+·RTL", ok),
-            (true, Some(_)) => ("VRS·RTL", ok),
-            (true, None) => ("RT-Lite", ok),
-            (false, Some(label)) => (label, ok),
-            (false, None) => ("VODKA", Tone::Dim),
+        match (turbo, rt_lite, vrs) {
+            (true, _, Some("VRS++")) => ("VRS++·TB", ok),
+            (true, _, Some("VRS+")) => ("VRS+·TB", ok),
+            (true, _, Some(_)) => ("VRS·TB", ok),
+            (true, _, None) => ("TURBO", ok),
+            (false, true, Some("VRS++")) => ("VRS++·RL", ok),
+            (false, true, Some("VRS+")) => ("VRS+·RTL", ok),
+            (false, true, Some(_)) => ("VRS·RTL", ok),
+            (false, true, None) => ("RT-Lite", ok),
+            (false, false, Some(label)) => (label, ok),
+            (false, false, None) => ("VODKA", Tone::Dim),
         }
     }
 
@@ -728,7 +733,11 @@ mod sampler {
                 head.push(span(0, "-", Tone::Dim));
                 head.push(span(3, "fps", Tone::Dim));
             }
-            let (badge_text, badge_tone) = header_badge(crate::rt::is_rt_lite(), crate::vrs::active_label());
+            let (badge_text, badge_tone) = header_badge(
+                crate::console::is_turbo(),
+                crate::rt::is_rt_lite(),
+                crate::vrs::active_label(),
+            );
             let mut rows = vec![
                 Row {
                     band: Band::Plain,
@@ -828,24 +837,38 @@ mod sampler {
 
     #[cfg(test)]
     #[test]
-    fn header_rt_lite_badge_fits_alongside_every_profile() {
+    fn header_rt_lite_and_turbo_badges_fit_alongside_every_profile() {
         use crate::console::Console;
         for console in [Console::PcOptimized, Console::SeriesS, Console::SeriesX] {
             let left = profile_header(console).chars().count() as u16;
-            for rt_lite in [false, true] {
-                for vrs in [None, Some("VRS"), Some("VRS+")] {
-                    let (badge, _) = header_badge(rt_lite, vrs);
-                    let badge_len = badge.chars().count() as u16;
-                    assert!(
-                        left + 1 + badge_len <= COLUMNS,
-                        "{console:?} + {badge} overflows {COLUMNS} columns"
-                    );
+            for turbo in [false, true] {
+                for rt_lite in [false, true] {
+                    for vrs in [None, Some("VRS"), Some("VRS+"), Some("VRS++")] {
+                        let (badge, _) = header_badge(turbo, rt_lite, vrs);
+                        let badge_len = badge.chars().count() as u16;
+                        assert!(
+                            badge_len <= 8,
+                            "badge {badge:?} exceeds 8 chars ({badge_len})"
+                        );
+                        assert!(
+                            left + 1 + badge_len <= COLUMNS,
+                            "{console:?} + {badge} overflows {COLUMNS} columns"
+                        );
+                    }
                 }
             }
         }
-        assert_eq!(header_badge(true, Some("VRS+")).0, "VRS+·RTL");
-        assert_eq!(header_badge(true, None).0, "RT-Lite");
-        assert_eq!(header_badge(false, Some("VRS+")).0, "VRS+");
-        assert_eq!(header_badge(false, None).0, "VODKA");
+        assert_eq!(header_badge(true, true, Some("VRS++")).0, "VRS++·TB");
+        assert_eq!(header_badge(true, false, Some("VRS++")).0, "VRS++·TB");
+        assert_eq!(header_badge(true, true, Some("VRS+")).0, "VRS+·TB");
+        assert_eq!(header_badge(true, true, Some("VRS")).0, "VRS·TB");
+        assert_eq!(header_badge(true, true, None).0, "TURBO");
+        assert_eq!(header_badge(false, true, Some("VRS++")).0, "VRS++·RL");
+        assert_eq!(header_badge(false, true, Some("VRS+")).0, "VRS+·RTL");
+        assert_eq!(header_badge(false, true, Some("VRS")).0, "VRS·RTL");
+        assert_eq!(header_badge(false, true, None).0, "RT-Lite");
+        assert_eq!(header_badge(false, false, Some("VRS++")).0, "VRS++");
+        assert_eq!(header_badge(false, false, Some("VRS+")).0, "VRS+");
+        assert_eq!(header_badge(false, false, None).0, "VODKA");
     }
 }

@@ -49,8 +49,9 @@ struct Opt {
     /// an option that takes effect at the next start, the last one given to
     /// the title for one that takes effect at once.
     running: Pick,
-    /// A soft default supplied by an active profile/preset (`pc-optimized` or
-    /// Hybrid `RT Lite`). Always yields to `env` and explicit `running`/`wanted`.
+    /// A soft default supplied by an active profile/preset (`pc-optimized`,
+    /// Hybrid `RT Lite`, or `Turbo`). Always yields to `env` and explicit
+    /// `running`/`wanted`.
     soft_default: Pick,
     /// A change of an option that takes effect at once, waiting for the
     /// manager's next update.
@@ -90,8 +91,8 @@ impl Opt {
     fn text(&self, pick: Pick) -> String {
         match pick {
             Some(i) => self.def.choices[i].text.to_owned(),
-            None if let Some(ours) = self.def.target.layer_default() => format!("default ({ours})"),
             None if let Some(i) = self.soft_default => format!("default ({})", self.def.choices[i].text),
+            None if let Some(ours) = self.def.target.layer_default() => format!("default ({ours})"),
             None => match self.title {
                 Some(v) => format!("title ({})", self.number(v)),
                 None => "title".to_owned(),
@@ -334,9 +335,10 @@ const PC_OPT_SOFT_DEFAULTS: &[(&str, &str)] = &[
 ];
 
 /// Layer 2: Hybrid "RT Lite" soft defaults active when `LARP_RT_LITE` is
-/// enabled. Keeps RTGI ON (`global_illumination_quality = low`) to avoid
-/// indoor lighting/bloom bugs while moving heavy secondary RT passes to
-/// lightweight / screen-space fallbacks.
+/// enabled (or automatically under Turbo unless opted out via `LARP_RT_LITE=0`).
+/// Keeps RTGI ON (`global_illumination_quality = low`) to avoid indoor
+/// lighting/bloom bugs while moving heavy secondary RT passes to lightweight /
+/// screen-space fallbacks.
 const RT_LITE_SOFT_DEFAULTS: &[(&str, &str)] = &[
     ("global_illumination_quality", "low"),
     ("bvh_quality", "low"),
@@ -351,6 +353,30 @@ const RT_LITE_SOFT_DEFAULTS: &[(&str, &str)] = &[
     ("vehicle_hd_count", "3"),
 ];
 
+/// Layer 3: Turbo / Max-FPS soft defaults active when Turbo mode is enabled
+/// (default ON under `pc-optimized`, or `LARP_TURBO=1` on any profile; opt-out
+/// via `LARP_TURBO=0`). Imperceptible RAGE visual cuts that preserve RTGI,
+/// denoisers, and post-FX art direction.
+const TURBO_SOFT_DEFAULTS: &[(&str, &str)] = &[
+    ("tree_tessellation_enabled", "off"),
+    ("shadow_grass_shadows", "low"),
+    ("draw_scale", "85%"),
+    ("volumetrics_quality", "low"),
+    ("hair_simulation_quality", "low"),
+    ("deepsurface_quality", "low"),
+    ("imposter_quality", "low"),
+    ("decal_quality", "low"),
+    ("particle_quality", "low"),
+];
+
+/// Keys actively taking effect from each soft-default layer (not overridden by
+/// an explicit `settings.ini` choice or `LARP_*` environment variable).
+struct SoftDefaultsApplied {
+    pc_opt: Vec<&'static str>,
+    rt_lite: Vec<&'static str>,
+    turbo: Vec<&'static str>,
+}
+
 /// Whether `LARP_PC_OPT_RAGE_TUNING` permits Layer 1 soft defaults (enabled by
 /// default; disabled only by `"0"`, `"off"`, `"false"`, or `"no"`).
 fn pc_opt_rage_tuning_enabled(env_val: Option<&str>) -> bool {
@@ -359,17 +385,20 @@ fn pc_opt_rage_tuning_enabled(env_val: Option<&str>) -> bool {
     })
 }
 
-/// Applies Layer 1 (`pc-optimized`) and Layer 2 (Hybrid `RT Lite`) soft
-/// defaults to `opts`. Returns the keys actively taking effect from each layer
-/// (i.e. not overridden by an explicit `settings.ini` choice or `LARP_*` env).
+/// Applies Layer 1 (`pc-optimized`), Layer 2 (Hybrid `RT Lite`), and Layer 3
+/// (`Turbo`) soft defaults to `opts` in strict precedence order:
+/// `LARP_*` env > explicit `settings.ini`/F10 > Layer 3 Turbo > Layer 2 RT Lite
+/// > Layer 1 pc-optimized > stock title.
 fn apply_soft_defaults(
     opts: &mut [Opt],
     pc_optimized: bool,
     rage_tuning: bool,
     rt_lite: bool,
-) -> (Vec<&'static str>, Vec<&'static str>) {
+    turbo: bool,
+) -> SoftDefaultsApplied {
     let mut pc_opt_applied = Vec::new();
     let mut rt_lite_applied = Vec::new();
+    let mut turbo_applied = Vec::new();
     let mut apply_layer = |entries: &[(&'static str, &'static str)], applied: &mut Vec<&'static str>| {
         for &(key, value) in entries {
             let Some(opt) = opts.iter_mut().find(|o| o.def.key == key) else {
@@ -386,13 +415,20 @@ fn apply_soft_defaults(
             }
         }
     };
-    if pc_optimized && rage_tuning {
+    if (pc_optimized || turbo) && rage_tuning {
         apply_layer(PC_OPT_SOFT_DEFAULTS, &mut pc_opt_applied);
     }
     if rt_lite {
         apply_layer(RT_LITE_SOFT_DEFAULTS, &mut rt_lite_applied);
     }
-    (pc_opt_applied, rt_lite_applied)
+    if turbo {
+        apply_layer(TURBO_SOFT_DEFAULTS, &mut turbo_applied);
+    }
+    SoftDefaultsApplied {
+        pc_opt: pc_opt_applied,
+        rt_lite: rt_lite_applied,
+        turbo: turbo_applied,
+    }
 }
 
 /// Builds the full option table from a parsed `settings.ini`, an environment
@@ -404,7 +440,8 @@ fn build_opts(
     pc_optimized: bool,
     rage_tuning: bool,
     rt_lite: bool,
-) -> (Vec<Opt>, Vec<&'static str>, Vec<&'static str>) {
+    turbo: bool,
+) -> (Vec<Opt>, SoftDefaultsApplied) {
     let mut opts: Vec<Opt> = SETTINGS
         .iter()
         .map(|def| Opt {
@@ -458,12 +495,11 @@ fn build_opts(
             ),
         }
     }
-    let (pc_opt_applied, rt_lite_applied) =
-        apply_soft_defaults(&mut opts, pc_optimized, rage_tuning, rt_lite);
+    let applied = apply_soft_defaults(&mut opts, pc_optimized, rage_tuning, rt_lite, turbo);
     for o in &mut opts {
         o.running = o.wanted;
     }
-    (opts, pc_opt_applied, rt_lite_applied)
+    (opts, applied)
 }
 
 /// Reads the settings file at `path`, writing it with its defaults first
@@ -498,25 +534,36 @@ pub fn load(path: PathBuf) {
     let pc_opt = larp_gpu::console::is_pc_optimized();
     let rage_tuning_env = std::env::var("LARP_PC_OPT_RAGE_TUNING").ok();
     let rage_tuning = pc_opt_rage_tuning_enabled(rage_tuning_env.as_deref());
+    let turbo = larp_gpu::console::is_turbo();
     let rt_lite = larp_gpu::rt::is_rt_lite();
-    let (opts, pc_opt_applied, rt_lite_applied) =
-        build_opts(&file, &path, env, pc_opt, rage_tuning, rt_lite);
-    if pc_opt && !rage_tuning {
+    let (opts, applied) = build_opts(&file, &path, env, pc_opt, rage_tuning, rt_lite, turbo);
+    if (pc_opt || turbo) && !rage_tuning {
         tracing::info!(
             "settings: pc-optimized RAGE soft defaults disabled by LARP_PC_OPT_RAGE_TUNING"
         );
-    } else if !pc_opt_applied.is_empty() {
+    } else if !applied.pc_opt.is_empty() {
         tracing::info!(
-            count = pc_opt_applied.len(),
-            keys = %pc_opt_applied.join(", "),
+            count = applied.pc_opt.len(),
+            keys = %applied.pc_opt.join(", "),
             "settings: pc-optimized visual-safe RAGE soft defaults active"
         );
     }
     if rt_lite {
         tracing::info!(
-            count = rt_lite_applied.len(),
-            keys = %rt_lite_applied.join(", "),
+            count = applied.rt_lite.len(),
+            keys = %applied.rt_lite.join(", "),
             "settings: Hybrid RT Lite soft defaults active (RTGI kept on at low; secondary RT tuned)"
+        );
+    }
+    if turbo {
+        tracing::info!(
+            count = applied.turbo.len(),
+            keys = %applied.turbo.join(", "),
+            "settings: Turbo / Max-FPS soft defaults active (imperceptible RAGE visual cuts; RTGI & post-FX preserved)"
+        );
+    } else if pc_opt {
+        tracing::info!(
+            "settings: Turbo / Max-FPS soft defaults disabled by LARP_TURBO (keeping Layer 1 pc-optimized)"
         );
     }
     for o in &opts {
@@ -1373,7 +1420,11 @@ mod tests {
 
     #[test]
     fn soft_default_tables_match_exact_game_settings_choices() {
-        for &(key, value) in PC_OPT_SOFT_DEFAULTS.iter().chain(RT_LITE_SOFT_DEFAULTS.iter()) {
+        for &(key, value) in PC_OPT_SOFT_DEFAULTS
+            .iter()
+            .chain(RT_LITE_SOFT_DEFAULTS.iter())
+            .chain(TURBO_SOFT_DEFAULTS.iter())
+        {
             let def = SETTINGS
                 .iter()
                 .find(|s| s.key == key)
@@ -1389,10 +1440,12 @@ mod tests {
     #[test]
     fn pc_opt_soft_defaults_apply_when_unset_and_preserve_visual_settings() {
         let f = file::File::parse(&file::default_text());
-        let (mut opts, pc_applied, rt_applied) =
-            build_opts(&f, Path::new("settings.ini"), |_| None, true, true, false);
-        assert_eq!(pc_applied.len(), PC_OPT_SOFT_DEFAULTS.len());
-        assert!(rt_applied.is_empty());
+        // Simulates pc-optimized with LARP_TURBO=0 (Layer 1 only).
+        let (mut opts, applied) =
+            build_opts(&f, Path::new("settings.ini"), |_| None, true, true, false, false);
+        assert_eq!(applied.pc_opt.len(), PC_OPT_SOFT_DEFAULTS.len());
+        assert!(applied.rt_lite.is_empty());
+        assert!(applied.turbo.is_empty());
 
         // Layer 1 keys all take their visual-safe soft defaults.
         assert_eq!(opt_by_key(&opts, "vrs_enabled").written(), Some(1.0));
@@ -1402,12 +1455,15 @@ mod tests {
         assert_eq!(opt_by_key(&opts, "max_tex_upgrades_per_frame").written(), Some(8.0));
         assert_eq!(opt_by_key(&opts, "lens_flares_screen_res_div_exponent").written(), Some(2.0));
 
-        // Standard pc-optimized NEVER touches RTGI, primary RT shadows, or artistic screen effects.
+        // Non-Turbo pc-optimized NEVER touches RTGI, primary RT shadows, Turbo cuts, or artistic screen effects.
         for untouched in [
             "global_illumination_quality",
             "rt_directional_shadows",
             "rt_local_shadows",
             "rt_dynamic_shadows",
+            "tree_tessellation_enabled",
+            "shadow_grass_shadows",
+            "draw_scale",
             "depth_of_field",
             "vignette",
             "heat_haze",
@@ -1416,7 +1472,7 @@ mod tests {
             assert_eq!(
                 opt_by_key(&opts, untouched).written(),
                 None,
-                "standard pc-optimized must not touch `{untouched}`"
+                "standard pc-optimized (LARP_TURBO=0) must not touch `{untouched}`"
             );
         }
 
@@ -1445,49 +1501,68 @@ mod tests {
     #[test]
     fn explicit_ini_and_env_values_always_override_soft_defaults() {
         let ini = "\
+[picture]
+draw_scale = 100%
+
 [untested]
 vrs_enabled = off
 max_tex_upgrades_per_frame = 20
 global_illumination_quality = high
 rt_dynamic_shadows = on
 water_reflection_res_x = 1024
+tree_tessellation_enabled = on
+volumetrics_quality = high
 ";
         let f = file::File::parse(ini);
-        let (opts, pc_applied, rt_applied) = build_opts(
+        let (opts, applied) = build_opts(
             &f,
             Path::new("settings.ini"),
             |def| {
-                // Simulate an explicit env override winning over a soft default.
-                if def.key == "reflection_quality" {
-                    Some(("ultra".to_owned(), 3.0))
-                } else {
-                    None
+                // Simulate explicit env overrides winning over Layer 2 and Layer 3 soft defaults.
+                match def.key {
+                    "reflection_quality" => Some(("ultra".to_owned(), 3.0)),
+                    "particle_quality" => Some(("high".to_owned(), 2.0)),
+                    _ => None,
                 }
             },
             true,
             true,
             true,
+            true,
         );
 
-        // User settings.ini overrides Layer 1 and Layer 2 soft defaults.
+        // User settings.ini overrides Layer 1, Layer 2, and Layer 3 soft defaults.
         assert_eq!(opt_by_key(&opts, "vrs_enabled").written(), Some(0.0));
         assert_eq!(opt_by_key(&opts, "max_tex_upgrades_per_frame").written(), Some(20.0));
         assert_eq!(opt_by_key(&opts, "global_illumination_quality").written(), Some(2.0));
         assert_eq!(opt_by_key(&opts, "rt_dynamic_shadows").written(), Some(1.0));
         assert_eq!(opt_by_key(&opts, "water_reflection_res_x").written(), Some(1024.0));
-        // Env overrides soft default.
+        assert_eq!(opt_by_key(&opts, "draw_scale").written(), Some(1.0));
+        assert_eq!(opt_by_key(&opts, "tree_tessellation_enabled").written(), Some(1.0));
+        assert_eq!(opt_by_key(&opts, "volumetrics_quality").written(), Some(2.0));
+        // Env overrides soft defaults.
         assert_eq!(opt_by_key(&opts, "reflection_quality").written(), Some(3.0));
-        // Unset keys still get their soft defaults.
+        assert_eq!(opt_by_key(&opts, "particle_quality").written(), Some(2.0));
+        // Unset keys still get their soft defaults across all 3 layers.
         assert_eq!(opt_by_key(&opts, "shadow_particle_shadows").written(), Some(0.0));
         assert_eq!(opt_by_key(&opts, "bvh_quality").written(), Some(0.0));
         assert_eq!(opt_by_key(&opts, "ssro_sample_count").written(), Some(2.0));
         assert_eq!(opt_by_key(&opts, "water_reflection_res_y").written(), Some(256.0));
         assert_eq!(opt_by_key(&opts, "vehicle_hd_count").written(), Some(3.0));
+        assert_eq!(opt_by_key(&opts, "shadow_grass_shadows").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "hair_simulation_quality").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "deepsurface_quality").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "imposter_quality").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "decal_quality").written(), Some(0.0));
 
-        assert!(!pc_applied.contains(&"vrs_enabled"));
-        assert!(!pc_applied.contains(&"max_tex_upgrades_per_frame"));
-        assert!(!rt_applied.contains(&"global_illumination_quality"));
-        assert!(!rt_applied.contains(&"reflection_quality"));
+        assert!(!applied.pc_opt.contains(&"vrs_enabled"));
+        assert!(!applied.pc_opt.contains(&"max_tex_upgrades_per_frame"));
+        assert!(!applied.rt_lite.contains(&"global_illumination_quality"));
+        assert!(!applied.rt_lite.contains(&"reflection_quality"));
+        assert!(!applied.turbo.contains(&"draw_scale"));
+        assert!(!applied.turbo.contains(&"tree_tessellation_enabled"));
+        assert!(!applied.turbo.contains(&"volumetrics_quality"));
+        assert!(!applied.turbo.contains(&"particle_quality"));
     }
 
     #[test]
@@ -1500,19 +1575,21 @@ water_reflection_res_x = 1024
         }
 
         let f = file::File::parse("");
-        // Layer 1 disabled by LARP_PC_OPT_RAGE_TUNING=0 (with RT Lite off).
-        let (opts, pc_applied, rt_applied) =
-            build_opts(&f, Path::new("settings.ini"), |_| None, true, false, false);
-        assert!(pc_applied.is_empty());
-        assert!(rt_applied.is_empty());
+        // Layer 1 disabled by LARP_PC_OPT_RAGE_TUNING=0 (with RT Lite and Turbo off).
+        let (opts, applied) =
+            build_opts(&f, Path::new("settings.ini"), |_| None, true, false, false, false);
+        assert!(applied.pc_opt.is_empty());
+        assert!(applied.rt_lite.is_empty());
+        assert!(applied.turbo.is_empty());
         for &(key, _) in PC_OPT_SOFT_DEFAULTS {
             assert_eq!(opt_by_key(&opts, key).written(), None, "{key} should be untouched");
         }
 
-        // Non-pc-optimized profile also leaves Layer 1 inactive.
-        let (opts_xsx, pc_applied_xsx, _) =
-            build_opts(&f, Path::new("settings.ini"), |_| None, false, true, false);
-        assert!(pc_applied_xsx.is_empty());
+        // Non-pc-optimized profile (Series X/S, Turbo off) also leaves Layer 1 inactive.
+        let (opts_xsx, applied_xsx) =
+            build_opts(&f, Path::new("settings.ini"), |_| None, false, true, false, false);
+        assert!(applied_xsx.pc_opt.is_empty());
+        assert!(applied_xsx.turbo.is_empty());
         for &(key, _) in PC_OPT_SOFT_DEFAULTS {
             assert_eq!(opt_by_key(&opts_xsx, key).written(), None, "{key} should be untouched on Series X");
         }
@@ -1521,9 +1598,10 @@ water_reflection_res_x = 1024
     #[test]
     fn rt_lite_keeps_rtgi_low_and_applies_all_secondary_rt_fallbacks() {
         let f = file::File::parse(&file::default_text());
-        let (mut opts, _, rt_applied) =
-            build_opts(&f, Path::new("settings.ini"), |_| None, true, true, true);
-        assert_eq!(rt_applied.len(), RT_LITE_SOFT_DEFAULTS.len());
+        let (mut opts, applied) =
+            build_opts(&f, Path::new("settings.ini"), |_| None, true, true, true, false);
+        assert_eq!(applied.rt_lite.len(), RT_LITE_SOFT_DEFAULTS.len());
+        assert!(applied.turbo.is_empty());
 
         // RTGI stays ON at low (value 0.0, never disabled!).
         assert_eq!(opt_by_key(&opts, "global_illumination_quality").written(), Some(0.0));
@@ -1570,5 +1648,97 @@ water_reflection_res_x = 1024
             assert_eq!(read(b, 0x5f4, Kind::I32), 256.0);
             assert_eq!(read(b, 0x5dc, Kind::I32), 3.0);
         }
+    }
+
+    #[test]
+    fn turbo_applies_layers_1_2_3_preserves_rtgi_and_postfx_and_scales_draw_distance() {
+        let f = file::File::parse(&file::default_text());
+        // Simulates default pc-optimized run (Turbo ON -> Layers 1 + 2 + 3).
+        let (mut opts, applied) =
+            build_opts(&f, Path::new("settings.ini"), |_| None, true, true, true, true);
+        assert_eq!(applied.pc_opt.len(), PC_OPT_SOFT_DEFAULTS.len());
+        assert_eq!(applied.rt_lite.len(), RT_LITE_SOFT_DEFAULTS.len());
+        assert_eq!(applied.turbo.len(), TURBO_SOFT_DEFAULTS.len());
+
+        // Layer 3 Turbo soft defaults.
+        assert_eq!(opt_by_key(&opts, "tree_tessellation_enabled").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "shadow_grass_shadows").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "draw_scale").written(), Some(0.85));
+        assert_eq!(opt_by_key(&opts, "draw_scale").text(None), "default (85%)");
+        assert_eq!(opt_by_key(&opts, "volumetrics_quality").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "hair_simulation_quality").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "deepsurface_quality").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "imposter_quality").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "decal_quality").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "particle_quality").written(), Some(0.0));
+
+        // Layer 2 RT Lite stays active underneath (RTGI stays ON at low = 0.0!).
+        assert_eq!(opt_by_key(&opts, "global_illumination_quality").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "bvh_quality").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "rt_dynamic_shadows").written(), Some(0.0));
+
+        // Layer 1 pc-optimized stays active underneath.
+        assert_eq!(opt_by_key(&opts, "vrs_enabled").written(), Some(1.0));
+        assert_eq!(opt_by_key(&opts, "max_tex_upgrades_per_frame").written(), Some(8.0));
+
+        // Turbo NEVER disables post-FX art direction or denoisers.
+        for untouched in ["depth_of_field", "vignette", "aim_vignette", "dark_edges", "heat_haze", "timecycle_quality"] {
+            assert_eq!(
+                opt_by_key(&opts, untouched).written(),
+                None,
+                "Turbo must never disable `{untouched}`"
+            );
+        }
+
+        // Verify block writes including draw_scale = 85% scaling lod_scale & grass_lod.
+        let mut block = vec![0u8; BLOCK_SIZE];
+        let b = block.as_mut_ptr();
+        unsafe {
+            write(b, 0x5cc, Kind::Bool, 1.0); // tree_tessellation_enabled
+            write(b, 0x5a4, Kind::I32, 2.0); // shadow_grass_shadows
+            write(b, 0x4d8, Kind::I32, 2.0); // volumetrics_quality
+            write(b, 0x520, Kind::I32, 2.0); // hair_simulation_quality
+            write(b, 0x508, Kind::I32, 2.0); // deepsurface_quality
+            write(b, 0x5d0, Kind::I32, 2.0); // imposter_quality
+            write(b, 0x500, Kind::I32, 2.0); // decal_quality
+            write(b, 0x4c0, Kind::I32, 2.0); // particle_quality
+            write(b, 0x524, Kind::F32, 1.0); // lod_scale
+            write(b, 0x518, Kind::F32, 1.0); // grass_lod
+            write(b, 0x55c, Kind::F32, 0.0); // small_cull_threshold
+            let scale = draw_scale_value(&opts);
+            assert_eq!(scale, Some(0.85));
+            apply_opts_to_block(b, &mut opts, true, scale);
+            apply_draw_scale(b, &opts, scale);
+            assert_eq!(read(b, 0x5cc, Kind::Bool), 0.0);
+            assert_eq!(read(b, 0x5a4, Kind::I32), 0.0);
+            assert_eq!(read(b, 0x4d8, Kind::I32), 0.0);
+            assert_eq!(read(b, 0x520, Kind::I32), 0.0);
+            assert_eq!(read(b, 0x508, Kind::I32), 0.0);
+            assert_eq!(read(b, 0x5d0, Kind::I32), 0.0);
+            assert_eq!(read(b, 0x500, Kind::I32), 0.0);
+            assert_eq!(read(b, 0x4c0, Kind::I32), 0.0);
+            assert!((read(b, 0x524, Kind::F32) - 0.85).abs() < 1e-4);
+            assert!((read(b, 0x518, Kind::F32) - 0.85).abs() < 1e-4);
+            assert!(read(b, 0x55c, Kind::F32) > 0.0);
+        }
+
+        // Verify explicit LARP_DRAW_SCALE=100% env override wins over Turbo's 85% soft default.
+        let (opts_env, applied_env) = build_opts(
+            &f,
+            Path::new("settings.ini"),
+            |def| {
+                if def.key == "draw_scale" {
+                    Some(("100%".to_owned(), 1.0))
+                } else {
+                    None
+                }
+            },
+            true,
+            true,
+            true,
+            true,
+        );
+        assert_eq!(draw_scale_value(&opts_env), Some(1.0));
+        assert!(!applied_env.turbo.contains(&"draw_scale"));
     }
 }

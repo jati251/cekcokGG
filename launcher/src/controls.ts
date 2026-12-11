@@ -85,10 +85,11 @@ export const launchFields: LaunchFieldMeta[] = [
   {
     key: 'vrs',
     label: 'Variable Rate Shading (VRS)',
-    description: 'Uses hardware Variable Rate Shading to cut GPU pixel-shading cost while keeping central image detail sharp. Auto enables Dynamic VRS+ (Foveated) in PC-Optimized mode.',
+    description: 'Uses hardware Variable Rate Shading to cut GPU pixel-shading cost while keeping central image detail sharp. Auto enables Dynamic VRS++ in Turbo mode and Dynamic VRS+ in PC-Optimized mode.',
     control: 'select',
     choices: [
-      ['auto', 'Auto (VRS+ in PC-Opt)'],
+      ['auto', 'Auto (VRS+ in PC-Opt / VRS++ in Turbo)'],
+      ['foveated-aggressive', 'Dynamic VRS++ (Aggressive Foveated)'],
       ['foveated', 'Dynamic VRS+ (Foveated)'],
       ['on', 'Native VRS Only'],
       ['off', 'Off'],
@@ -98,6 +99,12 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'rtLite',
     label: 'Hybrid RT Lite (Low-End RTX)',
     description: 'Keeps RTGI ON (no indoor bloom bugs) while shifting RT shadows & reflections to raster/screen-space fallbacks (+15–35% FPS, −300–600 MB VRAM).',
+    control: 'toggle',
+  },
+  {
+    key: 'turbo',
+    label: 'Turbo / Max-FPS Mode',
+    description: 'Imperceptible visual cuts (tree tessellation & grass shadows off, 85% draw scale, low volumetrics/hair/decal) + automatic Hybrid RT Lite & VRS++ for maximum FPS while keeping RTGI authentic.',
     control: 'toggle',
   },
   {
@@ -442,6 +449,7 @@ export const graphicsTabFields: string[] = [
   'texture_detail',
   'vrs',
   'rtLite',
+  'turbo',
   'gamma',
   'perfOverlay',
   'hidePipelineBanner',

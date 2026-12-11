@@ -252,6 +252,7 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_RT",
     "LARP_VRS",
     "LARP_RT_LITE",
+    "LARP_TURBO",
     "LARP_SUBRENDER_WORKERS",
     "LARP_LAZY_PIPELINES",
     "LARP_PERF_OVERLAY",
@@ -462,6 +463,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     if launch.rt_lite {
         child.env("LARP_RT_LITE", "1");
     }
+    child.env("LARP_TURBO", if launch.turbo { "1" } else { "0" });
     if launch.subrender_workers > 0 {
         child.env(
             "LARP_SUBRENDER_WORKERS",
@@ -1238,8 +1240,9 @@ mod tests {
         launch.resolution = "1920x1080".into();
         launch.dlss_preset = "k".into();
         launch.dlss_int8 = "m-int8".into();
-        launch.vrs = "foveated".into();
+        launch.vrs = "foveated-aggressive".into();
         launch.rt_lite = true;
+        launch.turbo = true;
         launch.ultimate_edition = true;
         launch.allow_tearing = false;
         launch.ds_triggers = false;
@@ -1256,7 +1259,7 @@ mod tests {
             .map(|(key, _)| key.to_string_lossy().to_ascii_uppercase())
             .filter(|key| key.starts_with("LARP_"))
             .collect();
-        for key in ["LARP_RESOLUTION", "LARP_VRS", "LARP_RT_LITE", "LARP_NO_TEARING", "LARP_MIP_BIAS", "LARP_KEPT_MIPS_MB", "LARP_DSTORAGE_CACHE_GB"] {
+        for key in ["LARP_RESOLUTION", "LARP_VRS", "LARP_RT_LITE", "LARP_TURBO", "LARP_NO_TEARING", "LARP_MIP_BIAS", "LARP_KEPT_MIPS_MB", "LARP_DSTORAGE_CACHE_GB"] {
             assert!(set.iter().any(|k| k == key), "{key} not set by the test launch");
         }
         for key in &set {
@@ -1375,5 +1378,47 @@ mod tests {
         assert!(child.get_envs().all(|(key, value)| {
             !key.eq_ignore_ascii_case("LARP_RT_LITE") || value.is_none()
         }));
+    }
+
+    #[test]
+    fn play_passes_turbo_and_aggressive_vrs_env() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("launcher");
+        let game = temp.path().join("game");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&game).unwrap();
+        fs::write(game.join(GAME_EXE), b"exe").unwrap();
+
+        let mut config = Config {
+            paths: config::Paths {
+                game_dir: game,
+                larp_exe: root.join("cekcokgg.exe"),
+                data_dir: temp.path().join("data"),
+                cache_dir: temp.path().join("cache"),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(config.launch.turbo);
+
+        let child = prepare_command(&config, &root, Kind::Play).unwrap();
+        let env: std::collections::HashMap<_, _> = child.get_envs().collect();
+        assert_eq!(
+            env[std::ffi::OsStr::new("LARP_TURBO")],
+            Some(std::ffi::OsStr::new("1"))
+        );
+
+        config.launch.turbo = false;
+        config.launch.vrs = "foveated-aggressive".into();
+        let child = prepare_command(&config, &root, Kind::Play).unwrap();
+        let env: std::collections::HashMap<_, _> = child.get_envs().collect();
+        assert_eq!(
+            env[std::ffi::OsStr::new("LARP_TURBO")],
+            Some(std::ffi::OsStr::new("0"))
+        );
+        assert_eq!(
+            env[std::ffi::OsStr::new("LARP_VRS")],
+            Some(std::ffi::OsStr::new("foveated-aggressive"))
+        );
     }
 }

@@ -3767,7 +3767,7 @@ impl State {
             return;
         }
 
-        let foveated = if mode == crate::vrs::Mode::Foveated && caps.tier >= 2 && caps.tile_size > 0 {
+        let foveated = if mode.is_foveated() && caps.tier >= 2 && caps.tile_size > 0 {
             let (num_rtvs, rt_w, rt_h, max_w, max_h, samples) = self.target_vrs_dims;
             if num_rtvs > 0 && samples == 1 {
                 crate::vrs::foveated_image(host).filter(|img| {

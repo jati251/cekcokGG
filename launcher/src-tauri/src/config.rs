@@ -53,6 +53,7 @@ pub struct LaunchOptions {
     pub rt: String,
     pub vrs: String,
     pub rt_lite: bool,
+    pub turbo: bool,
     pub mip_bias: Option<f32>,
     pub subrender_workers: u8,
     pub lazy_pipelines: bool,
@@ -90,6 +91,7 @@ impl Default for LaunchOptions {
             rt: "hardware".into(),
             vrs: "auto".into(),
             rt_lite: false,
+            turbo: true,
             mip_bias: None,
             subrender_workers: 0,
             lazy_pipelines: false,
@@ -316,7 +318,10 @@ impl Config {
             "Choose a ray tracing mode"
         );
         ensure!(
-            matches!(options.vrs.as_str(), "auto" | "foveated" | "on" | "off"),
+            matches!(
+                options.vrs.as_str(),
+                "auto" | "foveated-aggressive" | "foveated" | "on" | "off"
+            ),
             "Choose a supported VRS mode"
         );
         ensure!(
@@ -648,11 +653,13 @@ mod tests {
         let mut config: Config = serde_json::from_str(r#"{"launch": {}}"#).unwrap();
         assert_eq!(config.launch.vrs, "auto");
         assert!(!config.launch.rt_lite);
+        assert!(config.launch.turbo);
         config.validate().unwrap();
 
-        for mode in ["auto", "foveated", "on", "off"] {
+        for mode in ["auto", "foveated-aggressive", "foveated", "on", "off"] {
             config.launch.vrs = mode.into();
             config.launch.rt_lite = true;
+            config.launch.turbo = false;
             config.validate().unwrap();
         }
         config.launch.vrs = "ultra".into();
@@ -660,5 +667,18 @@ mod tests {
             config.validate().unwrap_err().to_string(),
             "Choose a supported VRS mode"
         );
+    }
+
+    #[test]
+    fn turbo_and_aggressive_vrs_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::initial(dir.path());
+        assert!(config.launch.turbo);
+        config.launch.turbo = false;
+        config.launch.vrs = "foveated-aggressive".into();
+        config.save(dir.path()).unwrap();
+        let loaded = Config::load(dir.path()).unwrap();
+        assert!(!loaded.launch.turbo);
+        assert_eq!(loaded.launch.vrs, "foveated-aggressive");
     }
 }

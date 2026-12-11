@@ -1112,6 +1112,14 @@ function renderQuickGraphicsInner(): string {
           <span class="switch-track"></span>
         </label>`,
       )}
+      ${row(
+        'Turbo / Max-FPS Mode',
+        'Imperceptible visual cuts (tree tessellation & grass shadows off, 85% draw scale, low volumetrics/hair/decal) + automatic Hybrid RT Lite & VRS++ for maximum FPS while keeping RTGI authentic.',
+        `<label class="switch" title="Toggle Turbo / Max-FPS Mode">
+          <input type="checkbox" data-option="turbo"${config.launch.turbo ? ' checked' : ''}>
+          <span class="switch-track"></span>
+        </label>`,
+      )}
     </div>
     ${renderXessBannerOnPlay()}
     ${renderMfgBannerOnPlay()}`
@@ -2757,7 +2765,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 function drawUpdateUi(): void {
-  const version = boot?.appVersion || '0.2.0'
+  const version = boot?.appVersion || '0.2.1'
   const railBtn = el<HTMLButtonElement>('rail-update-btn')
   if (railBtn) {
     railBtn.disabled = updateChecking || updateInstalling
@@ -3299,7 +3307,7 @@ function mountShell(): void {
               </button>
             </div>
             <button type="button" class="rail-update-btn" id="rail-update-btn" data-action="check-update" title="Check for updates (GitHub, mirror git.gtahub.st)">
-              <span class="rail-update-ver">v0.2.0</span>
+              <span class="rail-update-ver">v0.2.1</span>
               <span class="rail-update-label">Check updates</span>
             </button>
           </div>

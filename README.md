@@ -1,23 +1,24 @@
 ![cekcokGG Banner](assets/banner.png)
 
-# cekcokGG v0.2.0 (forked from VODKA)
+# cekcokGG v0.2.1 (forked from VODKA)
 
-**cekcokGG** (`v0.2.0`) is a custom Windows x64 fork of **VODKA** (by **skuza**, forked from `larp`), an Xbox Series compatibility layer focused on maximum frame rates, low-VRAM/entry-RTX efficiency, adaptive PC stability, and smooth gameplay without sacrificing visual authenticity.
+**cekcokGG** (`v0.2.1`) is a custom Windows x64 fork of **VODKA** (by **skuza**, forked from `larp`), an Xbox Series compatibility layer focused on maximum frame rates, low-VRAM/entry-RTX efficiency, adaptive PC stability, and smooth gameplay without sacrificing visual authenticity.
 
 > **No game files included.** This repository and its release archives contain no original game files, game code, game assets, saves, caches, or proprietary SDK binaries. Supply your own copy of the Xbox Series title. This project is independent of the game's developer and publisher. Replacement HLSL shaders are written by hand or adapted from the layer's own translation output — see [`shaders/replace/README.md`](shaders/replace/README.md).
 
 ## Overview
 
 - **High-throughput D3D12 runtime (`cekcokgg.exe`)** built with Fat LTO (`x86-64-v3` for portable ZIPs, or `-NativeCpu` for host-tuned local builds), Warm Pipeline Manifest (`warm-manifest-v1.bin`) for ~10 s warm launches, multi-threaded deferred command lists, async compute, and **PC-Optimized Mode** (`--console pc-optimized`).
-- **v0.2.0 Low-Usage Breakthroughs:**
-  - **Dynamic VRS+ (`LARP_VRS=auto|foveated|on|off`):** Forwards RAGE's native Hardware VRS and layers a Tier-2 Foveated Shading Rate Image (`1×1` sharp center focus, `2×1`/`1×2` mid-ring, `2×2` outer corners) automatically in `PC-Optimized` mode.
-  - **Hybrid "RT Lite" (`LARP_RT_LITE=1`):** Tailored for entry-level RTX GPUs (RTX 2060 / 3050 6 GB) — keeps hardware RTGI **ON** (zero indoor bloom bugs) while shifting secondary RT shadows & reflections to RAGE's native raster/screen-space fallbacks (**+15–35% FPS**, **−300–600 MB VRAM**).
+- **v0.2.1 Low-Usage & Max-FPS Breakthroughs:**
+  - **Turbo / Max-FPS Mode (`LARP_TURBO=1`, Default On in `PC-Optimized`):** Enabled by default under `PC-Optimized` (opt-out via the Launcher toggle or `LARP_TURBO=0`) — applies imperceptible RAGE visual cuts (`tree_tessellation_enabled = off`, `shadow_grass_shadows = off`, `draw_scale = 85%`, low volumetrics/hair/deepsurface/imposter/decal/particles) and automatically stacks **Hybrid RT Lite** + **Dynamic VRS++** for maximum FPS while keeping authentic hardware RTGI **ON** (zero indoor bloom bugs). Explicit `settings.ini` or `LARP_*` overrides always win.
+  - **Dynamic VRS+ & Aggressive VRS++ (`LARP_VRS=auto|foveated-aggressive|foveated|on|off`):** Forwards RAGE's native Hardware VRS and layers a Tier-2 Foveated Shading Rate Image (`auto` enables **Dynamic VRS++** in Turbo mode with a `0.55`/`0.76` foveated profile, or **Dynamic VRS+** in non-Turbo `PC-Optimized` with `0.68`/`0.86`).
+  - **Hybrid "RT Lite" (`LARP_RT_LITE=1`):** Tailored for entry-level RTX GPUs (RTX 2060 / 3050 6 GB) and auto-engaged by Turbo — keeps hardware RTGI **ON** (zero indoor bloom bugs) while shifting secondary RT shadows & reflections to RAGE's native raster/screen-space fallbacks (**+15–35% FPS**, **−300–600 MB VRAM**). Explicit `LARP_RT_LITE=0` opts out even in Turbo mode.
   - **RT Alpha-Test Cap & Visual-Safe RAGE Soft-Defaults:** Eliminates runaway `0xFFFF` alpha-test RT shadow traversal on foliage/fences and applies visual-safe RAGE engine micro-optimizations without overriding user `settings.ini` choices.
 - **Upscaling & Frame Generation:** NVIDIA DLSS (with Ray Reconstruction & built-in **MFG-Unlocker** for native Streamline 2×–4× DLSS FG + Reflex on RTX 20/30/40/50), Intel XeSS 3.0.2 (SR & FG), AMD FidelityFX FSR, and HDR-safe AMD RCAS/CAS sharpening.
 - **Display & Visuals:** Borderless Fullscreen default, HDR10, built-in **VI-Ultrawide** (21:9, 32:9, and 16:10 presets), and optional post-processing toggles (Motion Blur, Depth of Field, Vignette, Aim/Speed Vignette, Dark Screen Edges, Heat Haze).
-- **GUI Launcher (`cekcokgg-launcher.exe`):** Tauri + WebView2 launcher with 1-click SHA-256-verified runtime downloads, **VRS** & **Hybrid RT Lite** controls, **PC Setup** diagnostics (pagefile, NVIDIA profile, GPU preference, LarpCity save import), 12-language UI, theme sync to in-game overlays, and `.dll`/`.asi` mod loading (`mods\`).
+- **GUI Launcher (`cekcokgg-launcher.exe`):** Tauri + WebView2 launcher with 1-click SHA-256-verified runtime downloads, **Turbo / Max-FPS**, **VRS / VRS++**, & **Hybrid RT Lite** controls, **PC Setup** diagnostics (pagefile, NVIDIA profile, GPU preference, LarpCity save import), 12-language UI, theme sync to in-game overlays, and `.dll`/`.asi` mod loading (`mods\`).
 
-See [`CHANGELOG.md`](CHANGELOG.md) for the full v0.2.0 release notes and upstream VODKA history.
+See [`CHANGELOG.md`](CHANGELOG.md) for the full v0.2.1 release notes and upstream VODKA history.
 
 ## Console Profiles & PC-Optimized Mode
 
@@ -31,9 +32,10 @@ cekcokGG supports three console profiles via `--console <profile>` (or **Console
 
 ### What PC-Optimized Mode (`--console pc-optimized`) Does
 
-- **Dynamic VRS+ & Native VRS forwarding (`LARP_VRS`):** Automatically enables Hardware Tier-2 Foveated Variable Rate Shading (`1×1` center focus, `2×1`/`1×2` mid-periphery, `2×2` outer corners) alongside RAGE's native VRS (`vrs_enabled = on`) to cut GPU pixel-shading workload while keeping central detail native-sharp.
+- **Turbo / Max-FPS Mode (`LARP_TURBO`, Default On in `PC-Optimized`):** Enabled by default under `pc-optimized` (opt-out via the Launcher's **Turbo / Max-FPS Mode** toggle or `LARP_TURBO=0`; opt-in on stock profiles via `LARP_TURBO=1`). Applies Layer 3 imperceptible RAGE visual cuts (tree tessellation & grass shadows off, `85%` draw scale, low volumetrics/hair/deepsurface/imposter/decal/particles) and automatically engages **Hybrid RT Lite** + **Dynamic VRS++** while keeping hardware RTGI **ON** and honoring every explicit `settings.ini` / `LARP_*` override.
+- **Dynamic VRS+ / VRS++ & Native VRS forwarding (`LARP_VRS`):** Automatically enables Hardware Tier-2 Foveated Variable Rate Shading alongside RAGE's native VRS (`vrs_enabled = on`): **Dynamic VRS++ (`foveated-aggressive`)** when Turbo is active (`0.55` `1×1` focus ellipse, `0.55..0.76` `2×1`/`1×2` ring, `>0.76` `2×2` periphery) or **Dynamic VRS+ (`foveated`)** in non-Turbo `pc-optimized` (`0.68`/`0.86`).
 - **Visual-safe RAGE engine soft-defaults (`LARP_PC_OPT_RAGE_TUNING`):** Trims hidden micro-costs (unclamped volumetrics, particle shadows, distant LOD light RT shadows, lens-flare resolve) whenever unset by the user, while always honoring explicit `settings.ini` overrides.
-- **Optional Hybrid "RT Lite" (`LARP_RT_LITE=1`):** One toggle in the launcher (or `LARP_RT_LITE=1` on CLI) keeps authentic hardware RTGI ON while shifting heavy secondary RT shadows & reflections to raster/screen-space fallbacks and lowering the sparse RT positions cap to `256 MiB` — ideal for 6 GB RTX GPUs.
+- **Hybrid "RT Lite" (`LARP_RT_LITE`):** Engaged automatically under Turbo (opt-out with `LARP_RT_LITE=0`), or toggled independently via the Launcher / `LARP_RT_LITE=1` — keeps authentic hardware RTGI ON while shifting heavy secondary RT shadows & reflections to raster/screen-space fallbacks and lowering the sparse RT positions cap to `256 MiB`.
 - **Hardware-adaptive CPU threading (preserving RAGE async compute):** When `Subrender Workers` is set to **Auto** (`LARP_SUBRENDER_WORKERS` unset), `pc-optimized` automatically selects **5** command-recording threads on CPUs with `≤ 12` logical threads (leaving RAGE's native async compute intact and preventing 4C/6C CPU oversubscription) and **8** threads on CPUs with `≥ 13` logical threads. Setting `LARP_SUBRENDER_WORKERS` (`5–8`) explicitly always overrides Auto.
 - **Tiered tight-VRAM shield:** Dynamically tightens memory headroom thresholds on 6–10 GB GPUs to prevent `0x887A0005` device resets and late-session VRAM exhaustion while leaving larger GPUs unconstrained.
 - **Hysteresis auto texture-drop:** Instead of forcing a permanent static `-2 levels` texture downgrade on 6–8 GB cards, `pc-optimized` applies temporary texture mip relief only under sustained VRAM pressure and cleanly restores sharp textures once memory pressure recedes.
@@ -70,9 +72,10 @@ $env:LARP_MFG_UNLOCKER = Join-Path $PWD.Path 'mfg\MFGUnlocker.dll'
 $env:LARP_FSR_PATH = Join-Path $PWD.Path 'fsr'
 $env:LARP_RESOLUTION = '1920x1080'
 $env:LARP_FRAME_RATE = '60'
-# Optional v0.2.0 low-usage controls:
-# $env:LARP_VRS = 'foveated'   # auto (default: foveated in pc-optimized) | foveated | on | off
-# $env:LARP_RT_LITE = '1'      # Hybrid RT Lite for 6 GB / entry-level RTX GPUs
+# Optional v0.2.1 Turbo / VRS++ / RT Lite controls (Turbo is ON by default in pc-optimized):
+# $env:LARP_TURBO = '0'                    # 1 (default in pc-optimized) | 0 (disable Turbo layer)
+# $env:LARP_VRS = 'foveated-aggressive'    # auto (VRS++ in Turbo, VRS+ in PC-Opt) | foveated-aggressive | foveated | on | off
+# $env:LARP_RT_LITE = '1'                  # auto-enabled in Turbo; set '0' to opt out or '1' to force
 .\cekcokgg.exe run 'F:\Games\Xbox Series Title\game_scarlett_master.exe' --execute --console pc-optimized
 ```
 

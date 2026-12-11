@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.2.1 — Turbo / Max-FPS Preset & Aggressive Foveated VRS++
+
+> **cekcokGG v0.2.1** introduces **Turbo / Max-FPS Mode** (**enabled by default** under **PC-Optimized**, opt-out via the Launcher toggle or `LARP_TURBO=0`) and **Aggressive Foveated VRS++** (`LARP_VRS=foveated-aggressive`) — stacking imperceptible RAGE visual cuts, automatic **Hybrid RT Lite** (with authentic hardware RTGI always ON and zero indoor bloom bugs), and tighter peripheral Variable Rate Shading for maximum FPS out of the box.
+
+### Turbo / Max-FPS Mode (`LARP_TURBO`, Default On in `PC-Optimized`)
+- **Layer 3 imperceptible RAGE engine soft-defaults (`crates/larp-hle/src/settings.rs`):** When **Turbo** is active (default on in `--console pc-optimized`, or forced with `LARP_TURBO=1`; opt-out via `LARP_TURBO=0` or the Launcher toggle), cekcokGG trims high-cost micro-details with negligible visual impact while keeping RTGI, denoisers, and Rockstar art-direction post-FX intact:
+  - `tree_tessellation_enabled = off`, `shadow_grass_shadows = off`, `draw_scale = 85%`, `volumetrics_quality = low`, `hair_simulation_quality = low`, `deepsurface_quality = low`, `imposter_quality = low`, `decal_quality = low`, `particle_quality = low`.
+  - Strict precedence is always preserved: explicit `LARP_*` env vars > explicit `settings.ini` / F10 menu choices > Layer 3 Turbo > Layer 2 RT Lite > Layer 1 PC-Optimized > stock title defaults.
+- **Automatic Hybrid RT Lite synergy (`crates/larp-gpu/src/rt.rs`):** Turbo automatically engages **Hybrid RT Lite** (keeping RTGI ON while shifting secondary RT shadows/reflections to native raster & screen-space fallbacks + `256 MiB` RT positions cap) unless the user explicitly opts out with `LARP_RT_LITE=0`.
+- **Compact F9 HUD badge (`crates/larp-gpu/src/overlay/perf.rs`):** Displays a compact `VRS++·TB` / `TURBO` indicator alongside the active profile.
+
+### Aggressive Foveated VRS++ (`LARP_VRS=foveated-aggressive`)
+- **Tighter Tier-2 Foveated Shading Rate Image (`crates/larp-gpu/src/vrs.rs`):** Keeps the central `1×1` native-sharp focus ellipse at radius `0.55` (vs `0.68` in standard `foveated`), transitions through a `2×1`/`1×2` mid-periphery ring across `0.55..=0.76`, and applies `2×2` coarse shading across outer borders (`> 0.76`) for greater pixel-shading savings.
+- **Auto VRS resolution:** When `LARP_VRS=auto` (or unset), cekcokGG automatically selects **Dynamic VRS++ (`foveated-aggressive`)** when Turbo is active, **Dynamic VRS+ (`foveated`)** in non-Turbo `pc-optimized`, and **Native VRS Only (`on`)** on stock profiles. Displays `VRS++` on the live F9 HUD.
+
+### Launcher v0.2.1
+- **New Turbo / Max-FPS Mode toggle (`cekcokgg-launcher.exe`):** Exposed in both **Quick Settings** (Play tab) and **Settings → Graphics**, enabled by default (`LARP_TURBO=1` when on, `LARP_TURBO=0` when toggled off to override the `pc-optimized` engine default).
+- **Updated Variable Rate Shading selector:** Added **Dynamic VRS++ (Aggressive Foveated)** (`foveated-aggressive`) alongside **Auto (VRS+ in PC-Opt / VRS++ in Turbo)**, **Dynamic VRS+ (Foveated)**, **Native VRS Only**, and **Off**.
+
 ## 0.2.0 — Dynamic VRS+, Hybrid RT Lite, Shader Optimizations & Native CPU Build
 
 > **cekcokGG v0.2.0** delivers our first major low-usage GPU & VRAM breakthrough release on top of **PC-Optimized Mode**, adding **Hardware Variable Rate Shading & Dynamic Foveated VRS+**, **Hybrid "RT Lite" Mode** for entry-level RTX cards (RTX 2060 / 3050 6 GB), **Visual-Safe RAGE Engine Soft-Defaults**, **RT Alpha-Test Candidate Caps**, and **`-NativeCpu` host-tuned builds** — all while preserving authentic RTGI lighting with zero indoor bloom regressions.

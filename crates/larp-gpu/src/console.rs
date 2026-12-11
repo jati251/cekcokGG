@@ -3,7 +3,8 @@
 //! `PcOptimized` presents Series S (`0x60`) to the guest while activating
 //! hardware-adaptive PC CPU/VRAM optimizations that preserve original visuals.
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 const GIB: usize = 1 << 30;
 
@@ -69,4 +70,87 @@ pub fn is_series_s_guest() -> bool {
 /// Convenience check: true when the active profile is `Console::PcOptimized`.
 pub fn is_pc_optimized() -> bool {
     current().is_pc_optimized()
+}
+
+/// Parses an explicit `LARP_TURBO` override:
+/// - `Some(true)` for `"1" | "on" | "true" | "yes"`
+/// - `Some(false)` for `"0" | "off" | "false" | "no"`
+/// - `None` when unset, empty, or unrecognized (fall back to profile default).
+pub fn parse_turbo_env(raw: Option<&str>) -> Option<bool> {
+    let value = raw?.trim();
+    if value.is_empty() {
+        return None;
+    }
+    match value.to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" | "yes" => Some(true),
+        "0" | "off" | "false" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+/// Pure helper resolving Turbo / Max-FPS mode from `LARP_TURBO` and the active
+/// console profile: explicit `LARP_TURBO` always wins; when unset/empty,
+/// defaults to `true` under `Console::PcOptimized` and `false` otherwise.
+pub fn parse_turbo(raw: Option<&str>, pc_optimized: bool) -> bool {
+    parse_turbo_env(raw).unwrap_or(pc_optimized)
+}
+
+/// Turbo / Max-FPS mode (`LARP_TURBO`):
+/// - Defaults to `true` under `Console::PcOptimized` (and `false` on Series S/X).
+/// - Explicitly controlled via `LARP_TURBO=1|on|true|yes` or `0|off|false|no`.
+///
+/// Caches only the parsed `LARP_TURBO` override so `console::set(...)` is always
+/// honored dynamically.
+pub fn is_turbo() -> bool {
+    static TURBO_ENV: OnceLock<Option<bool>> = OnceLock::new();
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    let env_override = *TURBO_ENV.get_or_init(|| {
+        parse_turbo_env(std::env::var("LARP_TURBO").ok().as_deref())
+    });
+    let enabled = env_override.unwrap_or_else(is_pc_optimized);
+    if enabled && !LOGGED.swap(true, Ordering::Relaxed) {
+        let via = if env_override == Some(true) {
+            "LARP_TURBO"
+        } else {
+            "pc-optimized default"
+        };
+        tracing::info!(
+            via,
+            "console: Turbo / Max-FPS mode enabled (RAGE Turbo soft defaults, auto Hybrid RT Lite with RTGI on, VRS++ foveation)"
+        );
+    }
+    enabled
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_turbo_defaults_on_for_pc_optimized_and_honors_explicit_overrides() {
+        // Unset / empty follows Console::PcOptimized (ON by default under pc-optimized, OFF on Series S/X).
+        for unset in [None, Some(""), Some("   ")] {
+            assert!(parse_turbo(unset, true), "pc-optimized should default Turbo ON for {unset:?}");
+            assert!(!parse_turbo(unset, false), "Series X/S should default Turbo OFF for {unset:?}");
+        }
+
+        // Explicit truthy enables Turbo on any profile.
+        for on in ["1", "on", "ON", "true", "True", "yes", " YES ", " 1 "] {
+            assert_eq!(parse_turbo_env(Some(on)), Some(true), "expected Some(true) for {on:?}");
+            assert!(parse_turbo(Some(on), true));
+            assert!(parse_turbo(Some(on), false));
+        }
+
+        // Explicit falsy disables Turbo even under pc-optimized.
+        for off in ["0", "off", "OFF", "false", "False", "no", " NO ", " 0 "] {
+            assert_eq!(parse_turbo_env(Some(off)), Some(false), "expected Some(false) for {off:?}");
+            assert!(!parse_turbo(Some(off), true));
+            assert!(!parse_turbo(Some(off), false));
+        }
+
+        // Unknown values fall back to profile default.
+        assert_eq!(parse_turbo_env(Some("turbo")), None);
+        assert!(parse_turbo(Some("turbo"), true));
+        assert!(!parse_turbo(Some("turbo"), false));
+    }
 }
