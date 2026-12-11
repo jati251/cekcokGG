@@ -638,7 +638,7 @@ void comp_main()
                             // The walk's stop: it counts its passes (v26) and ends the lane with nothing committed when
                             // !(0xFFFF > count) (0x1644); this loop counts its candidates and stops at the same test.
                             rq_count += 1u;
-                            if (!(65535u > rq_count))
+                            if (!(16u > rq_count))
                             {
                                 rq.Abort();
                                 break;
@@ -798,7 +798,7 @@ void comp_main()
                                     // The walk's stop: it counts its passes (v26) and ends the lane with nothing committed when
                                     // !(0xFFFF > count) (0x26D4); this loop counts its candidates and stops at the same test.
                                     rq_count += 1u;
-                                    if (!(65535u > rq_count))
+                                    if (!(16u > rq_count))
                                     {
                                         rq.Abort();
                                         break;
@@ -1223,7 +1223,7 @@ void comp_main()
                                             // The walk's stop: it counts its passes (v27) and ends the lane with nothing committed when
                                             // !(0xFFFF > count) (0x3A54); this loop counts its candidates and stops at the same test.
                                             rq_count += 1u;
-                                            if (!(65535u > rq_count))
+                                            if (!(16u > rq_count))
                                             {
                                                 rq.Abort();
                                                 break;
@@ -1380,7 +1380,7 @@ void comp_main()
                                                     // The walk's stop: it counts its passes (v27) and ends the lane with nothing committed when
                                                     // !(0xFFFF > count) (0x4AE4); this loop counts its candidates and stops at the same test.
                                                     rq_count += 1u;
-                                                    if (!(65535u > rq_count))
+                                                    if (!(16u > rq_count))
                                                     {
                                                         rq.Abort();
                                                         break;

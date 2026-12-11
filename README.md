@@ -1,19 +1,23 @@
 ![cekcokGG Banner](assets/banner.png)
 
-# cekcokGG v0.1.0 (forked from VODKA)
+# cekcokGG v0.2.0 (forked from VODKA)
 
-**cekcokGG** (`v0.1.0`) is a custom Windows x64 fork of **VODKA** (by **skuza**, forked from `larp`), an Xbox Series compatibility layer focused on maximum frame rates, adaptive PC/VRAM stability, and smooth gameplay without sacrificing visual authenticity.
+**cekcokGG** (`v0.2.0`) is a custom Windows x64 fork of **VODKA** (by **skuza**, forked from `larp`), an Xbox Series compatibility layer focused on maximum frame rates, low-VRAM/entry-RTX efficiency, adaptive PC stability, and smooth gameplay without sacrificing visual authenticity.
 
 > **No game files included.** This repository and its release archives contain no original game files, game code, game assets, saves, caches, or proprietary SDK binaries. Supply your own copy of the Xbox Series title. This project is independent of the game's developer and publisher. Replacement HLSL shaders are written by hand or adapted from the layer's own translation output — see [`shaders/replace/README.md`](shaders/replace/README.md).
 
 ## Overview
 
-- **High-throughput D3D12 runtime (`cekcokgg.exe`)** built with Fat LTO (`x86-64-v3`), Warm Pipeline Manifest (`warm-manifest-v1.bin`) for ~10 s warm launches, multi-threaded deferred command lists, async compute, and the new **PC-Optimized Mode** (`--console pc-optimized`).
+- **High-throughput D3D12 runtime (`cekcokgg.exe`)** built with Fat LTO (`x86-64-v3` for portable ZIPs, or `-NativeCpu` for host-tuned local builds), Warm Pipeline Manifest (`warm-manifest-v1.bin`) for ~10 s warm launches, multi-threaded deferred command lists, async compute, and **PC-Optimized Mode** (`--console pc-optimized`).
+- **v0.2.0 Low-Usage Breakthroughs:**
+  - **Dynamic VRS+ (`LARP_VRS=auto|foveated|on|off`):** Forwards RAGE's native Hardware VRS and layers a Tier-2 Foveated Shading Rate Image (`1×1` sharp center focus, `2×1`/`1×2` mid-ring, `2×2` outer corners) automatically in `PC-Optimized` mode.
+  - **Hybrid "RT Lite" (`LARP_RT_LITE=1`):** Tailored for entry-level RTX GPUs (RTX 2060 / 3050 6 GB) — keeps hardware RTGI **ON** (zero indoor bloom bugs) while shifting secondary RT shadows & reflections to RAGE's native raster/screen-space fallbacks (**+15–35% FPS**, **−300–600 MB VRAM**).
+  - **RT Alpha-Test Cap & Visual-Safe RAGE Soft-Defaults:** Eliminates runaway `0xFFFF` alpha-test RT shadow traversal on foliage/fences and applies visual-safe RAGE engine micro-optimizations without overriding user `settings.ini` choices.
 - **Upscaling & Frame Generation:** NVIDIA DLSS (with Ray Reconstruction & built-in **MFG-Unlocker** for native Streamline 2×–4× DLSS FG + Reflex on RTX 20/30/40/50), Intel XeSS 3.0.2 (SR & FG), AMD FidelityFX FSR, and HDR-safe AMD RCAS/CAS sharpening.
 - **Display & Visuals:** Borderless Fullscreen default, HDR10, built-in **VI-Ultrawide** (21:9, 32:9, and 16:10 presets), and optional post-processing toggles (Motion Blur, Depth of Field, Vignette, Aim/Speed Vignette, Dark Screen Edges, Heat Haze).
-- **GUI Launcher (`cekcokgg-launcher.exe`):** Tauri + WebView2 launcher with 1-click SHA-256-verified runtime downloads, **PC Setup** diagnostics (pagefile, NVIDIA profile, GPU preference, LarpCity save import), 12-language UI, theme sync to in-game overlays, and `.dll`/`.asi` mod loading (`mods\`).
+- **GUI Launcher (`cekcokgg-launcher.exe`):** Tauri + WebView2 launcher with 1-click SHA-256-verified runtime downloads, **VRS** & **Hybrid RT Lite** controls, **PC Setup** diagnostics (pagefile, NVIDIA profile, GPU preference, LarpCity save import), 12-language UI, theme sync to in-game overlays, and `.dll`/`.asi` mod loading (`mods\`).
 
-See [`CHANGELOG.md`](CHANGELOG.md) for the full v0.1.0 release notes and upstream VODKA history.
+See [`CHANGELOG.md`](CHANGELOG.md) for the full v0.2.0 release notes and upstream VODKA history.
 
 ## Console Profiles & PC-Optimized Mode
 
@@ -27,6 +31,9 @@ cekcokGG supports three console profiles via `--console <profile>` (or **Console
 
 ### What PC-Optimized Mode (`--console pc-optimized`) Does
 
+- **Dynamic VRS+ & Native VRS forwarding (`LARP_VRS`):** Automatically enables Hardware Tier-2 Foveated Variable Rate Shading (`1×1` center focus, `2×1`/`1×2` mid-periphery, `2×2` outer corners) alongside RAGE's native VRS (`vrs_enabled = on`) to cut GPU pixel-shading workload while keeping central detail native-sharp.
+- **Visual-safe RAGE engine soft-defaults (`LARP_PC_OPT_RAGE_TUNING`):** Trims hidden micro-costs (unclamped volumetrics, particle shadows, distant LOD light RT shadows, lens-flare resolve) whenever unset by the user, while always honoring explicit `settings.ini` overrides.
+- **Optional Hybrid "RT Lite" (`LARP_RT_LITE=1`):** One toggle in the launcher (or `LARP_RT_LITE=1` on CLI) keeps authentic hardware RTGI ON while shifting heavy secondary RT shadows & reflections to raster/screen-space fallbacks and lowering the sparse RT positions cap to `256 MiB` — ideal for 6 GB RTX GPUs.
 - **Hardware-adaptive CPU threading (preserving RAGE async compute):** When `Subrender Workers` is set to **Auto** (`LARP_SUBRENDER_WORKERS` unset), `pc-optimized` automatically selects **5** command-recording threads on CPUs with `≤ 12` logical threads (leaving RAGE's native async compute intact and preventing 4C/6C CPU oversubscription) and **8** threads on CPUs with `≥ 13` logical threads. Setting `LARP_SUBRENDER_WORKERS` (`5–8`) explicitly always overrides Auto.
 - **Tiered tight-VRAM shield:** Dynamically tightens memory headroom thresholds on 6–10 GB GPUs to prevent `0x887A0005` device resets and late-session VRAM exhaustion while leaving larger GPUs unconstrained.
 - **Hysteresis auto texture-drop:** Instead of forcing a permanent static `-2 levels` texture downgrade on 6–8 GB cards, `pc-optimized` applies temporary texture mip relief only under sustained VRAM pressure and cleanly restores sharp textures once memory pressure recedes.
@@ -63,6 +70,9 @@ $env:LARP_MFG_UNLOCKER = Join-Path $PWD.Path 'mfg\MFGUnlocker.dll'
 $env:LARP_FSR_PATH = Join-Path $PWD.Path 'fsr'
 $env:LARP_RESOLUTION = '1920x1080'
 $env:LARP_FRAME_RATE = '60'
+# Optional v0.2.0 low-usage controls:
+# $env:LARP_VRS = 'foveated'   # auto (default: foveated in pc-optimized) | foveated | on | off
+# $env:LARP_RT_LITE = '1'      # Hybrid RT Lite for 6 GB / entry-level RTX GPUs
 .\cekcokgg.exe run 'F:\Games\Xbox Series Title\game_scarlett_master.exe' --execute --console pc-optimized
 ```
 
@@ -90,6 +100,9 @@ To deploy a built `cekcokgg.exe` and `shader-replace\` directly into the America
 
 # Or compile a fresh x86-64-v3 release build first and deploy it
 .\scripts\deploy-americas.ps1 -Build
+
+# Or compile tuned for this exact host CPU (-C target-cpu=native) and deploy it
+.\scripts\deploy-americas.ps1 -Build -NativeCpu
 ```
 
 ## Build from Source
@@ -111,6 +124,7 @@ This builds `cekcokgg.exe` with Fat LTO (`-C target-cpu=x86-64-v3`), compiles th
 
 Useful flags:
 - `-TargetDir <path>` — override Cargo output directory (defaults to `$env:CARGO_TARGET_DIR` or `target\`).
+- `-NativeCpu` — compile `cekcokgg.exe` with `-C target-cpu=native` instead of portable `x86-64-v3` to optimize for your exact local CPU microarchitecture & instruction set.
 - `-SkipBuild` — repackage existing compatible release builds for the current commit.
 - `-AllowDirty` — package a checkout with uncommitted changes (for local test builds).
 

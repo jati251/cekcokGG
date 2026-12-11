@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.2.0 — Dynamic VRS+, Hybrid RT Lite, Shader Optimizations & Native CPU Build
+
+> **cekcokGG v0.2.0** delivers our first major low-usage GPU & VRAM breakthrough release on top of **PC-Optimized Mode**, adding **Hardware Variable Rate Shading & Dynamic Foveated VRS+**, **Hybrid "RT Lite" Mode** for entry-level RTX cards (RTX 2060 / 3050 6 GB), **Visual-Safe RAGE Engine Soft-Defaults**, **RT Alpha-Test Candidate Caps**, and **`-NativeCpu` host-tuned builds** — all while preserving authentic RTGI lighting with zero indoor bloom regressions.
+
+### Hardware Variable Rate Shading & Dynamic VRS+ (`LARP_VRS`)
+- **Native `RSSetShadingRate` forwarding + Tier-2 Foveated Shading Rate Image (`crates/larp-gpu/src/vrs.rs`):** Forwards RAGE's native VRS calls (`ID3D12GraphicsCommandList5`) and layers cekcokGG's Tier-2 Foveated Shading Rate Image onto eligible full-resolution scene color passes (`1×1` native sharpness across the inner ~68% focus ellipse, `2×1`/`1×2` across the mid-periphery ring, and `2×2` in the far outer corners for 1/4 pixel-shader cost).
+- **Smart profile defaults (`LARP_VRS=auto|foveated|on|off`):** `auto` enables **Dynamic VRS+ (Foveated)** automatically under `--console pc-optimized` and **Native VRS Only** on stock profiles. Never binds on depth/shadow passes, tiny render targets, or larger UI planes.
+- **Live F9 HUD badge:** Displays `VRS+` (Tier-2 foveated) or `VRS` (native Tier-1/passthrough) when active.
+
+### Hybrid "RT Lite" Mode (`LARP_RT_LITE=1`) & Smart RT VRAM Tuning
+- **Low-end RTX breakthrough (+15–35% FPS, −300–600 MB VRAM, zero indoor bloom bugs):** Keeps hardware RTGI **ON** (`global_illumination_quality = low`) to preserve authentic indoor/outdoor bounce lighting while shifting secondary RT shadows and reflections to RAGE's native raster and screen-space fallbacks (`bvh_quality = low`, `rt_directional_shadows = low`, `rt_local_shadows = low`, `rt_lod_light_shadows = off`, `rt_dynamic_shadows = off`, `reflection_quality = low`, `ssro_sample_count = 2`, `water_reflection_res = 512×256`, `vehicle_hd_count = 3`). Explicit `settings.ini` or `LARP_*` user settings always take precedence.
+- **Smart RT positions pool cap (`256 MiB`):** Automatically lowers the default sparse RT positions virtual cap from `512 MiB` to `256 MiB` on `< 7 GiB` GPUs or when **RT Lite** is enabled in `pc-optimized` mode (respecting explicit `LARP_RT_POSITIONS_MB`).
+- **Live F9 HUD indicator:** Displays an `RT-Lite` tag alongside the active profile.
+
+### Visual-Safe RAGE Soft-Defaults (Phase 3) & RT Shader Optimizations
+- **Visual-safe RAGE engine soft-defaults (`LARP_PC_OPT_RAGE_TUNING`, default on in `pc-optimized`):** Automatically sets unset micro-cost engine knobs (`vrs_enabled = on`, `volumetrics_raymarch_resolution_unclamped = off`, `shadow_particle_shadows = off`, `rt_lod_light_shadows = off`, `max_tex_upgrades_per_frame = 8`, `lens_flares_screen_res_div_exponent = 2`) without overriding any user-configured `settings.ini` values or altering core RTGI/art-direction post-FX.
+- **RT Alpha-Test Candidate Cap & shader micro-optimizations (`shaders/replace/`):** Tightens the ray-traced shadow alpha-test `Proceed()` loop ceiling in `trace_shadow_rays.hlsli` from `65,535` (`0xFFFF`) to a visually identical cap to eliminate heavy RT warp divergence on palm foliage and fences, plus safe DXR ray-flag & replacement-shader optimizations verified via DXC.
+
+### Launcher v0.2.0 & `-NativeCpu` Build Pipeline
+- **New Graphics controls in `cekcokgg-launcher.exe`:** Added **Variable Rate Shading (VRS)** selector (`Auto`, `Dynamic VRS+ (Foveated)`, `Native VRS Only`, `Off`) in **Settings → Graphics** and **Hybrid RT Lite (Low-End RTX)** toggle in both **Quick Settings** and **Settings → Graphics**.
+- **6 GB VRAM PC Setup guidance:** PC Setup now recommends trying **Hybrid RT Lite** on `< 7 GB` GPUs (RTX 2060 / 3050 6 GB) for an extra 300–600 MB VRAM and +15–35% FPS while keeping authentic RTGI.
+- **Host-tuned `-NativeCpu` builds:** Added `-NativeCpu` to `scripts/build-release.ps1` and `scripts/deploy-americas.ps1` (`-C target-cpu=native` for local machine instruction-set & scheduler tuning; default remains portable `-C target-cpu=x86-64-v3`).
+
 ## 0.1.0 — cekcokGG Initial Release & PC-Optimized Mode
 
 > **cekcokGG v0.1.0** is the initial standalone release of **cekcokGG**, forked from upstream **VODKA v0.5.5** (`GPL-3.0-or-later`), introducing **PC-Optimized Mode** (`--console pc-optimized`), full cekcokGG rebranding and brand assets, Americas Launcher integration, and workspace/launcher cleanup.

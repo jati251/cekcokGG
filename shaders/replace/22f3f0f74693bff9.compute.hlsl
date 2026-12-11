@@ -2944,8 +2944,9 @@ void comp_main()
                                         while (rq.Proceed())
                                         {
                                             // the walk's stop (console 0x2c64): the lane leaves where 65535u > its count of passes fails
-                                            if (!(65535u > rq_count))
+                                            if (!(24u > rq_count))
                                             {
+                                                rq_count = 65535u;
                                                 rq.Abort();
                                                 break;
                                             }
@@ -4016,8 +4017,9 @@ void comp_main()
                                                 while (rq.Proceed())
                                                 {
                                                     // the walk's stop (console 0x4964): the lane leaves where 65535u > its count of passes fails
-                                                    if (!(65535u > rq_count))
+                                                    if (!(24u > rq_count))
                                                     {
+                                                        rq_count = 65535u;
                                                         rq.Abort();
                                                         break;
                                                     }
@@ -8255,8 +8257,9 @@ void comp_main()
                                         while (rq.Proceed())
                                         {
                                             // the walk's stop (console 0x9f2c): the lane leaves where 65535u > its count of passes fails
-                                            if (!(65535u > rq_count))
+                                            if (!(24u > rq_count))
                                             {
+                                                rq_count = 65535u;
                                                 rq.Abort();
                                                 break;
                                             }
@@ -9313,8 +9316,9 @@ void comp_main()
                                                 while (rq.Proceed())
                                                 {
                                                     // the walk's stop (console 0xbc1c): the lane leaves where 65535u > its count of passes fails
-                                                    if (!(65535u > rq_count))
+                                                    if (!(24u > rq_count))
                                                     {
+                                                        rq_count = 65535u;
                                                         rq.Abort();
                                                         break;
                                                     }
@@ -13544,8 +13548,9 @@ void comp_main()
                                     while (rq.Proceed())
                                     {
                                         // the walk's stop (console 0x1110c): the lane leaves where 65535u > its count of passes fails
-                                        if (!(65535u > rq_count))
+                                        if (!(24u > rq_count))
                                         {
+                                            rq_count = 65535u;
                                             rq.Abort();
                                             break;
                                         }
@@ -14612,8 +14617,9 @@ void comp_main()
                                             while (rq.Proceed())
                                             {
                                                 // the walk's stop (console 0x12da4): the lane leaves where 65535u > its count of passes fails
-                                                if (!(65535u > rq_count))
+                                                if (!(24u > rq_count))
                                                 {
+                                                    rq_count = 65535u;
                                                     rq.Abort();
                                                     break;
                                                 }

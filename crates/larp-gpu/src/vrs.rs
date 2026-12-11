@@ -1,0 +1,824 @@
+//! Hardware Variable Rate Shading (VRS) forwarding and cekcokGG Dynamic Foveated VRS+.
+//!
+//! Controlled by `LARP_VRS`:
+//! - `off`: disabled completely (zero D3D12 VRS calls).
+//! - `on`: forwards RAGE's native `RSSetShadingRate` (Tier 1 / Tier 2 base rate).
+//! - `foveated`: forwards native VRS and applies a Tier-2 foveated `R8_UINT`
+//!   Shading Rate Image (`1x1` center ellipse, `2x1`/`1x2` mid-ring, `2x2` outer
+//!   periphery) on eligible full-resolution color render targets.
+//! - `auto` / unset: `foveated` when `console::is_pc_optimized()`, else `on`.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+
+use windows::Win32::Graphics::Direct3D12::*;
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8_UINT, DXGI_SAMPLE_DESC};
+use windows::core::{IUnknown, Interface};
+
+use crate::host::Host;
+
+/// D3D12 shading rate byte/enum constants (`D3D12_SHADING_RATE`).
+pub const RATE_1X1: u8 = 0x0;
+pub const RATE_1X2: u8 = 0x1;
+pub const RATE_2X1: u8 = 0x4;
+pub const RATE_2X2: u8 = 0x5;
+pub const RATE_2X4: u8 = 0x6;
+pub const RATE_4X2: u8 = 0x9;
+pub const RATE_4X4: u8 = 0xA;
+
+/// D3D12 shading rate combiner constants (`D3D12_SHADING_RATE_COMBINER`).
+pub const COMBINER_PASSTHROUGH: u32 = 0;
+pub const COMBINER_OVERRIDE: u32 = 1;
+pub const COMBINER_MIN: u32 = 2;
+pub const COMBINER_MAX: u32 = 3;
+pub const COMBINER_SUM: u32 = 4;
+
+/// Inner foveated radius (normalized ellipse radius, `0.0..=1.0` to edge):
+/// 100% native `1x1` pixel sharpness across the central focus area.
+const FOVEA_INNER_RADIUS: f32 = 0.68;
+/// Mid-periphery ring outer radius: `2x1` horizontally on left/right edges,
+/// `1x2` vertically on top/bottom edges. Beyond this radius uses `2x2`.
+const FOVEA_MID_RADIUS: f32 = 0.86;
+
+/// Resolved VRS mode for the current run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Completely disabled (`LARP_VRS=off`).
+    Off,
+    /// Native `RSSetShadingRate` forwarding only (`LARP_VRS=on`).
+    On,
+    /// Native VRS forwarding + cekcokGG Tier-2 Foveated Shading Rate Image (`LARP_VRS=foveated`).
+    Foveated,
+}
+
+/// Raw `LARP_VRS` environment setting before resolving `Auto` against `console::is_pc_optimized()`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    Auto,
+    Off,
+    On,
+    Foveated,
+}
+
+/// Cached host GPU VRS capabilities from `D3D12_FEATURE_D3D12_OPTIONS6`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Caps {
+    /// `0` = NotSupported, `1` = Tier 1, `2` = Tier 2.
+    pub tier: u8,
+    /// Shading rate image tile size in pixels (typically 8, 16, or 32 on Tier 2; 0 otherwise).
+    pub tile_size: u32,
+    /// Whether `2x4`, `4x2`, and `4x4` rates are supported in addition to `1x1..=2x2`.
+    pub additional_rates: bool,
+}
+
+/// Uploaded Tier-2 foveated Shading Rate Image (`R8_UINT`, permanently in
+/// `D3D12_RESOURCE_STATE_SHADING_RATE_SOURCE`).
+pub(crate) struct FoveatedImage {
+    pub(crate) resource: ID3D12Resource,
+    pub(crate) unknown: IUnknown,
+    pub(crate) raw: usize,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) tiles_x: u32,
+    pub(crate) tiles_y: u32,
+    pub(crate) tile_size: u32,
+}
+
+// SAFETY: `ID3D12Resource` and `IUnknown` are free-threaded COM interfaces; the
+// texture is immutable and permanently in `D3D12_RESOURCE_STATE_SHADING_RATE_SOURCE`
+// once uploaded.
+unsafe impl Send for FoveatedImage {}
+// SAFETY: as above.
+unsafe impl Sync for FoveatedImage {}
+
+static CAPS: OnceLock<Caps> = OnceLock::new();
+static FOVEATED_CACHE: RwLock<Option<Arc<FoveatedImage>>> = RwLock::new(None);
+static FOVEATED_BUILD_LOCK: Mutex<()> = Mutex::new(());
+static FOVEATED_WARNED: AtomicBool = AtomicBool::new(false);
+
+fn parse_asked(raw: Option<&str>) -> Asked {
+    let Some(raw) = raw else {
+        return Asked::Auto;
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+        return Asked::Auto;
+    }
+    if trimmed.eq_ignore_ascii_case("off")
+        || trimmed == "0"
+        || trimmed.eq_ignore_ascii_case("false")
+        || trimmed.eq_ignore_ascii_case("no")
+    {
+        return Asked::Off;
+    }
+    if trimmed.eq_ignore_ascii_case("on")
+        || trimmed == "1"
+        || trimmed.eq_ignore_ascii_case("native")
+        || trimmed.eq_ignore_ascii_case("tier1")
+    {
+        return Asked::On;
+    }
+    if trimmed.eq_ignore_ascii_case("foveated")
+        || trimmed.eq_ignore_ascii_case("vrs+")
+        || trimmed.eq_ignore_ascii_case("tier2")
+        || trimmed == "2"
+    {
+        return Asked::Foveated;
+    }
+    tracing::warn!(value = trimmed, "LARP_VRS: unknown value, falling back to auto");
+    Asked::Auto
+}
+
+/// Parses `LARP_VRS` (`"auto"` / unset, `"foveated"`, `"on"`, `"off"`) given
+/// whether `Console::PcOptimized` is active.
+pub fn parse_mode(raw: Option<&str>, pc_optimized: bool) -> Mode {
+    match parse_asked(raw) {
+        Asked::Off => Mode::Off,
+        Asked::On => Mode::On,
+        Asked::Foveated => Mode::Foveated,
+        Asked::Auto => {
+            if pc_optimized {
+                Mode::Foveated
+            } else {
+                Mode::On
+            }
+        }
+    }
+}
+
+/// Active VRS mode for this process (zero-allocation fast path).
+#[inline]
+pub fn mode() -> Mode {
+    static ASKED: OnceLock<Asked> = OnceLock::new();
+    let asked = *ASKED.get_or_init(|| {
+        let raw = std::env::var("LARP_VRS").ok();
+        parse_asked(raw.as_deref())
+    });
+    match asked {
+        Asked::Off => Mode::Off,
+        Asked::On => Mode::On,
+        Asked::Foveated => Mode::Foveated,
+        Asked::Auto => {
+            if crate::console::is_pc_optimized() {
+                Mode::Foveated
+            } else {
+                Mode::On
+            }
+        }
+    }
+}
+
+/// Pure helper computing the compact HUD label from `(mode, caps)`.
+pub const fn label_for(mode: Mode, caps: Caps) -> Option<&'static str> {
+    match mode {
+        Mode::Off => None,
+        Mode::On => {
+            if caps.tier >= 1 {
+                Some("VRS")
+            } else {
+                None
+            }
+        }
+        Mode::Foveated => {
+            if caps.tier >= 2 && caps.tile_size > 0 {
+                Some("VRS+")
+            } else if caps.tier >= 1 {
+                Some("VRS")
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// Compact indicator label for HUD/telemetry:
+/// - `Some("VRS+")` when Tier-2 Dynamic Foveated VRS+ is active
+/// - `Some("VRS")` when Tier-1 / native VRS forwarding is active
+/// - `None` when disabled or unsupported by the host GPU
+pub fn active_label() -> Option<&'static str> {
+    let m = mode();
+    if m == Mode::Off {
+        return None;
+    }
+    let caps = CAPS.get().copied().or_else(|| crate::host::host().map(caps))?;
+    label_for(m, caps)
+}
+
+/// Queries and caches host GPU VRS capabilities via `D3D12_FEATURE_D3D12_OPTIONS6`.
+pub(crate) fn caps(host: &Host) -> Caps {
+    *CAPS.get_or_init(|| {
+        let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS6::default();
+        // SAFETY: `CheckFeatureSupport` writes `options` of exact `size_of_val(&options)`.
+        let ok = unsafe {
+            host.device
+                .CheckFeatureSupport(
+                    D3D12_FEATURE_D3D12_OPTIONS6,
+                    (&raw mut options).cast(),
+                    size_of_val(&options) as u32,
+                )
+                .is_ok()
+        };
+        let c = if ok {
+            let tier = match options.VariableShadingRateTier {
+                D3D12_VARIABLE_SHADING_RATE_TIER_2 => 2,
+                D3D12_VARIABLE_SHADING_RATE_TIER_1 => 1,
+                _ => 0,
+            };
+            Caps {
+                tier,
+                tile_size: if tier >= 2 { options.ShadingRateImageTileSize } else { 0 },
+                additional_rates: options.AdditionalShadingRatesSupported.as_bool(),
+            }
+        } else {
+            Caps::default()
+        };
+        let m = mode();
+        tracing::info!(
+            tier = c.tier,
+            tile_size = c.tile_size,
+            additional_rates = c.additional_rates,
+            mode = ?m,
+            active = label_for(m, c).unwrap_or("off"),
+            "host device: variable rate shading (VRS)"
+        );
+        c
+    })
+}
+
+/// True when Tier-2 foveated VRS+ is enabled and supported by the host GPU.
+#[inline]
+pub(crate) fn foveated_active(host: &Host) -> bool {
+    if mode() != Mode::Foveated {
+        return false;
+    }
+    let c = caps(host);
+    c.tier >= 2 && c.tile_size > 0
+}
+
+/// Sanitizes a raw console `D3D12_SHADING_RATE` value against host capabilities.
+pub const fn sanitize_shading_rate(raw: u32, additional_rates: bool) -> u32 {
+    match raw {
+        0x0 | 0x1 | 0x4 | 0x5 => raw,
+        0x6 | 0x9 | 0xA => {
+            if additional_rates {
+                raw
+            } else {
+                RATE_2X2 as u32
+            }
+        }
+        _ => RATE_1X1 as u32,
+    }
+}
+
+/// Sanitizes a raw console `D3D12_SHADING_RATE_COMBINER` value.
+pub const fn sanitize_combiner(raw: u32) -> u32 {
+    if raw <= COMBINER_SUM {
+        raw
+    } else {
+        COMBINER_PASSTHROUGH
+    }
+}
+
+/// Computes the effective `(base_rate, combiners, use_foveated_sri)` to bind on
+/// the host command list for a graphics draw.
+pub const fn effective_state(
+    mode: Mode,
+    caps: Caps,
+    title_rate: u32,
+    num_rtvs: usize,
+    foveated_eligible: bool,
+) -> (u32, Option<[u32; 2]>, bool) {
+    if matches!(mode, Mode::Off) || caps.tier == 0 {
+        return (RATE_1X1 as u32, None, false);
+    }
+    let rate = sanitize_shading_rate(title_rate, caps.additional_rates);
+    if matches!(mode, Mode::Foveated) && caps.tier >= 2 && caps.tile_size > 0 && foveated_eligible {
+        let image_combiner = if rate == RATE_1X1 as u32 {
+            COMBINER_OVERRIDE
+        } else {
+            COMBINER_MAX
+        };
+        return (rate, Some([COMBINER_PASSTHROUGH, image_combiner]), true);
+    }
+    // Non-eligible target or native-only mode: never bind foveated SRI, always reset combiners to None.
+    // On depth-only / shadow passes (num_rtvs == 0) in foveated mode, also reset shading rate to 1x1.
+    if matches!(mode, Mode::Foveated) && num_rtvs == 0 {
+        return (RATE_1X1 as u32, None, false);
+    }
+    (rate, None, false)
+}
+
+/// Determines whether a graphics draw's render target configuration is eligible
+/// for the Tier-2 foveated Shading Rate Image, enforcing all D3D12 validation rules.
+#[allow(clippy::too_many_arguments)]
+pub fn is_foveated_eligible(
+    num_rtvs: usize,
+    rt_width: u32,
+    rt_height: u32,
+    max_bound_w: u32,
+    max_bound_h: u32,
+    out_width: u32,
+    out_height: u32,
+    sample_count: u32,
+    viewport_dims: Option<(f32, f32)>,
+    sri_tiles_x: u32,
+    sri_tiles_y: u32,
+    tile_size: u32,
+) -> bool {
+    // Never apply foveation to depth-only / shadow passes or MSAA targets.
+    if num_rtvs == 0 || sample_count != 1 {
+        return false;
+    }
+    if rt_width == 0 || rt_height == 0 || out_width == 0 || out_height == 0 || tile_size == 0 {
+        return false;
+    }
+    // Must be a full-resolution scene target (>= 75% and <= 100% of output size).
+    // This rejects shadow maps, half-res buffers, tiny LUTs, and larger-than-output
+    // targets such as a 4K UI overlay plane while output is 1080p.
+    let min_w = out_width.saturating_mul(3) / 4;
+    let min_h = out_height.saturating_mul(3) / 4;
+    if rt_width < min_w || rt_height < min_h || rt_width > out_width || rt_height > out_height {
+        return false;
+    }
+    // Reject sub-viewport draws (e.g. minimap, decoration bake corner, small HUD widgets).
+    if let Some((vp_w, vp_h)) = viewport_dims
+        && (vp_w < rt_width as f32 * 0.75 || vp_h < rt_height as f32 * 0.75)
+    {
+        return false;
+    }
+    // Strict D3D12 Tier-2 validation: SRI dimensions must be >= ceil(bound_w / tile_size)
+    // x ceil(bound_h / tile_size) across all bound RTVs and DSV.
+    let req_tx = max_bound_w.max(rt_width).div_ceil(tile_size);
+    let req_ty = max_bound_h.max(rt_height).div_ceil(tile_size);
+    sri_tiles_x >= req_tx && sri_tiles_y >= req_ty
+}
+
+/// Pure foveated Tier-2 Shading Rate Image generator.
+///
+/// Produces `(tiles_x, tiles_y, data)` as an `R8_UINT` row-major tile grid where:
+/// - Inner `~68%` radius ellipse (screen center): `0x0` (`1x1` native pixel sharpness)
+/// - Mid-periphery ring (`~68%..=86%` radius): `0x4` (`2x1`) on left/right edges or
+///   `0x1` (`1x2`) on top/bottom edges
+/// - Far outer borders/corners (`> 86%` radius): `0x5` (`2x2`, 1/4 pixel-shader cost)
+pub fn build_foveated_tiles(width: u32, height: u32, tile_size: u32) -> (u32, u32, Vec<u8>) {
+    if width == 0 || height == 0 || tile_size == 0 {
+        return (0, 0, Vec::new());
+    }
+    let tiles_x = width.div_ceil(tile_size);
+    let tiles_y = height.div_ceil(tile_size);
+    let mut data = vec![RATE_1X1; (tiles_x as usize) * (tiles_y as usize)];
+    let w_f = width as f32;
+    let h_f = height as f32;
+    let tile_f = tile_size as f32;
+    let inner_r2 = FOVEA_INNER_RADIUS * FOVEA_INNER_RADIUS;
+    let mid_r2 = FOVEA_MID_RADIUS * FOVEA_MID_RADIUS;
+
+    for ty in 0..tiles_y {
+        let py = ((ty as f32 + 0.5) * tile_f).min(h_f);
+        let ny = (py / h_f) * 2.0 - 1.0;
+        let ny2 = ny * ny;
+        let row_offset = (ty as usize) * (tiles_x as usize);
+        for tx in 0..tiles_x {
+            let px = ((tx as f32 + 0.5) * tile_f).min(w_f);
+            let nx = (px / w_f) * 2.0 - 1.0;
+            let r2 = nx * nx + ny2;
+            let rate = if r2 <= inner_r2 {
+                RATE_1X1
+            } else if r2 <= mid_r2 {
+                if nx.abs() >= ny.abs() {
+                    RATE_2X1
+                } else {
+                    RATE_1X2
+                }
+            } else {
+                RATE_2X2
+            };
+            data[row_offset + tx as usize] = rate;
+        }
+    }
+    (tiles_x, tiles_y, data)
+}
+
+/// Ensures the cached Tier-2 foveated Shading Rate Image matches `(width, height)`,
+/// uploading it once into a `D3D12_RESOURCE_STATE_SHADING_RATE_SOURCE` `R8_UINT`
+/// `Texture2D` when first needed or after a swapchain resize.
+pub(crate) fn ensure_foveated_image(host: &Host, width: u32, height: u32) {
+    if width == 0 || height == 0 || !foveated_active(host) {
+        return;
+    }
+    let c = caps(host);
+    // Fast path: read lock check.
+    if let Ok(guard) = FOVEATED_CACHE.read()
+        && let Some(img) = guard.as_ref()
+        && img.width == width
+        && img.height == height
+        && img.tile_size == c.tile_size
+    {
+        return;
+    }
+    let _build = FOVEATED_BUILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // Double-check after acquiring build lock.
+    if let Ok(guard) = FOVEATED_CACHE.read()
+        && let Some(img) = guard.as_ref()
+        && img.width == width
+        && img.height == height
+        && img.tile_size == c.tile_size
+    {
+        return;
+    }
+    match upload_foveated_image(host, width, height, c.tile_size) {
+        Ok(img) => {
+            tracing::info!(
+                width,
+                height,
+                tile_size = c.tile_size,
+                tiles_x = img.tiles_x,
+                tiles_y = img.tiles_y,
+                "VRS+: uploaded Tier-2 foveated shading rate image"
+            );
+            let mut guard = FOVEATED_CACHE.write().unwrap_or_else(|e| e.into_inner());
+            *guard = Some(Arc::new(img));
+        }
+        Err(error) => {
+            if !FOVEATED_WARNED.swap(true, Ordering::Relaxed) {
+                tracing::warn!(
+                    width,
+                    height,
+                    tile_size = c.tile_size,
+                    %error,
+                    "VRS+: failed to upload Tier-2 foveated shading rate image; falling back to native VRS"
+                );
+            }
+        }
+    }
+}
+
+/// Returns the cached Tier-2 foveated Shading Rate Image for the current output
+/// resolution, lazily building/rebuilding it if the swapchain size changed.
+pub(crate) fn foveated_image(host: &Host) -> Option<Arc<FoveatedImage>> {
+    if !foveated_active(host) {
+        return None;
+    }
+    let (out_w, out_h) = crate::host::swapchain_size()?;
+    let c = caps(host);
+    {
+        let guard = FOVEATED_CACHE.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(img) = guard.as_ref()
+            && img.width == out_w
+            && img.height == out_h
+            && img.tile_size == c.tile_size
+        {
+            return Some(Arc::clone(img));
+        }
+    }
+    ensure_foveated_image(host, out_w, out_h);
+    let guard = FOVEATED_CACHE.read().unwrap_or_else(|e| e.into_inner());
+    guard
+        .as_ref()
+        .filter(|img| img.width == out_w && img.height == out_h && img.tile_size == c.tile_size)
+        .cloned()
+}
+
+fn upload_foveated_image(
+    host: &Host,
+    width: u32,
+    height: u32,
+    tile_size: u32,
+) -> windows::core::Result<FoveatedImage> {
+    let (tiles_x, tiles_y, tiles) = build_foveated_tiles(width, height, tile_size);
+    if tiles_x == 0 || tiles_y == 0 {
+        return Err(windows::core::Error::empty());
+    }
+
+    let tex_desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+        Alignment: 0,
+        Width: u64::from(tiles_x),
+        Height: tiles_y,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        Format: DXGI_FORMAT_R8_UINT,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
+        Flags: D3D12_RESOURCE_FLAG_NONE,
+    };
+
+    let default_heap = D3D12_HEAP_PROPERTIES {
+        Type: D3D12_HEAP_TYPE_DEFAULT,
+        ..Default::default()
+    };
+    let mut resource: Option<ID3D12Resource> = None;
+    // SAFETY: valid device, heap props, texture desc, and initial COPY_DEST state.
+    unsafe {
+        host.device.CreateCommittedResource(
+            &default_heap,
+            D3D12_HEAP_FLAG_NONE,
+            &tex_desc,
+            D3D12_RESOURCE_STATE_COPY_DEST,
+            None,
+            &mut resource,
+        )?;
+    }
+    let resource = resource.ok_or_else(windows::core::Error::empty)?;
+
+    let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
+    let mut total_bytes = 0u64;
+    // SAFETY: queries footprint for subresource 0 of `tex_desc`.
+    unsafe {
+        host.device.GetCopyableFootprints(
+            &tex_desc,
+            0,
+            1,
+            0,
+            Some(&mut footprint),
+            None,
+            None,
+            Some(&mut total_bytes),
+        );
+    }
+
+    let upload_desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+        Alignment: 0,
+        Width: total_bytes.max(256),
+        Height: 1,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_UNKNOWN,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        Flags: D3D12_RESOURCE_FLAG_NONE,
+    };
+    let upload_heap = D3D12_HEAP_PROPERTIES {
+        Type: D3D12_HEAP_TYPE_UPLOAD,
+        ..Default::default()
+    };
+    let mut upload: Option<ID3D12Resource> = None;
+    // SAFETY: valid upload buffer allocation.
+    unsafe {
+        host.device.CreateCommittedResource(
+            &upload_heap,
+            D3D12_HEAP_FLAG_NONE,
+            &upload_desc,
+            D3D12_RESOURCE_STATE_GENERIC_READ,
+            None,
+            &mut upload,
+        )?;
+    }
+    let upload = upload.ok_or_else(windows::core::Error::empty)?;
+
+    let row_pitch = footprint.Footprint.RowPitch as usize;
+    let row_bytes = tiles_x as usize;
+    let mut mapped: *mut std::ffi::c_void = std::ptr::null_mut();
+    // SAFETY: mapping upload buffer to write row-aligned R8_UINT shading rate tiles.
+    unsafe {
+        upload.Map(0, None, Some(&mut mapped))?;
+        let dst_base = mapped.cast::<u8>().add(footprint.Offset as usize);
+        for y in 0..tiles_y as usize {
+            std::ptr::copy_nonoverlapping(
+                tiles.as_ptr().add(y * row_bytes),
+                dst_base.add(y * row_pitch),
+                row_bytes,
+            );
+        }
+        upload.Unmap(0, None);
+    }
+
+    // One-shot direct command list: CopyTextureRegion + explicit transition COPY_DEST -> SHADING_RATE_SOURCE.
+    // Because `resource` is a non-simultaneous Texture2D explicitly transitioned on a DIRECT queue,
+    // D3D12 guarantees it remains in `D3D12_RESOURCE_STATE_SHADING_RATE_SOURCE` permanently (no decay).
+    // SAFETY: valid device creating temporary allocator and direct command list.
+    let (allocator, list): (ID3D12CommandAllocator, ID3D12GraphicsCommandList) = unsafe {
+        let allocator: ID3D12CommandAllocator =
+            host.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
+        let list: ID3D12GraphicsCommandList =
+            host.device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None)?;
+        (allocator, list)
+    };
+
+    let dst_loc = D3D12_TEXTURE_COPY_LOCATION {
+        pResource: std::mem::ManuallyDrop::new(Some(resource.clone())),
+        Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+    };
+    let src_loc = D3D12_TEXTURE_COPY_LOCATION {
+        pResource: std::mem::ManuallyDrop::new(Some(upload.clone())),
+        Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
+    };
+    let barrier = crate::host::transition(
+        &resource,
+        D3D12_RESOURCE_STATE_COPY_DEST,
+        D3D12_RESOURCE_STATE_SHADING_RATE_SOURCE,
+    );
+
+    // SAFETY: open direct list, valid source/dest locations, explicit transition barrier.
+    let record_res = unsafe {
+        list.CopyTextureRegion(&dst_loc, 0, 0, 0, &src_loc, None);
+        list.ResourceBarrier(&[barrier]);
+        list.Close()
+    };
+    // Drop cloned COM refs inside `ManuallyDrop` wrappers (and barrier's borrowed ptr is ManuallyDrop).
+    // SAFETY: `dst_loc.pResource` and `src_loc.pResource` hold owned clones created above.
+    unsafe {
+        let mut dst_loc = dst_loc;
+        let mut src_loc = src_loc;
+        std::mem::ManuallyDrop::drop(&mut dst_loc.pResource);
+        std::mem::ManuallyDrop::drop(&mut src_loc.pResource);
+    }
+    record_res?;
+
+    // Execute on graphics queue and wait synchronously so `upload`, `list`, and `allocator`
+    // can be dropped immediately and `resource` is guaranteed ready in SHADING_RATE_SOURCE.
+    host.run_one_shot(&list)?;
+    drop(list);
+    drop(allocator);
+    drop(upload);
+
+    let unknown = resource.cast::<IUnknown>()?;
+    let raw = resource.as_raw() as usize;
+    Ok(FoveatedImage {
+        resource,
+        unknown,
+        raw,
+        width,
+        height,
+        tiles_x,
+        tiles_y,
+        tile_size,
+    })
+}
+
+/// Resets host VRS state to `1x1` with no shading rate image on a direct command list
+/// (e.g. before internal helper passes like depth-twin plane draws).
+pub(crate) fn reset_on_list(host: &Host, list: &ID3D12GraphicsCommandList7) {
+    if mode() == Mode::Off {
+        return;
+    }
+    let c = caps(host);
+    if c.tier == 0 {
+        return;
+    }
+    // SAFETY: an open direct command list on a VRS-capable device; List7 inherits List5.
+    unsafe {
+        if c.tier >= 2 {
+            list.RSSetShadingRateImage(None);
+        }
+        list.RSSetShadingRate(D3D12_SHADING_RATE_1X1, None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_larp_vrs_modes() {
+        // Auto / unset resolves to Foveated in PcOptimized, On otherwise.
+        assert_eq!(parse_mode(None, true), Mode::Foveated);
+        assert_eq!(parse_mode(None, false), Mode::On);
+        assert_eq!(parse_mode(Some(""), true), Mode::Foveated);
+        assert_eq!(parse_mode(Some(""), false), Mode::On);
+        assert_eq!(parse_mode(Some("auto"), true), Mode::Foveated);
+        assert_eq!(parse_mode(Some("AUTO"), false), Mode::On);
+
+        // Explicit overrides always win regardless of console profile.
+        assert_eq!(parse_mode(Some("off"), true), Mode::Off);
+        assert_eq!(parse_mode(Some("0"), true), Mode::Off);
+        assert_eq!(parse_mode(Some("false"), false), Mode::Off);
+        assert_eq!(parse_mode(Some("on"), true), Mode::On);
+        assert_eq!(parse_mode(Some("1"), false), Mode::On);
+        assert_eq!(parse_mode(Some("native"), true), Mode::On);
+        assert_eq!(parse_mode(Some("foveated"), false), Mode::Foveated);
+        assert_eq!(parse_mode(Some("VRS+"), false), Mode::Foveated);
+        assert_eq!(parse_mode(Some("  foveated  "), true), Mode::Foveated);
+
+        // Unknown values fall back to auto.
+        assert_eq!(parse_mode(Some("bogus"), true), Mode::Foveated);
+        assert_eq!(parse_mode(Some("bogus"), false), Mode::On);
+    }
+
+    #[test]
+    fn active_label_reflects_mode_and_hardware_tier() {
+        let none = Caps { tier: 0, tile_size: 0, additional_rates: false };
+        let tier1 = Caps { tier: 1, tile_size: 0, additional_rates: false };
+        let tier2 = Caps { tier: 2, tile_size: 16, additional_rates: true };
+        let tier2_bad_tile = Caps { tier: 2, tile_size: 0, additional_rates: true };
+
+        assert_eq!(label_for(Mode::Off, tier2), None);
+        assert_eq!(label_for(Mode::On, none), None);
+        assert_eq!(label_for(Mode::Foveated, none), None);
+        assert_eq!(label_for(Mode::On, tier1), Some("VRS"));
+        assert_eq!(label_for(Mode::On, tier2), Some("VRS"));
+        assert_eq!(label_for(Mode::Foveated, tier1), Some("VRS"));
+        assert_eq!(label_for(Mode::Foveated, tier2), Some("VRS+"));
+        assert_eq!(label_for(Mode::Foveated, tier2_bad_tile), Some("VRS"));
+    }
+
+    #[test]
+    fn build_foveated_tiles_geometry_and_validity() {
+        for &(w, h, tile) in &[(1920, 1080, 16), (2560, 1440, 16), (3840, 2160, 8), (1280, 720, 32)] {
+            let (tx, ty, data) = build_foveated_tiles(w, h, tile);
+            assert_eq!(tx, w.div_ceil(tile));
+            assert_eq!(ty, h.div_ceil(tile));
+            assert_eq!(data.len(), (tx * ty) as usize);
+
+            // Every tile must be a valid D3D12 Tier-2 shading rate byte (no invalid values).
+            for &b in &data {
+                assert!(
+                    matches!(b, RATE_1X1 | RATE_1X2 | RATE_2X1 | RATE_2X2),
+                    "unexpected shading rate byte {b:#x}"
+                );
+            }
+
+            // Exact screen center must be 1x1 native sharpness.
+            let cx = (tx / 2) as usize;
+            let cy = (ty / 2) as usize;
+            assert_eq!(data[cy * tx as usize + cx], RATE_1X1, "center must be 1x1 for {w}x{h} tile={tile}");
+
+            // All four far corners must be 2x2.
+            let last_x = (tx - 1) as usize;
+            let last_y = (ty - 1) as usize;
+            assert_eq!(data[0], RATE_2X2, "top-left corner must be 2x2");
+            assert_eq!(data[last_x], RATE_2X2, "top-right corner must be 2x2");
+            assert_eq!(data[last_y * tx as usize], RATE_2X2, "bottom-left corner must be 2x2");
+            assert_eq!(data[last_y * tx as usize + last_x], RATE_2X2, "bottom-right corner must be 2x2");
+        }
+
+        // Mid-periphery directional rates at 1920x1080 (tile=16 -> 120x68).
+        let (tx, ty, data) = build_foveated_tiles(1920, 1080, 16);
+        let mid_y = (ty / 2) as usize;
+        let mid_x = (tx / 2) as usize;
+        // ~77% radius along horizontal midline (nx = -0.77 -> tx ~ 14) -> 2x1.
+        let horiz_ring_x = ((1.0 - 0.77) * 0.5 * tx as f32) as usize;
+        assert_eq!(data[mid_y * tx as usize + horiz_ring_x], RATE_2X1);
+        // ~77% radius along vertical midline (ny = -0.77 -> ty ~ 8) -> 1x2.
+        let vert_ring_y = ((1.0 - 0.77) * 0.5 * ty as f32) as usize;
+        assert_eq!(data[vert_ring_y * tx as usize + mid_x], RATE_1X2);
+
+        // Degenerate zero inputs return empty safely.
+        assert_eq!(build_foveated_tiles(0, 1080, 16), (0, 0, Vec::new()));
+        assert_eq!(build_foveated_tiles(1920, 0, 16), (0, 0, Vec::new()));
+        assert_eq!(build_foveated_tiles(1920, 1080, 0), (0, 0, Vec::new()));
+    }
+
+    #[test]
+    fn sanitize_rates_and_effective_state() {
+        let tier1 = Caps { tier: 1, tile_size: 0, additional_rates: false };
+        let tier2_basic = Caps { tier: 2, tile_size: 16, additional_rates: false };
+        let tier2_full = Caps { tier: 2, tile_size: 16, additional_rates: true };
+
+        // Additional rates clamp to 2x2 when unsupported.
+        assert_eq!(sanitize_shading_rate(RATE_4X4 as u32, false), RATE_2X2 as u32);
+        assert_eq!(sanitize_shading_rate(RATE_4X4 as u32, true), RATE_4X4 as u32);
+        assert_eq!(sanitize_shading_rate(0xFF, true), RATE_1X1 as u32);
+
+        // Tier-2 foveated on eligible full-res RT: 1x1 title uses OVERRIDE, coarser title uses MAX.
+        assert_eq!(
+            effective_state(Mode::Foveated, tier2_full, RATE_1X1 as u32, 1, true),
+            (RATE_1X1 as u32, Some([COMBINER_PASSTHROUGH, COMBINER_OVERRIDE]), true)
+        );
+        assert_eq!(
+            effective_state(Mode::Foveated, tier2_full, RATE_2X1 as u32, 1, true),
+            (RATE_2X1 as u32, Some([COMBINER_PASSTHROUGH, COMBINER_MAX]), true)
+        );
+
+        // Depth-only / shadow pass in foveated mode resets to 1x1 and unbinds SRI.
+        assert_eq!(
+            effective_state(Mode::Foveated, tier2_full, RATE_2X2 as u32, 0, false),
+            (RATE_1X1 as u32, None, false)
+        );
+
+        // Native-only / Tier-1 forwards sanitized base rate with None combiners and no SRI.
+        assert_eq!(
+            effective_state(Mode::On, tier1, RATE_2X2 as u32, 1, true),
+            (RATE_2X2 as u32, None, false)
+        );
+        assert_eq!(
+            effective_state(Mode::On, tier2_basic, RATE_4X4 as u32, 1, false),
+            (RATE_2X2 as u32, None, false)
+        );
+    }
+
+    #[test]
+    fn foveated_eligibility_enforces_d3d12_rules() {
+        let (tx, ty) = (1920u32.div_ceil(16), 1080u32.div_ceil(16));
+
+        // Full-res 1080p color RT -> eligible.
+        assert!(is_foveated_eligible(1, 1920, 1080, 1920, 1080, 1920, 1080, 1, Some((1920.0, 1080.0)), tx, ty, 16));
+        // 80% DRS RT -> eligible.
+        assert!(is_foveated_eligible(2, 1536, 864, 1536, 864, 1920, 1080, 1, Some((1536.0, 864.0)), tx, ty, 16));
+        // Depth-only / shadow pass -> NOT eligible.
+        assert!(!is_foveated_eligible(0, 1920, 1080, 1920, 1080, 1920, 1080, 1, None, tx, ty, 16));
+        // Half-res RT -> NOT eligible.
+        assert!(!is_foveated_eligible(1, 960, 540, 960, 540, 1920, 1080, 1, None, tx, ty, 16));
+        // 4K UI overlay plane while output is 1080p -> NOT eligible (also larger than SRI!).
+        assert!(!is_foveated_eligible(1, 3840, 2160, 3840, 2160, 1920, 1080, 1, None, tx, ty, 16));
+        // Bound DSV larger than SRI -> NOT eligible (D3D12 validation guard!).
+        assert!(!is_foveated_eligible(1, 1920, 1080, 2560, 1440, 1920, 1080, 1, None, tx, ty, 16));
+        // MSAA target -> NOT eligible.
+        assert!(!is_foveated_eligible(1, 1920, 1080, 1920, 1080, 1920, 1080, 4, None, tx, ty, 16));
+        // Sub-viewport draw (e.g. 256x256 corner) -> NOT eligible.
+        assert!(!is_foveated_eligible(1, 1920, 1080, 1920, 1080, 1920, 1080, 1, Some((256.0, 256.0)), tx, ty, 16));
+    }
+}

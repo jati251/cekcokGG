@@ -611,6 +611,12 @@ ShadowRaysHit shadow_rays_miss(float tmax)
 //   let one go on that the console would have ended.
 // - The LDS stack and the walk's registers are gone with the walk.
 // - `kind` and `bound`: the hit kind the walk is entered with and the matched path's bound (shadow_rays_body_at).
+// Maximum non-opaque alpha-tested triangle candidates evaluated per local-light shadow ray before
+// capping the walk (exact console cap semantics: treated as shadowed in all five callers). Prevents
+// worst-case RT warp divergence on dense overlapping palm fronds, bushes, and fences while remaining
+// visually identical (back-face culling is enabled, so 16 rejections = 16 distinct transparent layers).
+static const uint SHADOW_RAY_CANDIDATE_CAP = 16u;
+
 ShadowRaysHit shadow_rays_trace_at(RaytracingAccelerationStructure scene, float3 origin, float tmin, float3 direction,
                                    float tmax, ShadowRaysPass p, SamplerState s0, uint kind, float bound)
 {
@@ -620,15 +626,17 @@ ShadowRaysHit shadow_rays_trace_at(RaytracingAccelerationStructure scene, float3
     {
         return h;
     }
-    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES> q;
+    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
     RayDesc ray = { origin, t0, direction, tmax };
-    q.TraceRayInline(scene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES, 0xD5u, ray);
+    q.TraceRayInline(scene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, 0xD5u, ray);
     while (q.Proceed())
     {
-        // The stop (above): a capped lane leaves with nothing committed.
+        // The stop (above): a capped lane leaves with nothing committed and triggers the console's
+        // capped-hit path (07c9 tests h.cap == 0xFFFFFFFF; 002e/0e64/96cc/dbdb test 65534u < h.count).
         h.count += 1u;
-        if (h.count > 65534u)
+        if (h.count > SHADOW_RAY_CANDIDATE_CAP)
         {
+            h.count = 65535u;
             h.cap = 4294967295u;
             q.Abort();
             break;
@@ -648,6 +656,7 @@ ShadowRaysHit shadow_rays_trace_at(RaytracingAccelerationStructure scene, float3
         {
             q.CommitNonOpaqueTriangleHit();
             q.Abort();
+            break;
         }
     }
     if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)

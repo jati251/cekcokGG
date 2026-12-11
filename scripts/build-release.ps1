@@ -15,14 +15,20 @@ Packages existing builds. Both must carry a build ID of the current commit, from
 of this script.
 .PARAMETER AllowDirty
 Packages a checkout with uncommitted changes to tracked files (test builds only).
+.PARAMETER NativeCpu
+Compiles cekcokgg.exe with -C target-cpu=native instead of -C target-cpu=x86-64-v3 so local
+builds target the host CPU's exact instruction set and scheduler (non-portable).
 .EXAMPLE
 .\scripts\build-release.ps1 -TargetDir F:\DevCaches\cekcokgg-fat
+.EXAMPLE
+.\scripts\build-release.ps1 -NativeCpu -AllowDirty
 #>
 [CmdletBinding()]
 param(
     [string]$TargetDir = $env:CARGO_TARGET_DIR,
     [switch]$SkipBuild,
     [switch]$AllowDirty,
+    [switch]$NativeCpu,
     [switch]$Help
 )
 
@@ -165,10 +171,12 @@ if ($SkipBuild) {
     }
     if ($LASTEXITCODE -ne 0) { throw "pnpm failed to start ('$($pnpm -join ' ') --version')." }
 
-    # cekcokgg.exe: fat LTO and one codegen unit, as the published builds are.
+    # cekcokgg.exe: fat LTO and one codegen unit; default x86-64-v3 for portable ZIPs,
+    # or native microarchitecture when -NativeCpu is requested for local builds.
+    $rustFlags = if ($NativeCpu) { '-C target-cpu=native' } else { '-C target-cpu=x86-64-v3' }
     Invoke-Build $repo @{
         DXC = $dxc
-        RUSTFLAGS = '-C target-cpu=x86-64-v3'
+        RUSTFLAGS = $rustFlags
         CARGO_ENCODED_RUSTFLAGS = $null
         CARGO_TARGET_DIR = $TargetDir
         CARGO_PROFILE_RELEASE_LTO = 'fat'

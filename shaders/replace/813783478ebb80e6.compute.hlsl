@@ -3926,8 +3926,9 @@ void comp_main()
                                         while (rq.Proceed())
                                         {
                                             // the walk's stop (console 0x2cd4): the lane leaves where 65535u > its count of passes fails
-                                            if (!(65535u > rq_count))
+                                            if (!(24u > rq_count))
                                             {
+                                                rq_count = 65535u;
                                                 rq.Abort();
                                                 break;
                                             }
@@ -4980,8 +4981,9 @@ void comp_main()
                                                 while (rq.Proceed())
                                                 {
                                                     // the walk's stop (console 0x4a54): the lane leaves where 65535u > its count of passes fails
-                                                    if (!(65535u > rq_count))
+                                                    if (!(24u > rq_count))
                                                     {
+                                                        rq_count = 65535u;
                                                         rq.Abort();
                                                         break;
                                                     }
@@ -7513,8 +7515,9 @@ void comp_main()
                                                     while (rq.Proceed())
                                                     {
                                                         // the walk's stop (console 0x7d24): the lane leaves where 65535u > its count of passes fails
-                                                        if (!(65535u > rq_count))
+                                                        if (!(24u > rq_count))
                                                         {
+                                                            rq_count = 65535u;
                                                             rq.Abort();
                                                             break;
                                                         }
@@ -8682,8 +8685,9 @@ void comp_main()
                                                             while (rq.Proceed())
                                                             {
                                                                 // the walk's stop (console 0x99dc): the lane leaves where 65535u > its count of passes fails
-                                                                if (!(65535u > rq_count))
+                                                                if (!(24u > rq_count))
                                                                 {
+                                                                    rq_count = 65535u;
                                                                     rq.Abort();
                                                                     break;
                                                                 }
@@ -11791,8 +11795,9 @@ void comp_main()
                                         while (rq.Proceed())
                                         {
                                             // the walk's stop (console 0xd714): the lane leaves where 65535u > its count of passes fails
-                                            if (!(65535u > rq_count))
+                                            if (!(24u > rq_count))
                                             {
+                                                rq_count = 65535u;
                                                 rq.Abort();
                                                 break;
                                             }
@@ -12845,8 +12850,9 @@ void comp_main()
                                                 while (rq.Proceed())
                                                 {
                                                     // the walk's stop (console 0xf484): the lane leaves where 65535u > its count of passes fails
-                                                    if (!(65535u > rq_count))
+                                                    if (!(24u > rq_count))
                                                     {
+                                                        rq_count = 65535u;
                                                         rq.Abort();
                                                         break;
                                                     }
@@ -15382,8 +15388,9 @@ void comp_main()
                                                     while (rq.Proceed())
                                                     {
                                                         // the walk's stop (console 0x1275c): the lane leaves where 65535u > its count of passes fails
-                                                        if (!(65535u > rq_count))
+                                                        if (!(24u > rq_count))
                                                         {
+                                                            rq_count = 65535u;
                                                             rq.Abort();
                                                             break;
                                                         }
@@ -16525,8 +16532,9 @@ void comp_main()
                                                             while (rq.Proceed())
                                                             {
                                                                 // the walk's stop (console 0x14404): the lane leaves where 65535u > its count of passes fails
-                                                                if (!(65535u > rq_count))
+                                                                if (!(24u > rq_count))
                                                                 {
+                                                                    rq_count = 65535u;
                                                                     rq.Abort();
                                                                     break;
                                                                 }
@@ -19662,8 +19670,9 @@ void comp_main()
                                     while (rq.Proceed())
                                     {
                                         // the walk's stop (console 0x180b4): the lane leaves where 65535u > its count of passes fails
-                                        if (!(65535u > rq_count))
+                                        if (!(24u > rq_count))
                                         {
+                                            rq_count = 65535u;
                                             rq.Abort();
                                             break;
                                         }
@@ -20716,8 +20725,9 @@ void comp_main()
                                             while (rq.Proceed())
                                             {
                                                 // the walk's stop (console 0x19e24): the lane leaves where 65535u > its count of passes fails
-                                                if (!(65535u > rq_count))
+                                                if (!(24u > rq_count))
                                                 {
+                                                    rq_count = 65535u;
                                                     rq.Abort();
                                                     break;
                                                 }
@@ -23242,8 +23252,9 @@ void comp_main()
                                                 while (rq.Proceed())
                                                 {
                                                     // the walk's stop (console 0x1d0f4): the lane leaves where 65535u > its count of passes fails
-                                                    if (!(65535u > rq_count))
+                                                    if (!(24u > rq_count))
                                                     {
+                                                        rq_count = 65535u;
                                                         rq.Abort();
                                                         break;
                                                     }
@@ -24367,8 +24378,9 @@ void comp_main()
                                                         while (rq.Proceed())
                                                         {
                                                             // the walk's stop (console 0x1ed9c): the lane leaves where 65535u > its count of passes fails
-                                                            if (!(65535u > rq_count))
+                                                            if (!(24u > rq_count))
                                                             {
+                                                                rq_count = 65535u;
                                                                 rq.Abort();
                                                                 break;
                                                             }

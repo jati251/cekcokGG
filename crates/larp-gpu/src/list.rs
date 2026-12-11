@@ -2197,6 +2197,20 @@ mod state {
     pub(super) extern "system" fn depth_bounds(this: This, min: f32, max: f32) {
         with_state(this, |list, s| s.set_depth_bounds(list, min, max));
     }
+    pub(super) extern "system" fn shading_rate(
+        this: This,
+        base_rate: u32,
+        combiners: *const u32,
+    ) {
+        let combiners = if combiners.is_null() {
+            None
+        } else {
+            // SAFETY: `ID3D12GraphicsCommandList5::RSSetShadingRate` takes either null
+            // or a pointer to two `D3D12_SHADING_RATE_COMBINER` (`u32`) values.
+            Some(unsafe { [combiners.read(), combiners.add(1).read()] })
+        };
+        with_state(this, |_, s| s.set_shading_rate(base_rate, combiners));
+    }
     pub(super) extern "system" fn quad_mask(this: This, mask: u64) {
         with_state(this, |_, s| s.set_quad_mask(mask));
     }
@@ -2843,7 +2857,7 @@ const METHODS: [(usize, *const ()); 52] = [
     (73, ignored_state as *const ()),             // 0x248 pixel shader depth order
     (83, copy_texture_region_x as *const ()),     // 0x298
     (84, copy_resource_x as *const ()),           // 0x2a0
-    (124, ignored_state as *const ()),            // 0x3e0 shading rate
+    (124, state::shading_rate as *const ()),      // 0x3e0 shading rate (List5::RSSetShadingRate)
     (127, state::dispatch_mesh as *const ()),     // 0x3f8 mesh dispatch
 ];
 /// The rest of [`METHODS`], kept apart only to stay readable.

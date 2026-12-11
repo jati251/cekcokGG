@@ -51,6 +51,8 @@ pub struct LaunchOptions {
     pub dlss_preset: String,
     pub dlss_int8: String,
     pub rt: String,
+    pub vrs: String,
+    pub rt_lite: bool,
     pub mip_bias: Option<f32>,
     pub subrender_workers: u8,
     pub lazy_pipelines: bool,
@@ -86,6 +88,8 @@ impl Default for LaunchOptions {
             dlss_preset: DEFAULT.into(),
             dlss_int8: "off".into(),
             rt: "hardware".into(),
+            vrs: "auto".into(),
+            rt_lite: false,
             mip_bias: None,
             subrender_workers: 0,
             lazy_pipelines: false,
@@ -310,6 +314,10 @@ impl Config {
         ensure!(
             matches!(options.rt.as_str(), "hardware" | "off"),
             "Choose a ray tracing mode"
+        );
+        ensure!(
+            matches!(options.vrs.as_str(), "auto" | "foveated" | "on" | "off"),
+            "Choose a supported VRS mode"
         );
         ensure!(
             SUPPORTED_LANGUAGES.contains(&self.language.as_str()),
@@ -633,5 +641,24 @@ mod tests {
         )
         .unwrap();
         assert_eq!(Config::load(dir.path()).unwrap().launch.subrender_workers, 8);
+    }
+
+    #[test]
+    fn vrs_and_rt_lite_default_and_validate() {
+        let mut config: Config = serde_json::from_str(r#"{"launch": {}}"#).unwrap();
+        assert_eq!(config.launch.vrs, "auto");
+        assert!(!config.launch.rt_lite);
+        config.validate().unwrap();
+
+        for mode in ["auto", "foveated", "on", "off"] {
+            config.launch.vrs = mode.into();
+            config.launch.rt_lite = true;
+            config.validate().unwrap();
+        }
+        config.launch.vrs = "ultra".into();
+        assert_eq!(
+            config.validate().unwrap_err().to_string(),
+            "Choose a supported VRS mode"
+        );
     }
 }

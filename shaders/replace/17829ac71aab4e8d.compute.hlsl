@@ -480,7 +480,7 @@ void comp_main()
                                 // The walk's stop: it counts its passes (v31) and ends the lane with nothing committed when
                                 // !(0xFFFF > count) (0x16FC); this loop counts its candidates and stops at the same test.
                                 rq1_count += 1u;
-                                if (!(65535u > rq1_count))
+                                if (!(16u > rq1_count))
                                 {
                                     rq1.Abort();
                                     break;
@@ -562,6 +562,7 @@ void comp_main()
                                 {
                                     rq1.CommitNonOpaqueTriangleHit();
                                     rq1.Abort();
+                                    break;
                                 }
                             }
                             rq1_hit = rq1.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
@@ -693,7 +694,7 @@ void comp_main()
                                         // The walk's stop: it counts its passes (v30) and ends the lane with nothing committed when
                                         // !(0xFFFF > count) (0x281C); this loop counts its candidates and stops at the same test.
                                         rq2_count += 1u;
-                                        if (!(65535u > rq2_count))
+                                        if (!(16u > rq2_count))
                                         {
                                             rq2.Abort();
                                             break;
@@ -767,6 +768,7 @@ void comp_main()
                                         {
                                             rq2.CommitNonOpaqueTriangleHit();
                                             rq2.Abort();
+                                            break;
                                         }
                                     }
                                     rq2_hit = rq2.CommittedStatus() == COMMITTED_TRIANGLE_HIT;

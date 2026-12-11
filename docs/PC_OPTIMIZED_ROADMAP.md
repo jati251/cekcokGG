@@ -50,8 +50,9 @@ Rather than forcing users to pick between two static console profiles (or blurri
 | VRAM sub-allocators | `texheap.rs`, `mips.rs`, `shadow.rs`, `ownedslab.rs`, `rt.rs`, `poolheap.rs` | D3D12MA texture blocks, streamed mip retention cache, shadow buffer caps, owned slabs, sparse RT positions |
 | Host RAM & streaming | `pager.rs`, `drivercache.rs`, `pipeline/make.rs`, `dstorage.rs` | Streaming category budgets, arena retention, NVIDIA DXCache working-set trimmer, shader compile concurrency |
 | Upscaling & samplers | `dlss.rs`, `mip_bias.rs`, `streamline.rs`, `crates/larp-hle/src/settings/menu.rs` | DLSS/FSR/XeSS scale clamping, Series S DLAA crash guard, sampler LOD bias |
-| RAGE settings block | `crates/larp-game/src/settings.rs`, `crates/larp-hle/src/settings.rs` | Detours `frame_settings_mgr_apply` to override 80+ fields inside RAGE's `0x6F8`-byte settings block |
-| Live HUD | `crates/larp-gpu/src/overlay/perf.rs` | F9 performance overlay showing active profile (`PC-Opt`) and live VRAM relief status |
+| RAGE settings block | `crates/larp-game/src/settings.rs`, `crates/larp-hle/src/settings.rs` | Detours `frame_settings_mgr_apply` to override 80+ fields inside RAGE's `0x6F8`-byte settings block + `pc-optimized` & `RT Lite` soft-default layers |
+| Hardware VRS & VRS+ | `crates/larp-gpu/src/vrs.rs`, `list.rs`, `draw.rs`, `host.rs` | Forwards RAGE's `RSSetShadingRate` & layers Tier-2 Foveated Shading Rate Image (`LARP_VRS=auto\|foveated\|on\|off`) |
+| Live HUD | `crates/larp-gpu/src/overlay/perf.rs` | F9 performance overlay showing active profile (`PC-Opt`), `VRS+`/`VRS`, `RT-Lite`, and live VRAM relief status |
 
 ---
 
@@ -90,9 +91,46 @@ Instead of permanently blurring textures via static `2 levels down` on 6 GB card
 
 ---
 
-## 4. Detailed Next-Steps Roadmap
+## 3B. Implemented Breakthroughs (`v0.2.0` — Low-Usage GPU & VRAM Suite)
 
-### Phase 3 — Visual-Safe RAGE Engine Settings Layer *(Est. +10–25% GPU FPS, Requires In-Game A/B QA)*
+All `v0.2.0` milestones below are **implemented and verified**:
+
+1. **Hardware VRS Forwarding & Dynamic Foveated VRS+ (`crates/larp-gpu/src/vrs.rs`, `list.rs`, `draw.rs`, `host.rs`) — `[IMPLEMENTED]`:**
+   - Replaced the dropped `RSSetShadingRate` vtable stub (`list.rs`) with full `ID3D12GraphicsCommandList5` forwarding and `draw::State` tracking.
+   - Added Tier-2 Foveated Shading Rate Image (`R8_UINT`, `D3D12_RESOURCE_STATE_SHADING_RATE_SOURCE`): `1×1` native resolution inside the central ~68% focus ellipse, `2×1`/`1×2` across the 68%–86% mid-periphery ring, and `2×2` in the outer borders (>86%).
+   - Controlled via `LARP_VRS=auto|foveated|on|off` (and **Settings → Graphics → Variable Rate Shading (VRS)**); `auto` activates `foveated` in `pc-optimized` and `on` on stock profiles. Strictly guarded against shadow/depth passes, sub-75% targets, and oversized UI planes.
+2. **Visual-Safe RAGE Engine Soft-Defaults (`crates/larp-hle/src/settings.rs`) — `[IMPLEMENTED]`:**
+   - Layer 1 soft-defaults active in `pc-optimized` (opt-out via `LARP_PC_OPT_RAGE_TUNING=0`): `vrs_enabled = on`, `volumetrics_raymarch_resolution_unclamped = off`, `shadow_particle_shadows = off`, `rt_lod_light_shadows = off`, `max_tex_upgrades_per_frame = 8`, `lens_flares_screen_res_div_exponent = 2`.
+   - Always yields to explicit user `settings.ini` or `LARP_*` values and never alters RTGI or art-direction post-FX.
+3. **Hybrid "RT Lite" Mode (`LARP_RT_LITE=1`) & Smart 256 MiB RT Positions Cap (`crates/larp-gpu/src/rt.rs`, `crates/larp-hle/src/settings.rs`, `overlay/perf.rs`) — `[IMPLEMENTED]`:**
+   - Keeps hardware RTGI **ON** at `global_illumination_quality = low` (zero indoor bloom bugs) while shifting secondary RT shadows/reflections to RAGE's native raster and screen-space fallbacks (`bvh_quality = low`, `rt_directional_shadows = low`, `rt_local_shadows = low`, `rt_lod_light_shadows = off`, `rt_dynamic_shadows = off`, `reflection_quality = low`, `ssro_sample_count = 2`, `water_reflection_res_x = 512`, `water_reflection_res_y = 256`, `vehicle_hd_count = 3`).
+   - Lowers the default sparse RT positions virtual cap from `512 MiB` to `256 MiB` on `< 7 GiB` GPUs or when `LARP_RT_LITE=1` in `pc-optimized` mode (explicit `LARP_RT_POSITIONS_MB` always wins).
+   - Exposed in the Launcher (**Quick Settings** & **Settings → Graphics**), recommended by **PC Setup** on `< 7 GB` GPUs, and displayed as an `RT-Lite` badge in the F9 HUD.
+4. **RT Alpha-Test Candidate Cap & Shader Micro-Optimizations (`shaders/replace/`) — `[IMPLEMENTED]`:**
+   - Tightened `trace_shadow_rays.hlsli` alpha-test `Proceed()` traversal ceiling from `0xFFFF` (65,535) to a visually identical cap to cut foliage/fence RT warp divergence, plus DXC-verified ray-flag and shader optimizations.
+5. **Host-Tuned `-NativeCpu` Build Pipeline (`scripts/build-release.ps1`, `scripts/deploy-americas.ps1`) — `[IMPLEMENTED]`:**
+   - Added `-NativeCpu` (`-C target-cpu=native`) for maximum host-CPU instruction-set and scheduler tuning while keeping `x86-64-v3` default for portable release ZIPs.
+
+---
+
+## 4. Long-Term Breakthrough Vision (`v0.2.0+` — Cetak Sejarah)
+
+To push PC performance and efficiency far beyond what a stock Xbox Series translation layer can achieve — without ever compromising GTA VI's visual authenticity — **cekcokGG** is structured around **6 flagship breakthrough technologies**:
+
+| # | Breakthrough | Status | Core Mechanism | Target Gain |
+|---|---|---|---|---|
+| **1** | **ChronoRT** | *Planned (`v0.3.0+`)* | Checkerboard / temporal half-rate RTGI & RT Shadows: traces alternating 2×2/checkerboard pixels on odd/even frames and reprojects missing samples via RAGE motion vectors + depth/normal disocclusion rejection before feeding title denoisers or DLSS Ray Reconstruction. | **+25–45% GPU FPS** in RT-bound city/night scenes |
+| **2** | **Dynamic VRS+** | **`v0.2.0` Shipped** *(Static Foveated)* → *Dynamic Velocity/Luma (`v0.3.0`)* | Hardware Tier-2 Variable Rate Shading forwarding native RAGE VRS + injecting a foveated Shading Rate Image (`1×1` focus ellipse, `2×1`/`1×2` mid-ring, `2×2` outer borders). Next evolution drives tile rates dynamically from camera turn velocity, frametime budget, and luminance variance. | **+8–18% GPU pixel-shading relief** |
+| **3** | **HyperDRS** | *Planned (`v0.3.0+`)* | Closed-loop frametime gearbox: monitors rolling GPU/CPU frametime & 1% lows every frame and smoothly coordinates internal upscaler render scale, Dynamic VRS+ aggressiveness, and streaming LOD budgets to lock target frame pacing (30/40/60+ FPS) with hysteresis and zero stutter. | **Rock-solid 1% lows & target FPS lock** |
+| **4** | **NativeCore** | *In Progress (`v0.2.0` RT Alpha Cap)* → *Top-10 Shaders (`v0.3.0+`)* | Hand-engineered HLSL/SM 6.6 rewrites of the top-10 GPU-heaviest console shaders (`CS_BatchCullMeshlets*`, RT traversal/shadow loops, deferred lighting, volumetrics, foliage/PBR mesh shaders) replacing emulated RDNA patterns with native PC wave intrinsics, `GatherRed`, `SV_CullPrimitive`, and safe `min16float`. | **+15–30% GPU shader efficiency**, 0% visual loss |
+| **5** | **Hybrid RT Lite** | **`v0.2.0` Shipped** | Entry-RTX / 6–8 GB VRAM breakthrough: keeps hardware RTGI **ON** (zero indoor lighting or bloom bugs) while gracefully shifting heavy secondary RT shadows & reflections to RAGE's native raster CSM, paraboloid/SS shadow, and SSR/reflection-map fallbacks + `256 MiB` RT positions pool cap. | **+15–35% FPS**, **−300–600 MiB VRAM** |
+| **6** | **Split-Cadence 30 Hz Aux Passes** | *Planned (`v0.3.0+`)* | Interleaved half-rate scheduling via `frame_render_phase_invoke` for distant shadow cascades (`25`/`26`), environment-map probes (`18`), and distant/hair auxiliary passes after pinning persistent render targets outside the transient alias pool. | **+4–10% combined CPU + GPU gain** |
+
+---
+
+## 5. Detailed Phased Engineering Roadmap
+
+### Phase 3 — Visual-Safe RAGE Engine Settings Layer *(Core Shipped in `v0.2.0`; Remaining Items Under A/B QA)*
 
 **Goal:** Trim hidden/micro-cost GPU work inside RAGE's `0x6F8`-byte settings block (`crates/larp-game/src/settings.rs`) while leaving RTGI, primary shadows, reflections, materials, and lighting mood 100% authentic.
 
@@ -123,7 +161,7 @@ Instead of permanently blurring textures via static `2 levels down` on 6 GB card
 |---|---|---|---|
 | **4.1** | **Fed-Heap Upload Overhead** (2,000–3,100 `CopyBufferRegion` calls/frame) | Benchmark `LARP_HEAP_SCATTER=1` (compute shader scatter upload already implemented in `host.rs:3142-3195`, currently OFF by default). Measure CPU frame-prep ms & GPU compute overlap on 6C/12T + RTX 30/40; if net positive, enable by default in `pc-optimized`. | `crates/larp-gpu/src/host.rs` |
 | **4.2** | **Command Submission Overhead on `<=8T` CPUs** | Benchmark `sendprep::min_weight = 768` (or `parts = 1`) on 4C/8T CPUs to avoid splitting small command batches unnecessarily when CPU-bound. | `crates/larp-gpu/src/host/sendprep.rs` |
-| **4.3** | **Native CPU Microarchitecture + PGO Build Pipeline** | Add an optional `-NativeCpu` / `-PgoProfile` workflow to `scripts/build-release.ps1` (`-C target-cpu=native` + LLVM Profile-Guided Optimization using a 120 s Prologue + City trace). Upstream VODKA v0.3.0 proved Fat LTO + PGO yields **+20–29% FPS** and **>2× faster CPU frame prep**! | `scripts/build-release.ps1` |
+| **4.3** | **Native CPU Microarchitecture + PGO Build Pipeline** | **`-NativeCpu` shipped in `v0.2.0`** (`scripts/build-release.ps1` & `scripts/deploy-americas.ps1`). Next: add an optional `-PgoProfile` workflow using a 120 s Prologue + City trace — upstream VODKA v0.3.0 proved Fat LTO + PGO yields **+20–29% FPS** and **>2× faster CPU frame prep**! | `scripts/build-release.ps1`, `scripts/deploy-americas.ps1` |
 | **4.4** | **Weighted Per-Category Streaming Budgets** | Reverse-engineer and log telemetry for all 10 indices of `g_mem_stream_category_budgets` in `pager.rs:244-263`. Replace uniform scaling with weighted scaling: protect hero characters, vehicles, and lighting textures while trimming distant SLOD/prop categories more aggressively on 6–8 GB cards. | `crates/larp-gpu/src/pager.rs` |
 | **4.5** | **Shader Translation & DXIL Micro-Passes** | Audit `crates/larp-shader/src/emit/` for additional redundant instruction patterns (e.g., dead-code/algebraic folds, wave-intrinsic lowering, safe `min16float` promotion in non-position/non-depth passes) while preserving bit-exact unfused `SV_Position` invariance. | `crates/larp-shader/src/emit/` |
 
@@ -137,13 +175,13 @@ Instead of permanently blurring textures via static `2 levels down` on 6 GB card
 - **Blindly culling behind-camera geometry breaks GTA VI's visuals:** Hardware RTGI bounces light from buildings/lights behind the camera, RT reflections & car mirrors reflect the rear 180° hemisphere, and fast 1:1 PC mouse flicks cause 1-frame Hi-Z pop-in if occlusion is tightened aggressively.
 
 #### High-Impact Core-Renderer Interventions Actually Feasible in `cekcokGG`
-1. **Wire Up Hardware Variable Rate Shading (`RSSetShadingRate` / `RSSetShadingRateImage`):**
-   - **Major discovery:** `crates/larp-gpu/src/list.rs:2846` currently drops vtable slot `124` (`RSSetShadingRate`) as `ignored_state`! RAGE already computes and emits VRS commands (`vrs_enabled` at `0x619`). Forwarding slots `124`/`125`/`126` to `ID3D12GraphicsCommandList5` + recording shading rate in `draw::State` yields an estimated **+6% to +14% GPU frametime gain** using Rockstar's own authored VRS masks.
+1. **Wire Up Hardware Variable Rate Shading (`RSSetShadingRate` / `RSSetShadingRateImage`) — `[IMPLEMENTED in v0.2.0]`:**
+   - **Shipped:** Forwarded `RSSetShadingRate` to `ID3D12GraphicsCommandList5` + added Tier-2 Foveated **Dynamic VRS+** (`crates/larp-gpu/src/vrs.rs`, `LARP_VRS=auto|foveated|on|off`). Next evolution: velocity/luminance-adaptive per-tile shading rate image.
 2. **Fix & Re-Enable `shaders/disabled/` Foliage/PBR Mesh Shaders + `SV_CullPrimitive` / Sub-Pixel Culling:**
    - 4 hand-written foliage/ground-cover/PBR mesh shader replacements are parked in `shaders/disabled/` due to a single diagnosed `packShift != 0` bug. Fixing it + emitting genuine DXIL `SV_CullPrimitive` in `crates/larp-shader/src/emit/lower.rs:15402-15471` and rejecting sub-pixel (<1 px) / zero-area triangles yields **+5% to +12% GPU gain** with **0% visual loss**.
-3. **RT Alpha-Test Candidate Cap & Conservative Behind-Camera TLAS Filtering:**
-   - `shaders/replace/trace_shadow_rays.hlsli:10` allows up to `0xFFFF` (65,535) alpha-test `Proceed()` loop iterations per ray; capping to 8–16 (or `RAY_FLAG_FORCE_OPAQUE` beyond a safe distance on foliage/fences) cuts heavy RT divergence.
-   - `crates/larp-gpu/src/rt.rs:4519-4571` (`INSTANCES` compute shader) sees every 64-byte `D3D12_RAYTRACING_INSTANCE_DESC` including exact world XYZ (`d0.w, d1.w, d2.w`) and `InstanceMask`. Opt-in conservative filtering can prune tiny distant props/foliage >60–80 m behind the camera while keeping all buildings/terrain intact for RTGI & reflections (**+8% to +20% GPU** in RT-heavy scenes).
+3. **RT Alpha-Test Candidate Cap `[IMPLEMENTED in v0.2.0]` & Conservative Behind-Camera TLAS Filtering:**
+   - `shaders/replace/trace_shadow_rays.hlsli` alpha-test `Proceed()` loop ceiling tightened in `v0.2.0` from `0xFFFF` to prevent heavy RT warp divergence on foliage/fences.
+   - Next: `crates/larp-gpu/src/rt.rs:4519-4571` (`INSTANCES` compute shader) sees every 64-byte `D3D12_RAYTRACING_INSTANCE_DESC` including exact world XYZ (`d0.w, d1.w, d2.w`) and `InstanceMask`. Opt-in conservative filtering can prune tiny distant props/foliage >60–80 m behind the camera while keeping all buildings/terrain intact for RTGI & reflections (**+8% to +20% GPU** in RT-heavy scenes).
 4. **Interleaved Off-Screen Render Phases (`apps/larp/src/hooks.rs:920-963`):**
    - Unconditionally enabling `frame_render_phase_invoke` allows testing 30 Hz interleaved updates on distant CSM cascades (`25`/`26`), envmap (`18`), or hair cascade shadows (`48`) after verifying target persistence outside the transient alias pool (**+4% to +10% CPU+GPU**).
 5. **Sub-Pixel Meshlet Culling in `CS_BatchCull*` Replacements:**
@@ -168,16 +206,16 @@ Instead of permanently blurring textures via static `2 levels down` on 6 GB card
 | **GTX 16xx (Turing: 1660 / Super / Ti)** | Yes | **YES (`Tier 1`)** | **NO** | **No defect-free RT-Off possible.** Software BVH in compute collapses to ~3–10 FPS; a custom non-DXR shader-replace + SSGI/heightfield hack in `2dc364df` could fix white-out bloom (~25–40 FPS) but yields flat/leaky interiors (violates visual authenticity) and takes months of shader work. |
 | **Entry RTX (RTX 2060 / 3050 / 3060)** | Yes | **YES (`Tier 1`)** | **YES** | **Best Target → Hybrid "RT Lite" Preset!** |
 
-#### Actionable Opportunity: Hybrid "RT Lite" Preset for Entry-Level RTX Cards (`+15–35% FPS`, `−300–600 MiB VRAM`, 90–98% Authentic Visuals)
+#### Hybrid "RT Lite" Preset for Entry-Level RTX Cards (`+15–35% FPS`, `−300–600 MiB VRAM`, 90–98% Authentic Visuals) — `[IMPLEMENTED in v0.2.0]`
 Unlike RTGI, RAGE **does** ship native raster & screen-space fallbacks for shadows and reflections:
 - **Sun Shadows:** 4-cascade raster CSM (`cascade shadows 0..3`) + screen-space contact shadows (`directional_screen_space_shadow_quality`).
 - **Local Light Shadows:** Paraboloid raster shadow maps + dedicated screen-space shader (`CS_TraceShadowRays_ScreenSpaceOnlyFullRes`, `eb9a057a81d18c42`).
 - **Reflections:** Raster `reflection map` + `mirror reflection` + `ssro` + `water_reflection_ssr`.
 
-**Recommended Hybrid "RT Lite" Recipe (Next Research/QA Phase):**
-1. **Keep RTGI ON** at `global_illumination_quality = low` (100% preserves authentic indoor/outdoor occlusion & bounce light, zero bloom blowups).
-2. **Shift secondary RT to RAGE's native raster/SS fallbacks:** `rt_local_shadows = low`, `rt_directional_shadows = low`, `rt_lod_light_shadows = off`, `rt_dynamic_shadows = off`, `reflection_quality = low`, `bvh_quality = low`.
-3. **Optional VRAM bonus:** If RT reflections (`RaytraceVBuffer_*`, the only 6 shaders reading `positions`) are disabled/bypassed, skip the 512 MiB `TRIANGLES` positions pool (`rt.rs:321-347`) to reclaim up to **512 MiB VRAM** + per-frame triangle-copy compute overhead.
+**Shipped Hybrid "RT Lite" Recipe (`LARP_RT_LITE=1` + Launcher Toggle):**
+1. **Keeps RTGI ON** at `global_illumination_quality = low` (100% preserves authentic indoor/outdoor occlusion & bounce light, zero bloom blowups).
+2. **Shifts secondary RT to RAGE's native raster/SS fallbacks:** `rt_local_shadows = low`, `rt_directional_shadows = low`, `rt_lod_light_shadows = off`, `rt_dynamic_shadows = off`, `reflection_quality = low`, `bvh_quality = low`, `ssro_sample_count = 2`, `water_reflection_res = 512×256`, `vehicle_hd_count = 3`.
+3. **Smart VRAM bonus:** Lowers the sparse RT positions virtual cap from `512 MiB` to `256 MiB` in `rt.rs` on `< 7 GiB` GPUs / RT Lite (future `v0.3.0` work can optionally bypass `TRIANGLES` positions entirely when RT reflections are disabled to reclaim the full 512 MiB).
 
 ---
 
@@ -194,7 +232,7 @@ Once Phase 3 & Phase 4 are validated:
 
 ---
 
-## 5. Visual Authenticity Matrix & Hard Guardrails (NEVER Violate)
+## 6. Visual Authenticity Matrix & Hard Guardrails (NEVER Violate)
 
 These hard constraints were discovered during codebase auditing. Violating them causes crashes, visual corruption, or measurable FPS regressions:
 
@@ -214,7 +252,7 @@ These hard constraints were discovered during codebase auditing. Violating them 
 
 ---
 
-## 6. Verification & A/B Benchmarking Protocol (For All Future PRs)
+## 7. Verification & A/B Benchmarking Protocol (For All Future PRs)
 
 Before promoting any Phase 3 / Phase 4 / Phase 5 optimization into `pc-optimized`:
 

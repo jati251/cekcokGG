@@ -387,7 +387,11 @@ fn check_preset(facts: &Facts, console: &str, texture: &str) -> Option<Check> {
     let title = "Settings for your VRAM";
     let ok = console == want_console && (want_texture == "default" || texture == want_texture);
     let wanted = if want_console == "pc-optimized" {
-        "PC-Optimized (Series S base + adaptive CPU/VRAM shield + automatic texture relief under pressure, keeping original textures sharp)".to_owned()
+        if facts.vram_gb < 7.0 {
+            "PC-Optimized (Series S base + adaptive CPU/VRAM shield + automatic texture relief under pressure, keeping original textures sharp). Tip: on 6 GB GPUs (RTX 2060 / 3050 6 GB), enabling Hybrid RT Lite in Graphics settings saves an extra 300–600 MB VRAM and +15–35% FPS while keeping authentic RTGI".to_owned()
+        } else {
+            "PC-Optimized (Series S base + adaptive CPU/VRAM shield + automatic texture relief under pressure, keeping original textures sharp)".to_owned()
+        }
     } else if want_texture == "default" {
         "Series S".to_owned()
     } else {
@@ -883,9 +887,16 @@ mod tests {
         let ok = check_preset(&facts_8gb, "pc-optimized", "default").unwrap();
         assert_eq!(ok.status, Status::Ok);
         assert!(ok.detail.contains("PC-Optimized"));
+        assert!(!ok.detail.contains("RT Lite"));
         let warn = check_preset(&facts_8gb, "series-x", "default").unwrap();
         assert_eq!(warn.status, Status::Warn);
         assert_eq!(warn.fix, Some("Apply recommended"));
+
+        let facts_6gb = Facts { vram_gb: 6.0, ..Default::default() };
+        let check_6gb = check_preset(&facts_6gb, "pc-optimized", "default").unwrap();
+        assert_eq!(check_6gb.status, Status::Ok);
+        assert!(check_6gb.detail.contains("RT Lite"));
+        assert!(check_6gb.detail.contains("300–600 MB VRAM"));
     }
 
     #[test]

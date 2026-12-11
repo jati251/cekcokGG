@@ -2378,6 +2378,7 @@ impl PlanePass {
 /// (`HostList::pass_state_left`).
 fn record_plane_pass(
     list: &ID3D12GraphicsCommandList,
+    list7: &ID3D12GraphicsCommandList7,
     depth: &ID3D12Resource,
     plane: &ID3D12Resource,
 ) {
@@ -2404,6 +2405,9 @@ fn record_plane_pass(
         return;
     }
     // Hoist invariant heap/root/pipeline/topology setup outside the slice*mip loop.
+    // Reset VRS state so any title shading rate / foveated image bound earlier on this
+    // list never affects the internal depth-twin copy pass.
+    crate::vrs::reset_on_list(host, list7);
     // SAFETY: an open list and live pass objects (alive for the process).
     unsafe {
         list.SetDescriptorHeaps(&[Some(pass.views.clone())]);
@@ -9852,6 +9856,26 @@ impl Host {
         Ok(())
     }
 
+    /// Runs a closed one-shot direct command list on the graphics queue and waits
+    /// until the GPU finishes executing it (used for rare static uploads such as
+    /// creating/resizing the Tier-2 VRS foveated shading-rate image).
+    pub(crate) fn run_one_shot(&self, list: &ID3D12GraphicsCommandList) -> windows::core::Result<()> {
+        // SAFETY: valid device creating a temporary fence and Win32 wait event.
+        let fence: ID3D12Fence = unsafe { self.device.CreateFence(0, D3D12_FENCE_FLAG_NONE)? };
+        self.run_own(list, &fence, 1)?;
+        // SAFETY: creating an auto-reset event for fence completion.
+        let event = unsafe { CreateEventW(None, false, false, None)? };
+        // SAFETY: setting event on fence value 1, waiting, and closing the event handle.
+        unsafe {
+            let set = fence.SetEventOnCompletion(1, event);
+            if set.is_ok() {
+                WaitForSingleObject(event, INFINITE);
+            }
+            let _ = windows::Win32::Foundation::CloseHandle(event);
+            set
+        }
+    }
+
     /// Sends `list`, a closed list of ours (the present's copy), as a
     /// flight ([`late`]): not waited for, settled with the
     /// others. The caller keeps the list and does not reset it before the
@@ -11756,7 +11780,7 @@ impl HostList {
             let [write, back] = crate::barriers::depth_written(depth);
             crate::barriers::record_textures(&self.list, &[write]);
             self.own_use(plane, PIXEL_SHADER_RESOURCE);
-            record_plane_pass(&self.list, &depth.texture, &plane.texture);
+            record_plane_pass(&self.list, &self.list7, &depth.texture, &plane.texture);
             self.own_use(plane, UNORDERED_ACCESS);
             crate::barriers::record_textures(&self.list, &[back]);
         });
@@ -14462,6 +14486,7 @@ impl Host {
                         post_refit(HWND(shown as *mut std::ffi::c_void));
                     }
                     crate::hdr::apply_swap_chain(&p.swap_chain, format);
+                    crate::vrs::ensure_foveated_image(self, width, height);
                     tracing::info!(
                         width,
                         height,
@@ -14717,6 +14742,7 @@ impl Host {
                 (u64::from(width) << 32) | u64::from(height),
                 Ordering::Release,
             );
+            crate::vrs::ensure_foveated_image(self, width, height);
             SHOWN_IN.store(hwnd.0 as usize, Ordering::Release);
             // Apply startup window mode asynchronously via PostMessageW to the
             // window thread so we never deadlock the Win32 message loop from
@@ -15665,6 +15691,15 @@ unsafe impl Send for Windowed {}
 static WINDOWED: Mutex<Option<Windowed>> = Mutex::new(None);
 /// Packed swapchain dimensions `(width << 32) | height` for borderless aspect fitting.
 static SWAPCHAIN_SIZE: AtomicU64 = AtomicU64::new(0);
+
+/// Current swapchain output dimensions `(width, height)`, or `None` before the
+/// first present creates the swap chain.
+#[inline]
+pub(crate) fn swapchain_size() -> Option<(u32, u32)> {
+    let packed = SWAPCHAIN_SIZE.load(Ordering::Acquire);
+    let (w, h) = ((packed >> 32) as u32, packed as u32);
+    (w > 0 && h > 0).then_some((w, h))
+}
 /// Full-monitor black backdrop window behind a letterboxed borderless game window.
 static BACKDROP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
