@@ -149,9 +149,17 @@ struct Look {
     figures: Option<Figures>,
     heaps: u64,
     placed: u64,
+    valve: AutoDropValve,
 }
 
-static LOOK: Mutex<Look> = Mutex::new(Look { frame: 0, at: None, figures: None, heaps: 0, placed: 0 });
+static LOOK: Mutex<Look> = Mutex::new(Look {
+    frame: 0,
+    at: None,
+    figures: None,
+    heaps: 0,
+    placed: 0,
+    valve: AutoDropValve::new(),
+});
 
 /// The figures of this frame and the streamed textures' heaps' bytes at the
 /// look that gave them; the system is asked at the first call of a frame
@@ -167,6 +175,7 @@ fn refresh_look(l: &mut Look) {
     if l.at.is_some_and(|at| l.frame == frame && at.elapsed() < HELD) {
         return;
     }
+    let new_frame = l.at.is_none() || l.frame != frame;
     let asked = ASKED.load(Relaxed);
     l.figures = crate::host::host().and_then(|h| h.video_memory()).map(|[system, used, ..]| Figures {
         budget: if asked == 0 { system } else { system.min(asked) },
@@ -179,6 +188,31 @@ fn refresh_look(l: &mut Look) {
     add(LOOKS, 1);
     if l.figures.is_some_and(|f| f.used > f.target()) {
         add(LOOKS_OVER, 1);
+    }
+    if new_frame {
+        let enabled = crate::console::is_pc_optimized();
+        if let Some((from, to)) = l.valve.step(enabled, l.figures) {
+            AUTO_TEXTURE_DROP.store(u64::from(to), Relaxed);
+            if let Some(f) = l.figures
+                && f.budget > 0
+            {
+                let pct = (u128::from(f.used) * 100 / u128::from(f.budget)) as u64;
+                tracing::info!(
+                    from,
+                    to,
+                    used_mb = f.used >> 20,
+                    budget_mb = f.budget >> 20,
+                    pct,
+                    "card memory: automatic VRAM texture relief adjusted ({from} -> {to})"
+                );
+            } else {
+                tracing::info!(
+                    from,
+                    to,
+                    "card memory: automatic VRAM texture relief adjusted ({from} -> {to})"
+                );
+            }
+        }
     }
 }
 
@@ -197,6 +231,106 @@ pub(crate) fn figures() -> Option<Figures> {
 /// whole with their resource have no bands and keep every level.
 static TEXTURE_DROP: AtomicU64 = AtomicU64::new(0);
 
+/// Automatic VRAM relief texture drop level (0..=2) maintained by
+/// [`AutoDropValve`] under `Console::PcOptimized`.
+static AUTO_TEXTURE_DROP: AtomicU64 = AtomicU64::new(0);
+
+const PRESSURE_HIGH_PCT: u128 = 93;
+const PRESSURE_EXTREME_PCT: u128 = 97;
+const PRESSURE_COOL_PCT: u128 = 82;
+const HIGH_FRAMES_TRIGGER: u32 = 120;
+const EXTREME_FRAMES_TRIGGER: u32 = 60;
+const COOL_FRAMES_RECOVER: u32 = 600;
+
+/// Closed-loop hysteresis state machine for automatic streamed-texture relief
+/// under `Console::PcOptimized`.
+#[derive(Debug, Default)]
+struct AutoDropValve {
+    level: u32,
+    high_frames: u32,
+    extreme_frames: u32,
+    cool_frames: u32,
+}
+
+impl AutoDropValve {
+    const fn new() -> Self {
+        Self {
+            level: 0,
+            high_frames: 0,
+            extreme_frames: 0,
+            cool_frames: 0,
+        }
+    }
+
+    fn reset_counters(&mut self) {
+        self.high_frames = 0;
+        self.extreme_frames = 0;
+        self.cool_frames = 0;
+    }
+
+    fn step(&mut self, enabled: bool, figures: Option<Figures>) -> Option<(u32, u32)> {
+        if !enabled {
+            self.reset_counters();
+            let old = self.level;
+            self.level = 0;
+            return (old != 0).then_some((old, 0));
+        }
+        let Some(f) = figures else {
+            self.reset_counters();
+            return None;
+        };
+        if f.budget == 0 {
+            self.reset_counters();
+            return None;
+        }
+        let used100 = u128::from(f.used) * 100;
+        let budget = u128::from(f.budget);
+
+        if used100 > budget * PRESSURE_EXTREME_PCT {
+            self.cool_frames = 0;
+            self.high_frames = self.high_frames.saturating_add(1);
+            self.extreme_frames = self.extreme_frames.saturating_add(1);
+            if self.level < MOST_TEXTURE_DROP && self.extreme_frames >= EXTREME_FRAMES_TRIGGER {
+                let old = self.level;
+                self.level = MOST_TEXTURE_DROP;
+                self.reset_counters();
+                return Some((old, self.level));
+            }
+            if self.level == 0 && self.high_frames >= HIGH_FRAMES_TRIGGER {
+                self.level = 1;
+                self.reset_counters();
+                return Some((0, 1));
+            }
+        } else if used100 > budget * PRESSURE_HIGH_PCT {
+            self.cool_frames = 0;
+            self.extreme_frames = 0;
+            self.high_frames = self.high_frames.saturating_add(1);
+            if self.level == 0 && self.high_frames >= HIGH_FRAMES_TRIGGER {
+                self.level = 1;
+                self.reset_counters();
+                return Some((0, 1));
+            }
+        } else if used100 < budget * PRESSURE_COOL_PCT {
+            self.high_frames = 0;
+            self.extreme_frames = 0;
+            if self.level > 0 {
+                self.cool_frames = self.cool_frames.saturating_add(1);
+                if self.cool_frames >= COOL_FRAMES_RECOVER {
+                    let old = self.level;
+                    self.level -= 1;
+                    self.reset_counters();
+                    return Some((old, self.level));
+                }
+            } else {
+                self.cool_frames = 0;
+            }
+        } else {
+            self.reset_counters();
+        }
+        None
+    }
+}
+
 /// Whether the title's band choice is the layer's (`stream_band` placed).
 static TEXTURE_DROP_PLACED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -212,10 +346,21 @@ pub fn ask_texture_drop(levels: u32) {
 /// coarsest stays.
 const MOST_TEXTURE_DROP: u32 = 2;
 
+/// Automatic VRAM relief texture drop currently active (0 when inactive, 1 or 2
+/// when `Console::PcOptimized` sustained-pressure relief has stepped in).
+pub fn auto_texture_drop() -> u32 {
+    AUTO_TEXTURE_DROP.load(Relaxed) as u32
+}
+
+const fn effective_texture_drop(user_drop: u32, auto_drop: u32) -> u32 {
+    let drop = if user_drop > auto_drop { user_drop } else { auto_drop };
+    if drop > MOST_TEXTURE_DROP { MOST_TEXTURE_DROP } else { drop }
+}
+
 /// The levels below the title's choice; read at every band the title
-/// chooses.
+/// chooses. Combines explicit user choice with automatic VRAM relief via max.
 pub fn texture_drop() -> u32 {
-    TEXTURE_DROP.load(Relaxed) as u32
+    effective_texture_drop(TEXTURE_DROP.load(Relaxed) as u32, auto_texture_drop())
 }
 
 /// The title's band choice is the layer's: [`ask_texture_drop`] reaches it.
@@ -272,13 +417,22 @@ fn placement_room_since(f: Figures, placed: u64, upscaler: bool) -> u64 {
 const UPSCALER_ROOM: u64 = 512 << 20;
 
 /// The use the copies placed on the card may bring the card's to: four
-/// fifths of the budget, less [`UPSCALER_ROOM`] on a card under
-/// [`SHARE_UNDER`] with Ray Reconstruction or frame generation on. A copy
-/// past it is placed in the PC's memory, which costs reads over the bus;
-/// past the budget the system pages and the device is removed.
-fn placement_cap(budget: u64, upscaler: bool) -> u64 {
-    let cap = budget / 10 * 8;
+/// fifths of the budget (or 72% under `PcOptimized` when budget < 7 GiB),
+/// less [`UPSCALER_ROOM`] on a card under [`SHARE_UNDER`] with Ray
+/// Reconstruction or frame generation on. A copy past it is placed in the
+/// PC's memory, which costs reads over the bus; past the budget the system
+/// pages and the device is removed.
+fn placement_cap_for(budget: u64, upscaler: bool, pc_optimized: bool) -> u64 {
+    let cap = if pc_optimized && budget < ULTRA_TIGHT_UNDER {
+        (u128::from(budget) * 72 / 100) as u64
+    } else {
+        budget / 10 * 8
+    };
     if upscaler && budget < SHARE_UNDER { cap.saturating_sub(UPSCALER_ROOM) } else { cap }
+}
+
+fn placement_cap(budget: u64, upscaler: bool) -> u64 {
+    placement_cap_for(budget, upscaler, crate::console::is_pc_optimized())
 }
 
 /// Whether Ray Reconstruction or frame generation is on, so takes card
@@ -325,11 +479,26 @@ pub(crate) fn tight_budget() -> bool {
     }
 }
 
+/// Whether the card's budget is under [`ULTRA_TIGHT_UNDER`] (7 GiB, e.g. 6–8 GB
+/// GPUs on Windows), independent of `LARP_ALIAS_SHARE`: used by `PcOptimized`
+/// tight-VRAM tiers.
+pub(crate) fn ultra_tight_budget() -> bool {
+    static ULTRA_TIGHT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    match ULTRA_TIGHT.get() {
+        Some(&tight) => tight,
+        None => figures().is_some_and(|f| *ULTRA_TIGHT.get_or_init(|| f.budget < ULTRA_TIGHT_UNDER)),
+    }
+}
+
+/// The budget under which `PcOptimized` enables its ultra-tight VRAM shield
+/// tier (6–8 GB cards whose Windows DXGI local budget sits below 7 GiB).
+pub(crate) const ULTRA_TIGHT_UNDER: u64 = 7 << 30;
+
 /// The budget under which the alias pool's host copies share memory
 /// ([`share_pool`]): as a Series S, with a host copy each, the layer held
 /// 9.4 to 9.7 GB on the card. (The system's budget is under the card's
 /// size: a card of 10 GB has about 9.)
-const SHARE_UNDER: u64 = 10 << 30;
+pub(crate) const SHARE_UNDER: u64 = 10 << 30;
 
 // What was given up and what went past the target, since the last line.
 const LOOKS: usize = 0;
@@ -441,5 +610,115 @@ mod tests {
     fn the_target_is_unchanged_by_the_upscaler_room() {
         let f = Figures { budget: EIGHT_GB_BUDGET, system: EIGHT_GB_BUDGET, used: 0 };
         assert_eq!(f.target(), EIGHT_GB_BUDGET - EIGHT_GB_BUDGET / 16);
+    }
+
+    #[test]
+    fn pc_optimized_tightens_placement_cap_under_seven_gib() {
+        let six_gb = 6 * GIB;
+        assert_eq!(placement_cap_for(six_gb, false, false), six_gb / 10 * 8);
+        assert_eq!(placement_cap_for(six_gb, false, true), (u128::from(six_gb) * 72 / 100) as u64);
+        assert_eq!(
+            placement_cap_for(six_gb, true, true),
+            ((u128::from(six_gb) * 72 / 100) as u64).saturating_sub(UPSCALER_ROOM)
+        );
+        // At >= 7 GiB, PcOptimized keeps the standard 80% cap.
+        assert_eq!(placement_cap_for(EIGHT_GB_BUDGET, false, true), EIGHT_GB_BUDGET / 10 * 8);
+        assert_eq!(
+            placement_cap_for(EIGHT_GB_BUDGET, true, true),
+            (EIGHT_GB_BUDGET / 10 * 8).saturating_sub(UPSCALER_ROOM)
+        );
+    }
+
+    #[test]
+    fn auto_drop_valve_escalates_recovers_and_ignores_brief_spikes() {
+        let budget = 6 * GIB;
+        let figs = |pct: u64| Some(Figures { budget, system: budget, used: budget * pct / 100 });
+        let mut valve = AutoDropValve::new();
+
+        // Brief spike (< 120 frames at 95%) must not trigger.
+        for _ in 0..119 {
+            assert_eq!(valve.step(true, figs(95)), None);
+        }
+        assert_eq!(valve.level, 0);
+        // Dropping into neutral band resets counter cleanly.
+        assert_eq!(valve.step(true, figs(90)), None);
+        assert_eq!(valve.high_frames, 0);
+
+        // Sustained pressure (>93%) for 120 consecutive frames -> 0 -> 1.
+        for _ in 0..119 {
+            assert_eq!(valve.step(true, figs(95)), None);
+        }
+        assert_eq!(valve.step(true, figs(95)), Some((0, 1)));
+        assert_eq!(valve.level, 1);
+        assert_eq!((valve.high_frames, valve.extreme_frames, valve.cool_frames), (0, 0, 0));
+
+        // Brief extreme spike (< 60 frames at 98%) must not escalate to 2.
+        for _ in 0..59 {
+            assert_eq!(valve.step(true, figs(98)), None);
+        }
+        assert_eq!(valve.step(true, figs(95)), None);
+        assert_eq!(valve.level, 1);
+        assert_eq!(valve.extreme_frames, 0);
+
+        // Sustained extreme pressure (>97%) for 60 consecutive frames -> 1 -> 2.
+        for _ in 0..59 {
+            assert_eq!(valve.step(true, figs(98)), None);
+        }
+        assert_eq!(valve.step(true, figs(98)), Some((1, 2)));
+        assert_eq!(valve.level, 2);
+
+        // Neutral band (82%..=93%) holds steady without recovering or escalating.
+        for _ in 0..700 {
+            assert_eq!(valve.step(true, figs(85)), None);
+        }
+        assert_eq!(valve.level, 2);
+
+        // Brief recovery (< 600 frames at 80%) interrupted by 85% does not step down.
+        for _ in 0..599 {
+            assert_eq!(valve.step(true, figs(80)), None);
+        }
+        assert_eq!(valve.step(true, figs(85)), None);
+        assert_eq!(valve.level, 2);
+
+        // Sustained recovery (<82%) for 600 frames -> 2 -> 1, then another 600 -> 1 -> 0.
+        for _ in 0..599 {
+            assert_eq!(valve.step(true, figs(80)), None);
+        }
+        assert_eq!(valve.step(true, figs(80)), Some((2, 1)));
+        assert_eq!(valve.level, 1);
+        for _ in 0..599 {
+            assert_eq!(valve.step(true, figs(80)), None);
+        }
+        assert_eq!(valve.step(true, figs(80)), Some((1, 0)));
+        assert_eq!(valve.level, 0);
+    }
+
+    #[test]
+    fn auto_drop_valve_direct_extreme_and_disable_reset_and_user_precedence() {
+        let budget = 6 * GIB;
+        let figs = |pct: u64| Some(Figures { budget, system: budget, used: budget * pct / 100 });
+        let mut valve = AutoDropValve::new();
+
+        // Extreme pressure straight from level 0 jumps to 2 after 60 frames.
+        for _ in 0..59 {
+            assert_eq!(valve.step(true, figs(98)), None);
+        }
+        assert_eq!(valve.step(true, figs(98)), Some((0, 2)));
+        assert_eq!(valve.level, 2);
+
+        // Disabling PcOptimized resets level and counters cleanly.
+        assert_eq!(valve.step(false, figs(98)), Some((2, 0)));
+        assert_eq!(valve.level, 0);
+        assert_eq!((valve.high_frames, valve.extreme_frames, valve.cool_frames), (0, 0, 0));
+        assert_eq!(valve.step(false, figs(98)), None);
+
+        // Effective drop respects user precedence via max(user, auto).
+        assert_eq!(effective_texture_drop(0, 0), 0);
+        assert_eq!(effective_texture_drop(0, 1), 1);
+        assert_eq!(effective_texture_drop(0, 2), 2);
+        assert_eq!(effective_texture_drop(1, 0), 1);
+        assert_eq!(effective_texture_drop(1, 2), 2);
+        assert_eq!(effective_texture_drop(2, 0), 2);
+        assert_eq!(effective_texture_drop(2, 1), 2);
     }
 }

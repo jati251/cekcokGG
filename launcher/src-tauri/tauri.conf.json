@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "VODKA",
-  "version": "0.5.5",
-  "identifier": "app.skuza.vodka",
+  "productName": "cekcokGG",
+  "version": "0.1.0",
+  "identifier": "app.cekcokgg.launcher",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://127.0.0.1:1420",
@@ -13,7 +13,7 @@
     "windows": [{
       "label": "main",
       "create": false,
-      "title": "VODKA",
+      "title": "cekcokGG",
       "decorations": false,
       "width": 1040,
       "height": 700,

@@ -145,12 +145,13 @@ fn pick(index: usize) -> Pick {
 }
 
 /// Whether the menu leaves out choice `index` (as [`index`] counts) of
-/// `def`: Native / DLAA on a Series S, where the title asserts at a native
-/// render size (`larp_gpu::dlss` answers it as Quality there anyway).
+/// `def`: Native / DLAA on a Series S guest profile (Series S or PC-Optimized),
+/// where the title asserts at a native render size (`larp_gpu::dlss` answers it
+/// as Quality there anyway).
 fn hidden(def: &larp_game::settings::Setting, index: usize) -> bool {
     matches!(def.target, Target::UpscalerScale)
         && pick(index).is_some_and(|i| def.choices[i].value >= 0.98)
-        && larp_gpu::console::current() == larp_gpu::console::Console::SeriesS
+        && larp_gpu::console::is_series_s_guest()
 }
 
 /// The next choice from `from` by `step` (1 or `n - 1`) of `n`, past those
@@ -654,7 +655,7 @@ fn when_text(when: When) -> (&'static str, Tone) {
 }
 
 fn title_bar(page: usize) -> Row {
-    let mut title = vec![span(1, "Settings", Tone::Heading)];
+    let mut title = vec![span(1, "cekcokGG Settings", Tone::Heading)];
     let mut column = 42;
     for (i, name) in ["Picture", "Untested", "Controls"].iter().enumerate() {
         let tone = if i == page { Tone::Value } else { Tone::Dim };

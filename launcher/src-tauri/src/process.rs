@@ -112,7 +112,7 @@ fn warn_foreign_shaders(config: &Config, root: &Path, output: &mut Output) {
     } else {
         ""
     };
-    output.note(&format!(
+    output.note(format!(
         "Warning: found {} foreign file(s) in shader-replace{marker} — foreign shader packs can cause missing pipelines or a black 3D world. Open PC Setup -> Remove foreign shaders to clean it.",
         audit.foreign_files.len(),
     ));
@@ -195,14 +195,14 @@ fn mfg_menu_marked_seen(text: &str) -> Option<String> {
         }
         if section == "[overlay]" {
             overlay_end = Some(i + 1);
-            if let Some((key, value)) = trimmed.split_once('=') {
-                if key.trim().eq_ignore_ascii_case("FirstLaunchMenuShown") {
-                    if value.trim() == "1" {
-                        return None;
-                    }
-                    *line = "FirstLaunchMenuShown=1".to_owned();
-                    return Some(lines.join("\r\n") + "\r\n");
+            if let Some((key, value)) = trimmed.split_once('=')
+                && key.trim().eq_ignore_ascii_case("FirstLaunchMenuShown")
+            {
+                if value.trim() == "1" {
+                    return None;
                 }
+                *line = "FirstLaunchMenuShown=1".to_owned();
+                return Some(lines.join("\r\n") + "\r\n");
             }
         }
     }
@@ -284,7 +284,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     let paths = &config.paths;
     ensure!(
         !config::is_launcher_exe(&paths.larp_exe),
-        "VODKA Executable is set to vodka-launcher.exe (the launcher itself). Select vodka.exe in Settings -> Game & Paths."
+        "cekcokGG Executable is set to cekcokgg-launcher.exe (the launcher itself). Select cekcokgg.exe in Settings -> Game & Paths."
     );
     let mut child = command(&paths.larp_exe);
     child.current_dir(root);
@@ -318,7 +318,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     let shader_replace = if !paths.shader_replace.as_os_str().is_empty() {
         if !paths.shader_replace.is_dir() {
             anyhow::bail!(
-                "The configured shader-replace folder does not exist: {}. Extract the full vodka-win64.zip archive or fix Shader Replacements in Settings -> Advanced.",
+                "The configured shader-replace folder does not exist: {}. Extract the full cekcokgg-win64.zip archive or fix Shader Replacements in Settings -> Advanced.",
                 paths.shader_replace.display()
             );
         }
@@ -330,7 +330,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     };
     let Some(dir) = shader_replace else {
         anyhow::bail!(
-            "Missing 'shader-replace' folder next to vodka.exe ({}). Extract the full vodka-win64.zip archive (including the shader-replace folder) into one folder, not just the .exe files.",
+            "Missing 'shader-replace' folder next to cekcokgg.exe ({}). Extract the full cekcokgg-win64.zip archive (including the shader-replace folder) into one folder, not just the .exe files.",
             root.join("shader-replace").display()
         );
     };
@@ -367,9 +367,9 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         Some(paths.bindings.clone())
     } else {
         let candidate = paths.game_dir.join("bindings.ini");
-        if candidate.is_file() {
-            Some(candidate)
-        } else if crate::bindings::save(&candidate, crate::bindings::Bindings::default()).is_ok() {
+        if candidate.is_file()
+            || crate::bindings::save(&candidate, crate::bindings::Bindings::default()).is_ok()
+        {
             Some(candidate)
         } else {
             let fallback = paths.data_dir.join("bindings.ini");
@@ -412,10 +412,10 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         // VODKA already configures the unlocker: keep its first-launch menu closed.
         let ini = root.join(MFG_UI_INI);
         let text = fs::read_to_string(&ini).unwrap_or_default();
-        if let Some(seen) = mfg_menu_marked_seen(&text) {
-            if let Err(error) = fs::write(&ini, seen) {
-                eprintln!("could not write {}: {error}", ini.display());
-            }
+        if let Some(seen) = mfg_menu_marked_seen(&text)
+            && let Err(error) = fs::write(&ini, seen)
+        {
+            eprintln!("could not write {}: {error}", ini.display());
         }
     }
     if launch.resolution != DEFAULT {
@@ -446,10 +446,6 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     child
         .env("LARP_RT", "hardware")
         .env(
-            "LARP_SUBRENDER_WORKERS",
-            launch.subrender_workers.to_string(),
-        )
-        .env(
             "LARP_LAZY_PIPELINES",
             if launch.lazy_pipelines { "1" } else { "0" },
         )
@@ -458,6 +454,12 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
             if launch.perf_overlay { "1" } else { "0" },
         )
         .env("LARP_ULTRAWIDE", if launch.ultrawide { "1" } else { "0" });
+    if launch.subrender_workers > 0 {
+        child.env(
+            "LARP_SUBRENDER_WORKERS",
+            launch.subrender_workers.to_string(),
+        );
+    }
     if launch.hide_pipeline_banner {
         child.env("LARP_HIDE_PIPELINE_BANNER", "1");
     }
@@ -614,7 +616,7 @@ impl Runner {
             if let Some(child) = active.child.as_mut()
                 && child.try_wait()?.is_none()
             {
-                child.kill().context("Stopping vodka.exe")?;
+                child.kill().context("Stopping cekcokgg.exe")?;
             }
         }
         Ok(())
@@ -669,11 +671,12 @@ impl Runner {
                 config.paths.larp_exe.display()
             ));
             let result = runner.run(first, &config, &root, &mut output);
-            if kind == Kind::Play && config.launch.auto_minimize {
-                if let Some(window) = output.app.get_webview_window("main") {
-                    let _ = window.unminimize();
-                    let _ = window.set_focus();
-                }
+            if kind == Kind::Play
+                && config.launch.auto_minimize
+                && let Some(window) = output.app.get_webview_window("main")
+            {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
             }
             let mut active = runner.active.lock().unwrap();
             output.status.active = false;
@@ -773,7 +776,7 @@ impl Runner {
     fn execute(&self, mut command: Command, output: &mut Output, minimize_window: bool) -> Result<RunReport> {
         let mut active = self.active.lock().unwrap();
         ensure!(!active.cancelled, "Operation canceled");
-        let mut child = command.spawn().context("Starting vodka.exe")?;
+        let mut child = command.spawn().context("Starting cekcokgg.exe")?;
         let stdout = child.stdout.take().unwrap();
         let stderr = child.stderr.take().unwrap();
         active.child = Some(child);
@@ -781,10 +784,10 @@ impl Runner {
 
         if output.status.kind == Kind::Play {
             output.message("Game running");
-            if minimize_window {
-                if let Some(window) = output.app.get_webview_window("main") {
-                    let _ = window.minimize();
-                }
+            if minimize_window
+                && let Some(window) = output.app.get_webview_window("main")
+            {
+                let _ = window.minimize();
             }
         } else if output.status.kind == Kind::Profile {
             output.message("Applying NVIDIA shader profile");
@@ -932,7 +935,7 @@ fn diagnose_panic(kind: Kind, code: Option<i32>, panic: &str) -> String {
         at.push('…');
     }
     format!(
-        "{} stopped on an internal VODKA error{code}: {at}. Update VODKA to the latest version; if it still happens, report it on GitHub with your logs (Console → Open Logs Folder).",
+        "{} stopped on an internal cekcokGG error{code}: {at}. Check your logs (Console → Open Logs Folder).",
         kind.label()
     )
 }
@@ -970,7 +973,7 @@ fn diagnose_exit_code(kind: Kind, code: Option<i32>, crash_tail: &str) -> String
             "GPU Driver Reset / Device Removed (0x887A0005): On NVIDIA, run Apply NVIDIA Profile in Settings -> Advanced (sets 2 GB shader heap). On 8 GB GPUs, use Series S and close browsers/overlays.".into()
         }
         0xC000_0409 => {
-            "Out of VRAM / Pagefile or Integrated GPU selected (0xC0000409): Set vodka.exe to High Performance GPU in Windows Graphics Settings, use Series S, and ensure Windows Virtual Memory (pagefile) is System Managed.".into()
+            "Out of VRAM / Pagefile or Integrated GPU selected (0xC0000409): Set cekcokgg.exe to High Performance GPU in Windows Graphics Settings, use Series S, and ensure Windows Virtual Memory (pagefile) is System Managed.".into()
         }
         0x8000_0003 => {
             if lower.contains("+0x3e42541") {
@@ -1024,7 +1027,7 @@ fn diagnose_cpp_exception(kind: Kind, crash_tail: &str) -> String {
     let hint = if lower.contains("887a0005") || lower.contains("887a0006") || lower.contains("887a0007") {
         "The GPU driver reset: run Apply NVIDIA Profile in Settings -> Advanced, use Series S on 8 GB cards, and close browsers and overlays."
     } else if lower.contains("d3d12 xdxr error") || lower.contains("887e0003") {
-        "D3D12 / Agility SDK initialization failed: open Runtimes -> verify Direct3D 12 Agility SDK, set vodka.exe to High Performance NVIDIA GPU in Windows Graphics Settings, and close overlays (RivaTuner/MSI Afterburner)."
+        "D3D12 / Agility SDK initialization failed: open Runtimes -> verify Direct3D 12 Agility SDK, set cekcokgg.exe to High Performance NVIDIA GPU in Windows Graphics Settings, and close overlays (RivaTuner/MSI Afterburner)."
     } else if lower.contains("8007000e") || lower.contains("bad_alloc") || lower.contains("out of memory") {
         "Windows ran out of memory: set your pagefile to System Managed and close other heavy apps."
     } else if lower.contains("sl.") || lower.contains("mfgunlocker") || lower.contains("nvngx") {
@@ -1065,7 +1068,7 @@ mod tests {
             Some(101),
             "panicked at crates\\larp-shader\\src\\emit\\bitcode\\opt.rs:4211:27:",
         );
-        assert!(text.contains("internal VODKA error (0x00000065)"));
+        assert!(text.contains("internal cekcokGG error (0x00000065)"));
         assert!(text.contains("opt.rs:4211"));
         assert!(!text.contains("VRAM"));
     }
@@ -1266,5 +1269,47 @@ mod tests {
         // (a managed key matches whatever case the variable was set in)
         assert!(is_managed_larp_env("LARP_RESOLUTION"));
         assert!(is_managed_larp_env("LARP_CACHE_DIR"));
+    }
+
+    #[test]
+    fn play_passes_pc_optimized_and_omits_subrender_workers_when_auto() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("launcher");
+        let game = temp.path().join("game");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&game).unwrap();
+        fs::write(game.join(GAME_EXE), b"exe").unwrap();
+
+        let mut config = Config {
+            paths: config::Paths {
+                game_dir: game,
+                larp_exe: root.join("cekcokgg.exe"),
+                data_dir: temp.path().join("data"),
+                cache_dir: temp.path().join("cache"),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(config.launch.console, "pc-optimized");
+        assert_eq!(config.launch.subrender_workers, 0);
+
+        let child = prepare_command(&config, &root, Kind::Play).unwrap();
+        let args: Vec<_> = child
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let console_pos = args.iter().position(|a| a == "--console").unwrap();
+        assert_eq!(args[console_pos + 1], "pc-optimized");
+        assert!(child.get_envs().all(|(key, value)| {
+            !key.eq_ignore_ascii_case("LARP_SUBRENDER_WORKERS") || value.is_none()
+        }));
+
+        config.launch.subrender_workers = 6;
+        let child = prepare_command(&config, &root, Kind::Play).unwrap();
+        let env: std::collections::HashMap<_, _> = child.get_envs().collect();
+        assert_eq!(
+            env[std::ffi::OsStr::new("LARP_SUBRENDER_WORKERS")],
+            Some(std::ffi::OsStr::new("6"))
+        );
     }
 }

@@ -729,6 +729,7 @@ fn take(src: usize, dst: *mut u8, len: usize) {
 /// staging arena buffer can be coalesced into the previous entry `(prev_arena,
 /// prev_offset, prev_at, prev_len, prev_pieces)` without introducing any gap.
 #[inline]
+#[allow(clippy::too_many_arguments)]
 fn can_coalesce_span(
     prev_arena: Option<usize>,
     prev_offset: u64,
@@ -1500,7 +1501,7 @@ fn take_all(number: u64, feed_queued: &mut Vec<Queued>, sc: &mut SubmitCoalescer
         if !s.pending_small.is_empty() {
             std::mem::swap(&mut s.scratch, &mut sc.scratch_pool[idx]);
             s.scratch.clear();
-            sc.writes.extend(s.pending_small.drain(..));
+            sc.writes.append(&mut s.pending_small);
             small_min = small_min.min(s.pending_min_at);
             small_max = small_max.max(s.pending_max_end);
             s.pending_min_at = u64::MAX;
@@ -3252,7 +3253,7 @@ mod coalesce_tests {
     fn assemble_block_replays_snapshots_chronologically_and_bridges_gaps() {
         let heap_start = 0x2000_0000usize;
         // Simulated CPU title memory (mutated after snapshots to prove snapshot isolation).
-        let mut title_mem = vec![0xAAu8; 64];
+        let mut title_mem = [0xAAu8; 64];
         // cards_own covers [40, 48): must never be bridged or read.
         let cards_own = vec![(heap_start + 40, heap_start + 48)];
         let mut scratch = Vec::new();
@@ -3397,7 +3398,7 @@ mod coalesce_tests {
         }
 
         // Apply all blocks sequentially to a simulated GPU buffer and verify byte-for-byte result.
-        let mut gpu = vec![0u8; 160];
+        let mut gpu = [0u8; 160];
         let mut out = Vec::new();
         for b in &blocks {
             let group = &mut writes[b.first..b.first + b.count];
@@ -4061,12 +4062,12 @@ mod tests {
     #[test]
     fn sharded_coalesce_preserves_cross_shard_seq_order_and_cards_own_boundaries() {
         let heap_start = 0x4000_0000usize;
-        let mut title_mem = vec![0xAAu8; 128];
+        let mut title_mem = [0xAAu8; 128];
         title_mem[12..20].fill(0x77);
         let cards_own = vec![(heap_start + 40, heap_start + 48)];
 
         // Two independent shard scratch buffers
-        let mut scratches = vec![Vec::<u8>::new(), Vec::<u8>::new()];
+        let mut scratches = [Vec::<u8>::new(), Vec::<u8>::new()];
         let mut push = |shard: u8, seq: u64, at: u64, bytes: &[u8]| -> ShardedSmallWrite {
             let buf = &mut scratches[usize::from(shard)];
             let off = buf.len() as u32;
@@ -4127,14 +4128,14 @@ mod tests {
         //   seq 30: small [16..32) = 0x22 (overlaps LARGE on [16..24)!)
         //   seq 35: small [0..4)   = 0x33 (overlaps earlier small on [0..4))
         //   seq 40: LARGE [40..60) = 0xBB (disjoint from all small writes)
-        let mut scratches = vec![Vec::<u8>::new(), Vec::<u8>::new()];
+        let mut scratches = [Vec::<u8>::new(), Vec::<u8>::new()];
         let mut push = |shard: u8, seq: u64, at: u64, bytes: &[u8]| -> ShardedSmallWrite {
             let buf = &mut scratches[usize::from(shard)];
             let off = buf.len() as u32;
             buf.extend_from_slice(bytes);
             ShardedSmallWrite { at, seq, scratch_off: off, len: bytes.len() as u16, shard }
         };
-        let mut small = vec![
+        let mut small = [
             push(0, 35, 0, &[0x33; 4]),
             push(1, 30, 16, &[0x22; 16]),
             push(0, 10, 0, &[0x11; 16]),

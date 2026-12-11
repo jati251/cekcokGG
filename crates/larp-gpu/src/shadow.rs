@@ -235,6 +235,23 @@ const CARD_LEAST: u64 = 1 << 20;
 /// The most bytes of copies in the card's memory (their "before" twins not
 /// counted: a copy shaders write takes its size twice).
 const CARD_MOST: u64 = 1024 << 20;
+const CARD_MOST_TIGHT: u64 = 768 << 20;
+const CARD_MOST_ULTRA_TIGHT: u64 = 512 << 20;
+
+fn card_most_for(budget: Option<u64>, pc_optimized: bool) -> u64 {
+    if !pc_optimized {
+        return CARD_MOST;
+    }
+    match budget {
+        Some(b) if b < crate::cardmem::ULTRA_TIGHT_UNDER => CARD_MOST_ULTRA_TIGHT,
+        Some(b) if b < crate::cardmem::SHARE_UNDER => CARD_MOST_TIGHT,
+        _ => CARD_MOST,
+    }
+}
+
+fn card_most() -> u64 {
+    card_most_for(crate::cardmem::figures().map(|f| f.budget), crate::console::is_pc_optimized())
+}
 
 /// Bytes alive of copies' card sides, and of their "before" twins.
 static CARD_BYTES: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
@@ -272,7 +289,7 @@ pub(crate) fn card_hash_bytes(size: u64) -> u64 {
 /// and below 1 GiB (the compare counts in 32 bits), and the
 /// host has what it takes (`Host::card_ready`).
 fn card_for(size: u64, spilled: &mut bool) -> Option<ID3D12Resource> {
-    let (least, most) = (CARD_LEAST, CARD_MOST);
+    let (least, most) = (CARD_LEAST, card_most());
     if size < least || size >= 1 << 30 {
         return None;
     }
@@ -982,6 +999,7 @@ fn plan_stale_spans(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn plan_stale_piece_spans(
     start: usize,
     len: usize,
@@ -1145,6 +1163,7 @@ const PIECE: usize = 64 << 10;
 // own copies write title memory and not the copy, and the card runs the
 // lists only afterwards).
 
+#[cfg(test)]
 type Job = Box<dyn FnOnce() + Send>;
 
 /// Threads kept for [`wide`] / [`wide_for_each`]: pending batches in FIFO
@@ -1373,15 +1392,9 @@ pub(crate) fn wide_for_each<T: Send + 'static, F: Fn(T) + Send + Sync + 'static>
 }
 
 /// Runs `jobs` through the same chunked pool as typed batches.
+#[cfg(test)]
 fn wide(jobs: Vec<Job>) {
     wide_for_each(jobs, |job| job());
-}
-
-/// [`wide`], for the host's own work on host copies (a submission's
-/// refreshes, the merge of what shaders wrote to card copies).
-#[allow(dead_code)]
-pub(crate) fn wide_run(jobs: Vec<Box<dyn FnOnce() + Send>>) {
-    wide(jobs);
 }
 
 /// About this many bytes to a piece of work for [`wide`].
@@ -3064,10 +3077,10 @@ impl Shadow {
         }
         // Final ranges there (`crate::finals`): taken once per generation,
         // never asked about; the rest as below.
-        if crate::finals::touches(from, to) {
-            if let Some(bytes) = self.update_final(&outside(from, to, busy.clone())) {
-                return bytes;
-            }
+        if crate::finals::touches(from, to)
+            && let Some(bytes) = self.update_final(&outside(from, to, busy.clone()))
+        {
+            return bytes;
         }
         if !busy.is_empty() {
             // Around ranges shaders are writing: the gaps, each as below
@@ -3819,6 +3832,7 @@ struct Kept {
     from: u64,
     until: u64,
     end: u64,
+    #[allow(clippy::redundant_allocation)] // thread-local refcount avoids atomic contention on Arc<Shadow>
     copy: std::rc::Rc<Arc<Shadow>>,
 }
 
@@ -3829,6 +3843,7 @@ struct Kept {
 /// address looked up. [`Found::shared`] takes the copy's own count, for
 /// what outlives the ask or leaves the thread.
 pub(crate) enum Found {
+    #[allow(clippy::redundant_allocation)] // thread-local refcount avoids atomic contention on Arc<Shadow>
     Kept(std::rc::Rc<Arc<Shadow>>),
     Shared(Arc<Shadow>),
 }
@@ -5410,7 +5425,7 @@ pub(crate) fn place_move(copy: &Arc<Shadow>, bytes: u64, frame: u64) -> bool {
         }
         window_mirror(start, len, true)
     } else {
-        if CARD_BYTES[0].load(Ordering::Relaxed) + bytes > CARD_MOST {
+        if CARD_BYTES[0].load(Ordering::Relaxed) + bytes > card_most() {
             return false;
         }
         mirrored(start, len, true)
@@ -6056,5 +6071,16 @@ mod wide_chunk_tests {
             .expect("worker pool hung on follow-up batch after panic");
         handle2.join().expect("follow-up wrapper thread failed");
         assert_eq!(after.load(Ordering::Relaxed), 16);
+    }
+
+    #[test]
+    fn pc_optimized_scales_card_most_by_vram_budget() {
+        use super::card_most_for;
+        const GIB: u64 = 1 << 30;
+        assert_eq!(card_most_for(Some(6 * GIB), false), 1024 << 20);
+        assert_eq!(card_most_for(Some(6 * GIB), true), 512 << 20);
+        assert_eq!(card_most_for(Some(8 * GIB), true), 768 << 20);
+        assert_eq!(card_most_for(Some(10 * GIB), true), 1024 << 20);
+        assert_eq!(card_most_for(None, true), 1024 << 20);
     }
 }

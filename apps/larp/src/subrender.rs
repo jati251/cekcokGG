@@ -135,7 +135,9 @@ type RecordMap<K, V> = HashMap<K, V, BuildHasherDefault<RecordHasher>>;
 struct Shard<K, V>(RwLock<Option<RecordMap<K, V>>>);
 
 impl<K: Copy + Eq + Hash, V: Copy> Shard<K, V> {
-    const EMPTY: Self = Self(RwLock::new(None));
+    const fn empty() -> Self {
+        Self(RwLock::new(None))
+    }
 
     fn get(&self, key: K) -> Option<V> {
         self.0.read().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(&key).copied()
@@ -170,7 +172,7 @@ thread_local! {
 /// behind the build's five (two for each: `first_use_rec`, `worker_xrec`),
 /// by the record's address. A record's cells are never taken away: the
 /// title clears a record it allocates, and so are they then.
-static TRACK: [Shard<usize, &'static TrackCells>; SHARDS] = [const { Shard::EMPTY }; SHARDS];
+static TRACK: [Shard<usize, &'static TrackCells>; SHARDS] = [const { Shard::empty() }; SHARDS];
 
 /// Where record `entry` keeps pointer `kind` (0, 1) of queue slot `slot`
 /// (5 to 7).
@@ -206,7 +208,7 @@ struct View([u8; 32]);
 
 /// An added thread's views of the shadow maps' depth targets, by the row,
 /// the thread and the target.
-static SHADOW_VIEWS: [Shard<ViewKey, usize>; SHARDS] = [const { Shard::EMPTY }; SHARDS];
+static SHADOW_VIEWS: [Shard<ViewKey, usize>; SHARDS] = [const { Shard::empty() }; SHARDS];
 
 /// The view of target `index` of the row at `row` for the thread whose
 /// index byte is `scaled / 16`. The title's five views of a target differ
@@ -277,6 +279,36 @@ mod tests {
         // SAFETY: the same view was refreshed by shadow_view.
         assert_eq!(unsafe { (view as *const [u8; 32]).read() }, replacement);
         assert_ne!(shadow_view(row, (BUILT + 1) * 16, 0), view);
+    }
+
+    #[test]
+    fn pc_optimized_auto_selects_workers_by_logical_cpus() {
+        // <= 8 and 12 logical CPUs keep the compiled-in 5 workers (async compute ON).
+        assert_eq!(select_workers(8, None, true, 4), None);
+        assert_eq!(select_workers(8, None, true, 8), None);
+        assert_eq!(select_workers(8, None, true, 12), None);
+        // >= 13 logical CPUs (e.g. 16 on 8C/16T) use 8 workers.
+        assert_eq!(select_workers(8, None, true, 13), Some(8));
+        assert_eq!(select_workers(8, None, true, 16), Some(8));
+        // Non-pc-optimized profiles keep previous default behavior.
+        assert_eq!(select_workers(8, None, false, 8), Some(8));
+        assert_eq!(select_workers(8, None, false, 12), Some(8));
+    }
+
+    #[test]
+    fn explicit_env_override_always_wins_in_pc_optimized() {
+        // Explicit override on <= 12 CPU host still enables requested workers.
+        assert_eq!(select_workers(8, Some("8"), true, 8), Some(8));
+        assert_eq!(select_workers(8, Some("7"), true, 12), Some(7));
+        assert_eq!(select_workers(8, Some("6"), true, 8), Some(6));
+        // Explicit 5 on high-core-count host keeps 5 workers.
+        assert_eq!(select_workers(8, Some("5"), true, 16), None);
+        // Out-of-range clamping behaves identically.
+        assert_eq!(select_workers(8, Some("3"), true, 16), None);
+        assert_eq!(select_workers(8, Some("12"), true, 8), Some(8));
+        // Invalid value falls back to profile default.
+        assert_eq!(select_workers(8, Some("bogus"), true, 12), None);
+        assert_eq!(select_workers(8, Some("bogus"), true, 16), Some(8));
     }
 }
 
@@ -740,11 +772,29 @@ fn tag_stub(s: &Subrender) -> Vec<u8> {
     stub
 }
 
-/// The recording threads to run, if more than the build's: what
-/// `LARP_SUBRENDER_WORKERS` asks for, else `most`.
-fn asked(most: usize) -> Option<usize> {
-    let Ok(text) = std::env::var("LARP_SUBRENDER_WORKERS") else {
-        return (most > BUILT).then_some(most);
+/// Minimum logical CPU count at which `pc-optimized` enables extra recording
+/// threads (which turns off RAGE's native async compute). At `<= 12` logical
+/// CPUs (4C/8T, 6C/12T), keeping the compiled-in 5 workers avoids CPU
+/// oversubscription and preserves native async compute.
+const PC_OPT_MIN_LOGICAL_CPUS_FOR_EXTRA_WORKERS: usize = 13;
+
+/// Pure selection logic for recording thread count (`None` keeps the build's 5
+/// threads and leaves RAGE's native async compute intact).
+fn select_workers(
+    most: usize,
+    env_override: Option<&str>,
+    pc_optimized: bool,
+    logical_cpus: usize,
+) -> Option<usize> {
+    let default_workers = || {
+        if pc_optimized && logical_cpus < PC_OPT_MIN_LOGICAL_CPUS_FOR_EXTRA_WORKERS {
+            None
+        } else {
+            (most > BUILT).then_some(most)
+        }
+    };
+    let Some(text) = env_override else {
+        return default_workers();
     };
     match text.trim().parse::<usize>() {
         Ok(n) if n <= BUILT => {
@@ -759,10 +809,40 @@ fn asked(most: usize) -> Option<usize> {
         }
         Ok(n) => Some(n),
         Err(_) => {
-            tracing::warn!("recording threads: LARP_SUBRENDER_WORKERS={text} is not a number ({BUILT} to {most}); using {most}");
-            (most > BUILT).then_some(most)
+            let fallback = default_workers();
+            let chosen = fallback.unwrap_or(BUILT);
+            tracing::warn!("recording threads: LARP_SUBRENDER_WORKERS={text} is not a number ({BUILT} to {most}); using {chosen}");
+            fallback
         }
     }
+}
+
+/// The recording threads to run, if more than the build's: what
+/// `LARP_SUBRENDER_WORKERS` asks for, else hardware-adaptive for
+/// `pc-optimized` (`5` at `<= 12` logical CPUs to preserve async compute,
+/// `most` at `>= 13`), else `most`.
+fn asked(most: usize) -> Option<usize> {
+    let env_val = std::env::var("LARP_SUBRENDER_WORKERS").ok();
+    let pc_optimized = larp_gpu::console::is_pc_optimized();
+    let logical_cpus = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(BUILT);
+    let selected = select_workers(most, env_val.as_deref(), pc_optimized, logical_cpus);
+    if env_val.is_none() && pc_optimized {
+        match selected {
+            None => tracing::info!(
+                logical_cpus,
+                workers = BUILT,
+                "recording threads: pc-optimized chose {BUILT} workers (preserving title async compute)"
+            ),
+            Some(workers) => tracing::info!(
+                logical_cpus,
+                workers,
+                "recording threads: pc-optimized chose {workers} workers for high-core-count CPU"
+            ),
+        }
+    }
+    selected
 }
 
 /// Gives the title in the image at `base` the recording threads

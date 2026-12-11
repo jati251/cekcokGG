@@ -1,6 +1,27 @@
 # Changelog
 
-## 0.5.5 — Warm Pipeline Manifest, Red Smoke Compiler Fix, Ray Reconstruction Moiré Fix, 16:10, Languages & Launcher Polish
+## 0.1.0 — cekcokGG Initial Release & PC-Optimized Mode
+
+> **cekcokGG v0.1.0** is the initial standalone release of **cekcokGG**, forked from upstream **VODKA v0.5.5** (`GPL-3.0-or-later`), introducing **PC-Optimized Mode** (`--console pc-optimized`), full cekcokGG rebranding and brand assets, Americas Launcher integration, and workspace/launcher cleanup.
+
+### PC-Optimized Mode (`--console pc-optimized`)
+- **New 3rd Console Profile (`PC-Optimized (cekcokGG)`):** Built on the Series S guest identity (`0x60`) and tuned specifically for desktop PC hardware without sacrificing visual authenticity. Now the default profile in the GUI launcher and recommended by **PC Setup** on `< 11 GB` VRAM GPUs (replacing static `-2 levels` texture downgrades).
+- **Hardware-adaptive CPU threading (`Subrender Workers = Auto`):** Automatically selects `5` command-recording threads on `<= 12` logical-CPU systems (preserving RAGE's native async compute and avoiding 4C/6C CPU oversubscription) and `8` threads on `>= 13` logical-CPU systems. Explicit `LARP_SUBRENDER_WORKERS` (`5..=8`) overrides are still respected.
+- **Tiered tight-VRAM shield:** Adapts memory-pressure budgets for 6–10 GB GPUs to prevent device-removed resets (`0x887A0005`) and late-session FPS collapses.
+- **Hysteresis auto texture-drop:** Applies temporary texture mip relief only when live VRAM pressure crosses high-water thresholds and restores full texture sharpness cleanly once headroom returns.
+- **Continuous DXCache trimmer:** Periodically trims NVIDIA shader-cache working-set growth during long play sessions to keep RAM and VRAM usage stable.
+- **Visual authenticity guarantees:** Keeps original RTGI, lighting, shadows, and sharp full-resolution textures intact whenever VRAM headroom allows, while keeping Series S Native/DLAA crash guards active.
+
+### cekcokGG Rebrand, Refactor & Packaging
+- **Project rebrand & version baseline (`v0.1.0`):** Unified workspace, launcher manifests (`package.json`, `Cargo.toml`, `tauri.conf.json`), and changelog on `v0.1.0`; renamed deliverables to `cekcokgg.exe`, `cekcokgg-launcher.exe`, and `cekcokgg-win64.zip` with `CEKCOKGG_BUILD_ID` verification in `scripts/build-release.ps1`.
+- **Americas Launcher deployment:** Added `scripts/deploy-americas.ps1` (`-Build` optional) to deploy `cekcokgg.exe` and `shader-replace\` directly into `%LOCALAPPDATA%\AmericasLauncher\sources\cekcokgg\target\release`.
+- **Brand assets & repository cleanup:** Added cekcokGG banner/icon assets, streamlined `README.md`, and removed upstream VODKA-only mirror/issue-bot scripts and workflows.
+
+---
+
+## Upstream VODKA History
+
+### 0.5.5 — Warm Pipeline Manifest, Red Smoke Fix, Ray Reconstruction Moiré Fix, 16:10 & Languages
 
 > **First launch after upgrading (~5–7 min one-time, >92% cache preserved):** Fixing the `narrow_guarded_selects` shader compiler bug triggers a one-time CPU DXIL re-translation and recompiles only the ~5% of pipelines (`~5,520` of `107,356`) whose DXIL actually changed — **over 92% of your existing D3D12 pipeline blobs remain cached on disk**. Every launch after that uses the new **Warm Pipeline Manifest** (`warm-manifest-v1.bin`) and completes startup in **~10 seconds**.
 
@@ -16,7 +37,7 @@
 - **Fixed bright screen-door moiré in DLSS Ray Reconstruction (PR #242 by @Jaerin):**
   - Preserved the signed normal-to-view dot product in `crates/larp-gpu/src/rr/convert.rs` and clamped `saturate(abs(NoV))` inside `EnvBRDFApprox2` so back-facing normals no longer collapse to grazing angles.
 - **Cleaned retired shader overrides from the release package (#227):**
-  - Excluded 13 retired `.dxil` files from `vodka-win64.zip` (now ships 163 active shaders instead of 176).
+  - Excluded 13 retired `.dxil` files from `cekcokgg-win64.zip` (now ships 163 active shaders instead of 176).
 
 ### Frame Generation & Display
 - **Fixed `frame_generator = xess` in `settings.ini` silently falling back to DLSS FG (#265):**
@@ -33,7 +54,7 @@
   - Added **Game Language** in **Settings → Game & Paths** (`LARP_GAME_LANGUAGE`, supporting all 13 GTA VI locales via `GetUserDefaultLocaleName` and `XPackageGetUserLocale`).
   - Added **Launcher Language** selector supporting 12 languages: English, Simplified Chinese, Traditional Chinese, Spanish, Portuguese (Brazil), French, German, Russian, Italian, Polish, Turkish, and Korean.
 - **Auto-minimize launcher while playing:**
-  - Automatically minimizes `vodka-launcher.exe` when the game starts and restores it on exit (default on; helps prevent WebView2 from interfering with NVIDIA Instant Replay / ShadowPlay).
+  - Automatically minimizes `cekcokgg-launcher.exe` when the game starts and restores it on exit (default on; helps prevent WebView2 from interfering with NVIDIA Instant Replay / ShadowPlay).
 - **Configurable Texture Retention Cache Budget in Launcher (#263):**
   - Exposed **Texture Retention Cache Budget (MiB)** (`LARP_KEPT_MIPS_MB`) under **Settings → Advanced** so 16–32 GB GPUs can keep more streamed texture mips resident in VRAM.
 - **Right-stick minigame KBM prompts & control-enabled detection:**

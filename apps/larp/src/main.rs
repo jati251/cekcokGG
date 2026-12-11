@@ -37,15 +37,15 @@ static HEAP: mimalloc::MiMalloc = mimalloc::MiMalloc;
 static HEAP: larp_gpu::Counting<mimalloc::MiMalloc> = larp_gpu::Counting(mimalloc::MiMalloc);
 
 /// The build's identity (`build.rs` `build_id`), kept in the executable as
-/// `VODKA-BUILD-ID:<id>;` for the release script to check and logged at start.
+/// `CEKCOKGG-BUILD-ID:<id>;` for the release script to check and logged at start.
 #[used]
-static BUILD_ID: &str = concat!("VODKA-BUILD-ID:", env!("VODKA_BUILD_ID"), ";");
+static BUILD_ID: &str = concat!("CEKCOKGG-BUILD-ID:", env!("CEKCOKGG_BUILD_ID"), ";");
 
 #[derive(Parser)]
 #[command(
-    name = "vodka",
+    name = "cekcokgg",
     version,
-    about = "VODKA — Run an Xbox Series title natively on Windows"
+    about = "cekcokGG (forked from VODKA) — Run an Xbox Series title natively on Windows"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -137,8 +137,8 @@ enum Command {
         /// Actually start the title. Without it, stop after binding.
         #[arg(long)]
         execute: bool,
-        /// The console model the title sees (device type, memory).
-        #[arg(long, value_enum, default_value_t = Console::SeriesX)]
+        /// The console model or profile the title sees (pc-optimized, series-s, series-x).
+        #[arg(long, value_enum, default_value_t = Console::PcOptimized)]
         console: Console,
         /// Target in MB for lowering texture and geometry category budgets,
         /// relative to the console's streaming pool. The native total pool
@@ -171,16 +171,17 @@ enum Unimplemented {
     Zero,
 }
 
-#[derive(Clone, Copy, ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum Console {
     SeriesX,
     SeriesS,
+    PcOptimized,
 }
 
 fn main() -> Result<()> {
     larp_core::logging::init();
     // Logs the whole marker so link-time optimisation cannot drop its text.
-    tracing::info!(build = std::hint::black_box(BUILD_ID), "vodka build");
+    tracing::info!(build = std::hint::black_box(BUILD_ID), "cekcokGG build");
     larp_tracy::thread_name("larp-main");
     larp_tracy::wait_for_profiler();
     let cli = Cli::parse();
@@ -235,7 +236,16 @@ fn main() -> Result<()> {
                 mods::start_ultrawide(exe.parent());
                 mods::load_mods();
             }
-            run::run(&exe, unimplemented, strict, execute, console, stream_budget, card_budget, &title_args)
+            run::run(run::RunOptions {
+                exe: &exe,
+                unimplemented,
+                strict,
+                execute,
+                console,
+                stream_budget,
+                card_budget,
+                title_args: &title_args,
+            })
         }
         Command::Config => show_config(),
         Command::Nvprofile => std::process::exit(larp_hle::nvprofile::command()),
@@ -268,4 +278,19 @@ pub(crate) fn default_paths(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
     let game = larp_core::Config::load()?.game_dir;
     anyhow::ensure!(game.is_some(), "no paths given and LARP_GAME_DIR is not set");
     Ok(game.into_iter().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_parses_pc_optimized_console_flag() {
+        let cli = Cli::try_parse_from(["cekcokgg", "run", "game.exe", "--console", "pc-optimized"])
+            .expect("pc-optimized should be accepted by --console");
+        let Command::Run { console, .. } = cli.command else {
+            panic!("expected Run subcommand");
+        };
+        assert_eq!(console, Console::PcOptimized);
+    }
 }

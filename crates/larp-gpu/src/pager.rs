@@ -418,7 +418,7 @@ impl Buddy {
         while at < pages {
             let order = (0..=MAX_ORDER as u32)
                 .rev()
-                .find(|&k| at % (1 << k) == 0 && at as u64 + (1u64 << k) <= pages as u64)
+                .find(|&k| at.is_multiple_of(1 << k) && at as u64 + (1u64 << k) <= pages as u64)
                 .unwrap_or(0);
             free[order as usize].insert(at);
             at += 1 << order;
@@ -485,16 +485,34 @@ struct State {
     kept: u32,
 }
 
+const ARENA_KEEP_DEFAULT_MB: u64 = 256;
+const ARENA_KEEP_LOW_RAM_MB: u64 = 96;
+const LOW_RAM_TOTAL_BYTES: u64 = 16 << 30;
+
+fn arena_keep_mb(override_val: Option<&str>, total_phys: Option<u64>, pc_optimized: bool) -> u64 {
+    if let Some(mb) = override_val.and_then(|v| v.trim().parse::<u64>().ok()) {
+        return mb;
+    }
+    if pc_optimized && total_phys.is_some_and(|b| b <= LOW_RAM_TOTAL_BYTES) {
+        ARENA_KEEP_LOW_RAM_MB
+    } else {
+        ARENA_KEEP_DEFAULT_MB
+    }
+}
+
 /// Up to this many arena pages given back stay committed instead of being
 /// decommitted (`VirtualFree`) and re-committed on the next allocation.
-/// Default 256 MB; set `LARP_ARENA_KEEP=0` to disable.
+/// Default 256 MB (or 96 MB under `PcOptimized` on `<= 16 GiB` RAM); set
+/// `LARP_ARENA_KEEP=0` to disable.
 fn keep_pages() -> u32 {
     static PAGES: OnceLock<u32> = OnceLock::new();
     *PAGES.get_or_init(|| {
-        let mb: u64 = std::env::var("LARP_ARENA_KEEP")
-            .ok()
-            .and_then(|v| v.trim().parse().ok())
-            .unwrap_or(256);
+        let override_val = std::env::var("LARP_ARENA_KEEP").ok();
+        let mb = arena_keep_mb(
+            override_val.as_deref(),
+            crate::host::total_physical_ram(),
+            crate::console::is_pc_optimized(),
+        );
         let pages = (mb.min(1 << 20) << 20) / PAGE as u64;
         if pages > 0 {
             tracing::info!(
@@ -820,7 +838,7 @@ impl State {
             return FreedSlots::default();
         };
         let slot = ((address - self.address(page)) / SLOT) as u32;
-        if n == 0 || slot + n > 16 || address % SLOT != 0 {
+        if n == 0 || slot + n > 16 || !address.is_multiple_of(SLOT) {
             breach(format_args!(
                 "{what}: {n} slots from {address:#x} do not lie in one small page; nothing is given back"
             ));
@@ -2017,5 +2035,18 @@ mod tests {
         assert_eq!(TEST_USED.load(Relaxed), 0);
         assert_all_waiters_zero();
         assert_eq!(BREACHES.load(Relaxed), breaches_before);
+    }
+
+    #[test]
+    fn pc_optimized_lowers_arena_keep_on_sixteen_gib_or_less_ram() {
+        const GIB: u64 = 1 << 30;
+        assert_eq!(arena_keep_mb(None, Some(16 * GIB), false), 256);
+        assert_eq!(arena_keep_mb(None, Some(16 * GIB), true), 96);
+        assert_eq!(arena_keep_mb(None, Some(15 * GIB), true), 96);
+        assert_eq!(arena_keep_mb(None, Some(32 * GIB), true), 256);
+        assert_eq!(arena_keep_mb(None, None, true), 256);
+        // Explicit LARP_ARENA_KEEP always takes precedence.
+        assert_eq!(arena_keep_mb(Some("0"), Some(16 * GIB), true), 0);
+        assert_eq!(arena_keep_mb(Some("512"), Some(16 * GIB), true), 512);
     }
 }

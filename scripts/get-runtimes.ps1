@@ -2,16 +2,16 @@
 .SYNOPSIS
 Downloads and verifies the Windows x64 runtimes from their publishers.
 .PARAMETER Destination
-Directory containing vodka.exe. Defaults to the parent of the scripts directory.
+Directory containing cekcokgg.exe. Defaults to the parent of the scripts directory.
 .PARAMETER Components
-Runtimes to install. Defaults to D3D12, DLSS, Streamline, MFG, FSR, and SDL3.
+Runtimes to install. Defaults to D3D12, DLSS, Streamline, MFG, FSR, XeSS, and SDL3.
 Use DLSSRR and DLSSINT8 to install the optional DLSS runtimes.
 .EXAMPLE
 .\scripts\get-runtimes.ps1 -Components D3D12,DLSS,Streamline,MFG,SDL3
 .EXAMPLE
 .\scripts\get-runtimes.ps1 -Components DLSSRR,DLSSINT8
 .EXAMPLE
-.\scripts\get-runtimes.ps1 -Destination F:\Games\larp-60fps -WhatIf
+.\scripts\get-runtimes.ps1 -Destination F:\Games\cekcokgg -WhatIf
 #>
 [CmdletBinding(SupportsShouldProcess)]
 param(
@@ -195,7 +195,7 @@ try {
         if (-not $PSCmdlet.ShouldProcess($folder, "Download and verify $($runtime.Label)")) { continue }
 
         $tempRoot = (Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).Path
-        $stage = Join-Path $tempRoot ('larp-runtimes-' + [guid]::NewGuid().ToString('N'))
+        $stage = Join-Path $tempRoot ('cekcokgg-runtimes-' + [guid]::NewGuid().ToString('N'))
         $zip = $null
         try {
             New-Item -ItemType Directory -Path $stage | Out-Null

@@ -719,7 +719,7 @@ extern "system" fn hook_update_overtime(allow_complete: u8) -> u8 {
 
         // Guard against 0/0 NaN if duration <= 0 or NaN.
         let mut dur_ms = get::<f32>(t.g(g.over_dur_ms));
-        if !(dur_ms > 0.0) {
+        if dur_ms.is_nan() || dur_ms <= 0.0 {
             dur_ms = 1.0;
             put::<f32>(t.g(g.over_dur_ms), dur_ms);
             put::<f32>(t.g(g.over_rem_ms), 0.0);
@@ -1144,10 +1144,10 @@ unsafe fn restore_code_bytes(target: usize, orig: &[u8]) {
     // SAFETY: mapped code verified readable at `target`; reading current bytes
     // lets `larp_loader::patch` restore `orig` through `VirtualProtect` + `FlushInstructionCache`.
     unsafe { core::ptr::copy_nonoverlapping(target as *const u8, current.as_mut_ptr(), orig.len()) };
-    if current != orig {
-        if let Err(e) = unsafe { larp_loader::patch(target, &current, orig) } {
-            tracing::error!("weather: rollback at {target:#x} failed: {e}");
-        }
+    if current != orig
+        && let Err(e) = unsafe { larp_loader::patch(target, &current, orig) }
+    {
+        tracing::error!("weather: rollback at {target:#x} failed: {e}");
     }
 }
 

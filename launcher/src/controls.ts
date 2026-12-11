@@ -19,10 +19,10 @@ export const pathFields: PathFieldMeta[] = [
   },
   {
     key: 'larpExe',
-    label: 'VODKA Core (vodka.exe)',
-    shortLabel: 'vodka.exe',
+    label: 'cekcokGG Core (cekcokgg.exe)',
+    shortLabel: 'cekcokgg.exe',
     ext: 'exe',
-    help: 'Path to vodka.exe',
+    help: 'Path to cekcokgg.exe',
   },
   {
     key: 'dataDir',
@@ -74,9 +74,10 @@ export const launchFields: LaunchFieldMeta[] = [
   {
     key: 'console',
     label: 'Console Profile',
-    description: 'Series S uses less VRAM and hits 60 FPS more easily; Series X uses higher console presets.',
+    description: 'PC-Optimized uses Series S base + adaptive CPU/VRAM shield + auto texture relief while preserving original RTGI visuals. Series S uses less VRAM; Series X uses higher console presets.',
     control: 'segmented',
     choices: [
+      ['pc-optimized', 'PC-Optimized (cekcokGG)'],
       ['series-s', 'Series S'],
       ['series-x', 'Series X'],
     ],
@@ -211,9 +212,9 @@ export const launchFields: LaunchFieldMeta[] = [
   {
     key: 'subrenderWorkers',
     label: 'Subrender Workers',
-    description: 'Command recording threads (valid range: 5–8; runtime clamps outside this range).',
+    description: 'Command recording threads. Auto lets cekcokGG pick the optimal count for your CPU (5 on ≤12 threads to preserve RAGE async compute, 8 on high-core CPUs); or override to 5–8.',
     control: 'select',
-    choices: pairChoices('5', '6', '7', '8'),
+    choices: [['0', 'Auto'], ...pairChoices('5', '6', '7', '8')],
   },
   {
     key: 'dlssPreset',

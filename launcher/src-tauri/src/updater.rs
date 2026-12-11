@@ -49,7 +49,7 @@ impl Source {
         }
     }
 }
-pub const ASSET_NAME: &str = "vodka-win64.zip";
+pub const ASSET_NAME: &str = "cekcokgg-win64.zip";
 pub const CHECKSUMS_NAME: &str = "SHA256SUMS.txt";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -204,7 +204,7 @@ fn http_client(timeout: Duration) -> Result<Client> {
     Client::builder()
         .connect_timeout(Duration::from_secs(15))
         .timeout(timeout)
-        .user_agent(format!("VODKA-Launcher/{CURRENT_VERSION}"))
+        .user_agent(format!("cekcokGG-Launcher/{CURRENT_VERSION}"))
         .build()
         .context("Creating HTTP client for updater")
 }
@@ -252,7 +252,7 @@ fn check_source(source: Source) -> Result<UpdateInfo> {
     let name = source.name();
     let response = request
         .send()
-        .with_context(|| format!("Checking {name} for VODKA updates"))?;
+        .with_context(|| format!("Checking {name} for cekcokGG updates"))?;
     ensure!(
         response.status().is_success(),
         "{name} returned HTTP {}",
@@ -321,7 +321,7 @@ fn download_verified_zip(
     let asset_url = info
         .asset_url
         .as_deref()
-        .context("Release is missing vodka-win64.zip")?;
+        .with_context(|| format!("Release is missing {ASSET_NAME}"))?;
     ensure!(
         allowed_update_url(asset_url),
         "Refusing download from an unknown host"
@@ -359,14 +359,14 @@ fn download_verified_zip(
     emit_progress(
         app,
         "downloading",
-        format!("Downloading VODKA v{}…", info.latest_version),
+        format!("Downloading cekcokGG v{}…", info.latest_version),
         0,
         info.asset_size,
     );
     let mut response = client
         .get(asset_url)
         .send()
-        .context("Downloading vodka-win64.zip")?;
+        .with_context(|| format!("Downloading {ASSET_NAME}"))?;
     ensure!(
         response.status().is_success(),
         "Update download returned HTTP {}",
@@ -403,7 +403,7 @@ fn download_verified_zip(
             emit_progress(
                 app,
                 "downloading",
-                format!("Downloading VODKA v{}…", info.latest_version),
+                format!("Downloading cekcokGG v{}…", info.latest_version),
                 downloaded,
                 total,
             );
@@ -450,7 +450,7 @@ fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
     let second = iter.next();
     match (first, second) {
         (
-            "vodka.exe" | "larp.exe" | "vodka-launcher.exe" | "LICENSE" | "README.md"
+            "cekcokgg.exe" | "vodka.exe" | "larp.exe" | "cekcokgg-launcher.exe" | "vodka-launcher.exe" | "LICENSE" | "README.md"
             | "CHANGELOG.md",
             None,
         ) => Some(clean),
@@ -478,7 +478,7 @@ fn write_atomic_file(dest: &Path, bytes: &[u8]) -> Result<()> {
             if dest.exists() {
                 fs::remove_file(dest).with_context(|| {
                     format!(
-                        "Could not replace {} — close VODKA / the game before updating",
+                        "Could not replace {} — close cekcokGG / the game before updating",
                         dest.display()
                     )
                 })?;
@@ -559,10 +559,10 @@ fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u
             "Archive member {} exceeded size limit",
             rel.display()
         );
-        if rel == Path::new("vodka-launcher.exe") {
+        if rel == Path::new("cekcokgg-launcher.exe") || rel == Path::new("vodka-launcher.exe") {
             launcher_bytes = Some(bytes);
         } else {
-            if rel == Path::new("vodka.exe") {
+            if rel == Path::new("cekcokgg.exe") || rel == Path::new("vodka.exe") {
                 installed_vodka_exe = true;
             }
             entries.push((rel, bytes));
@@ -571,21 +571,27 @@ fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u
 
     ensure!(
         !entries.is_empty() || launcher_bytes.is_some(),
-        "Downloaded release archive contained no VODKA files"
+        "Downloaded release archive contained no cekcokGG files"
     );
 
-    // Replace vodka.exe first so if an external game process holds a lock we abort cleanly
-    // before touching shader-replace/ or the launcher executable.
-    entries.sort_by_key(|(rel, _)| if rel == Path::new("vodka.exe") { 0 } else { 1 });
+    // Replace cekcokgg.exe (or legacy vodka.exe) first so if an external game process holds a lock
+    // we abort cleanly before touching shader-replace/ or the launcher executable.
+    entries.sort_by_key(|(rel, _)| {
+        if rel == Path::new("cekcokgg.exe") || rel == Path::new("vodka.exe") {
+            0
+        } else {
+            1
+        }
+    });
 
     // Track shipped shader-replace/ files so retired .dxil/.views files left over from
     // older releases are pruned once the new release is written.
     let mut new_shader_files = std::collections::HashSet::new();
     for (rel, bytes) in entries {
-        if let Ok(inner) = rel.strip_prefix("shader-replace") {
-            if let Some(name) = inner.file_name() {
-                new_shader_files.insert(name.to_ascii_lowercase());
-            }
+        if let Ok(inner) = rel.strip_prefix("shader-replace")
+            && let Some(name) = inner.file_name()
+        {
+            new_shader_files.insert(name.to_ascii_lowercase());
         }
         let dest = install_dir.join(&rel);
         write_atomic_file(&dest, &bytes)?;
@@ -611,7 +617,7 @@ fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u
 pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path) -> Result<UpdateInfo> {
     let info = check()?;
     if !info.update_available {
-        bail!("VODKA v{} is already up to date", info.current_version);
+        bail!("cekcokGG v{} is already up to date", info.current_version);
     }
 
     let current_exe = std::env::current_exe().context("Locating current launcher executable")?;
@@ -620,12 +626,12 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path) -> Res
             .parent()
             .map(Path::to_owned)
             .or_else(|| current_exe.parent().map(Path::to_owned))
-            .context("Could not determine VODKA install directory")?
+            .context("Could not determine cekcokGG install directory")?
     } else {
         current_exe
             .parent()
             .map(Path::to_owned)
-            .context("Could not determine VODKA install directory")?
+            .context("Could not determine cekcokGG install directory")?
     };
 
     let client = http_client(Duration::from_secs(300))?;
@@ -650,32 +656,36 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path) -> Res
     emit_progress(
         app,
         "installing",
-        format!("Installing VODKA v{}…", info.latest_version),
+        format!("Installing cekcokGG v{}…", info.latest_version),
         0,
         None,
     );
     let archive_file = temp.reopen().context("Reopening downloaded update archive")?;
-    let (launcher_bytes, installed_vodka_exe) = apply_archive(archive_file, &install_dir)?;
+    let (launcher_bytes, installed_core_exe) = apply_archive(archive_file, &install_dir)?;
     drop(temp);
 
-    // Migrate saved launcher-config.json from legacy larp.exe -> vodka.exe if applicable.
-    if installed_vodka_exe {
-        if let Ok(mut cfg) = Config::load(base) {
-            if crate::config::migrate_core_exe(&mut cfg.paths, Some(&install_dir)) {
-                let _ = cfg.save(base);
-            }
+    // Migrate saved launcher-config.json from legacy larp.exe / vodka.exe -> cekcokgg.exe if applicable.
+    if installed_core_exe {
+        if let Ok(mut cfg) = Config::load(base)
+            && crate::config::migrate_core_exe(&mut cfg.paths, Some(&install_dir))
+        {
+            let _ = cfg.save(base);
         }
-        // Best-effort cleanup of stale larp.exe when vodka.exe is now installed alongside it.
-        let legacy = install_dir.join("larp.exe");
-        if legacy.is_file() && install_dir.join("vodka.exe").is_file() {
-            let _ = fs::remove_file(&legacy);
+        // Best-effort cleanup of stale legacy core binaries when cekcokgg.exe is installed alongside them.
+        if install_dir.join("cekcokgg.exe").is_file() {
+            for stale in ["larp.exe", "vodka.exe"] {
+                let legacy = install_dir.join(stale);
+                if legacy.is_file() {
+                    let _ = fs::remove_file(&legacy);
+                }
+            }
         }
     }
 
     let mut relaunch_target = current_exe.clone();
     if let Some(new_launcher) = launcher_bytes {
         self_replace_executable(&current_exe, &new_launcher)?;
-        let canonical_launcher = install_dir.join("vodka-launcher.exe");
+        let canonical_launcher = install_dir.join("cekcokgg-launcher.exe");
         if canonical_launcher != current_exe {
             let _ = write_atomic_file(&canonical_launcher, &new_launcher);
             relaunch_target = canonical_launcher;
@@ -685,7 +695,7 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path) -> Res
     emit_progress(
         app,
         "restarting",
-        format!("Updated to v{} — restarting VODKA…", info.latest_version),
+        format!("Updated to v{} — restarting cekcokGG…", info.latest_version),
         0,
         None,
     );
@@ -717,11 +727,14 @@ mod tests {
     #[test]
     fn parses_sha256sums_lines() {
         let hash = "6d8e088e9e26c112fccf49f4655b974637f537947412da59fe8942ec71a720ae";
-        let text = format!("# release sums\n{hash}  vodka-win64.zip\n");
+        let text = format!("# release sums\n{hash}  {ASSET_NAME}\n");
         assert_eq!(parse_checksum(&text, ASSET_NAME).as_deref(), Some(hash));
-        let star = format!("{} *dist/vodka-win64.zip\n", hash.to_uppercase());
+        let star = format!("{} *dist/{ASSET_NAME}\n", hash.to_uppercase());
         assert_eq!(parse_checksum(&star, ASSET_NAME).as_deref(), Some(hash));
-        assert_eq!(parse_checksum("badhash  vodka-win64.zip", ASSET_NAME), None);
+        assert_eq!(
+            parse_checksum(&format!("badhash  {ASSET_NAME}"), ASSET_NAME),
+            None
+        );
     }
 
     #[test]
@@ -737,9 +750,9 @@ mod tests {
             let f = File::create(&zip_path).unwrap();
             let mut zw = zip::ZipWriter::new(f);
             let opts = SimpleFileOptions::default();
-            zw.start_file("vodka.exe", opts).unwrap();
-            zw.write_all(b"NEW-VODKA-CORE").unwrap();
-            zw.start_file("vodka-launcher.exe", opts).unwrap();
+            zw.start_file("cekcokgg.exe", opts).unwrap();
+            zw.write_all(b"NEW-CEKCOKGG-CORE").unwrap();
+            zw.start_file("cekcokgg-launcher.exe", opts).unwrap();
             zw.write_all(b"NEW-LAUNCHER").unwrap();
             zw.start_file("shader-replace/0123456789abcdef.pixel.dxil", opts)
                 .unwrap();
@@ -752,11 +765,14 @@ mod tests {
             zw.finish().unwrap();
         }
 
-        let (launcher, installed_vodka) =
+        let (launcher, installed_core) =
             apply_archive(File::open(&zip_path).unwrap(), dir.path()).unwrap();
-        assert!(installed_vodka);
+        assert!(installed_core);
         assert_eq!(launcher.as_deref(), Some(b"NEW-LAUNCHER".as_slice()));
-        assert_eq!(fs::read(dir.path().join("vodka.exe")).unwrap(), b"NEW-VODKA-CORE");
+        assert_eq!(
+            fs::read(dir.path().join("cekcokgg.exe")).unwrap(),
+            b"NEW-CEKCOKGG-CORE"
+        );
         assert_eq!(
             fs::read(dir.path().join("shader-replace/0123456789abcdef.pixel.dxil")).unwrap(),
             b"SHADER"

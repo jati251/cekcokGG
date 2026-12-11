@@ -590,6 +590,17 @@ pub(crate) fn long_ago(moment: u64, ms: u64, frames: u64) -> bool {
     (now >> 32).saturating_sub(moment >> 32) >= frames && tenths * 100 >= ms
 }
 
+/// Total installed physical RAM on the host in bytes, from `GlobalMemoryStatusEx`.
+pub(crate) fn total_physical_ram() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    // SAFETY: plain data the call fills in.
+    let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    // SAFETY: a sized structure.
+    let ok = unsafe { GlobalMemoryStatusEx(&mut m) } != 0;
+    (ok && m.ullTotalPhys > 0).then_some(m.ullTotalPhys)
+}
+
 /// Available physical RAM on the host in bytes, from `GlobalMemoryStatusEx`.
 pub(crate) fn available_physical_ram() -> Option<u64> {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
@@ -3272,7 +3283,6 @@ impl HeapScatter {
 /// card's memory off (`make_card_work`).
 /// shortcut: the final mixing is not one-to-one, so a change in one thread's
 /// steps changes its hash before that mixing, not certainly after it.
-
 pub(crate) const CARD_COMPARE_WIDE: &str = r#"
 cbuffer Span : register(b0) {
     uint first;
@@ -5842,8 +5852,8 @@ fn avrt_fns() -> Option<&'static AvrtFns> {
             let set_sym = GetProcAddress(module, s!("AvSetMmThreadCharacteristicsW"))?;
             let revert_sym = GetProcAddress(module, s!("AvRevertMmThreadCharacteristics"))?;
             Some(AvrtFns {
-                set: std::mem::transmute::<_, AvSetMmThreadCharacteristicsWFn>(set_sym),
-                revert: std::mem::transmute::<_, AvRevertMmThreadCharacteristicsFn>(revert_sym),
+                set: std::mem::transmute::<unsafe extern "system" fn() -> isize, AvSetMmThreadCharacteristicsWFn>(set_sym),
+                revert: std::mem::transmute::<unsafe extern "system" fn() -> isize, AvRevertMmThreadCharacteristicsFn>(revert_sym),
             })
         }
     })
@@ -9921,6 +9931,7 @@ impl Host {
     /// queue `queue` (the graphics queue without `late`), behind the flights
     /// `after` names, and what is to be done once they have run comes back
     /// with the submission lock still held.
+    #[allow(clippy::too_many_arguments)]
     fn submit<'a>(
         &'a self,
         runs: &[&HostList],
@@ -13151,7 +13162,7 @@ impl Batch {
             }
             #[cfg(not(feature = "diagnostics"))]
             {
-                let items: Vec<_> = self.refreshes.drain(..).collect();
+                let items = std::mem::take(&mut self.refreshes);
                 crate::shadow::wide_for_each(items, Self::update);
             }
             let summed = PREPARING[0].load(Ordering::Relaxed).saturating_sub(before);
@@ -14524,10 +14535,10 @@ impl Host {
             };
             to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
             list.CopyResource(&back, texture);
-            if xefg {
-                if let Some(inputs) = crate::xefg::tag(list, texture, D3D12_RESOURCE_STATE_COPY_SOURCE, [width, height]) {
-                    copy.hold(Box::new(inputs));
-                }
+            if xefg
+                && let Some(inputs) = crate::xefg::tag(list, texture, D3D12_RESOURCE_STATE_COPY_SOURCE, [width, height])
+            {
+                copy.hold(Box::new(inputs));
             }
             if drawn {
                 to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -14626,10 +14637,10 @@ impl Host {
             let mut factory: IDXGIFactory2 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
             // Intel's XeSS frame generation swap chain when requested (`LARP_XESS_FG=2..4`);
             // otherwise Streamline's factory proxy, else our plain swap chain.
-            if !crate::xefg::on() {
-                if let Some(proxy) = crate::streamline::upgrade_factory(&factory) {
-                    factory = proxy;
-                }
+            if !crate::xefg::on()
+                && let Some(proxy) = crate::streamline::upgrade_factory(&factory)
+            {
+                factory = proxy;
             }
             // Presents that the screen's refresh does not hold, where the
             // system has them ([`TEARING`]).
@@ -15452,10 +15463,10 @@ fn startup_borderless(asked: u8, env_mode: Option<&str>) -> bool {
     match asked {
         ASKED_WINDOWED => false,
         ASKED_BORDERLESS => true,
-        _ => match env_mode.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-            Some("windowed" | "window" | "0") => false,
-            _ => true,
-        },
+        _ => !matches!(
+            env_mode.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+            Some("windowed" | "window" | "0")
+        ),
     }
 }
 
@@ -16040,7 +16051,7 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
             CLASS,
-            w!("larp"),
+            w!("cekcokGG"),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,

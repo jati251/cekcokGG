@@ -228,10 +228,12 @@ fn load() -> Result<Api, String> {
         unsafe { GetProcAddress(m, name.as_ptr().cast()) }.map(|f| f as usize).ok_or_else(|| format!("no {}", name.to_string_lossy()))
     };
     macro_rules! f {
-        ($m:expr, $n:literal) => {
+        ($m:expr, $n:literal) => {{
             // SAFETY: the SDK's export of the field's signature.
-            unsafe { std::mem::transmute::<usize, _>(find($m, $n)?) }
-        };
+            #[allow(clippy::missing_transmute_annotations)]
+            let fp = unsafe { std::mem::transmute::<usize, _>(find($m, $n)?) };
+            fp
+        }};
     }
     let mut v = Version::default();
     let get_version: unsafe extern "C" fn(*mut Version) -> i32 = f!(fg, c"xefgSwapChainGetVersion");

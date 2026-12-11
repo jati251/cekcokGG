@@ -7,16 +7,16 @@ body:
       value: |
         Thanks for reporting! Reports with **logs and specs** get fixed far faster; without them we usually can't do anything.
 
-        **Before you post:** update to the latest VODKA (launcher sidebar → Check updates) and open **PC Setup** in the launcher; it fixes the most common causes of crashes (pagefile, NVIDIA profile, GPU choice).
+        **Before you post:** update to the latest cekcokGG release and open **PC Setup** in the launcher; it fixes the most common causes of crashes (pagefile, NVIDIA profile, GPU choice).
 
-        VODKA is **NVIDIA only**. On AMD, please use [LarpCity's AMD build](https://github.com/larpcity/larp/releases).
+        cekcokGG is **NVIDIA only**. On AMD, please use [LarpCity's AMD build](https://github.com/larpcity/larp/releases).
 
   - type: input
     id: version
     attributes:
-      label: VODKA version
+      label: cekcokGG version
       description: Shown at the bottom of the launcher sidebar.
-      placeholder: v0.4.13
+      placeholder: v0.5.5
     validations:
       required: true
 
@@ -121,7 +121,7 @@ body:
     attributes:
       label: Checks
       options:
-        - label: I'm on the latest VODKA version.
+        - label: I'm on the latest cekcokGG version.
           required: true
         - label: I opened PC Setup and applied the recommended fixes (or say below why not).
           required: false

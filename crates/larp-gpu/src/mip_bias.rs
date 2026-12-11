@@ -71,10 +71,26 @@ pub(crate) fn parse(value: &str) -> Mode {
     }
 }
 
+/// Resolves the active mode from an explicit `LARP_MIP_BIAS` value, or defaults
+/// to `AutoSoft` under `PcOptimized` (sharper upscaled textures without `Auto`
+/// shimmer) and `Off` otherwise.
+fn mode_for(env_val: Option<&str>, pc_optimized: bool) -> Mode {
+    match env_val {
+        Some(v) => parse(v),
+        None => {
+            if pc_optimized {
+                Mode::AutoSoft
+            } else {
+                Mode::Off
+            }
+        }
+    }
+}
+
 /// The mode configured by `LARP_MIP_BIAS` at startup.
 fn mode() -> Mode {
     static MODE: OnceLock<Mode> = OnceLock::new();
-    *MODE.get_or_init(|| std::env::var(SWITCH).map_or(Mode::Off, |v| parse(&v)))
+    *MODE.get_or_init(|| mode_for(std::env::var(SWITCH).ok().as_deref(), crate::console::is_pc_optimized()))
 }
 
 /// Updates the render-to-display width ratio used by `LARP_MIP_BIAS=auto`
@@ -385,5 +401,16 @@ mod tests {
         assert_eq!(render_ratio(), Some(0.5));
         set_scale(None);
         assert_eq!(render_ratio(), None);
+    }
+
+    #[test]
+    fn pc_optimized_defaults_mip_bias_to_auto_soft_when_unset() {
+        assert_eq!(mode_for(None, false), Mode::Off);
+        assert_eq!(mode_for(None, true), Mode::AutoSoft);
+        // Explicit env overrides always win.
+        assert_eq!(mode_for(Some("off"), true), Mode::Off);
+        assert_eq!(mode_for(Some(""), true), Mode::Off);
+        assert_eq!(mode_for(Some("auto"), true), Mode::Auto);
+        assert_eq!(mode_for(Some("-0.5"), true), Mode::Offset(-0.5));
     }
 }
