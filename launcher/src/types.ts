@@ -45,6 +45,7 @@ export interface LaunchOptions {
   rt: string
   vrs: string
   rtLite: boolean
+  turbo: boolean
   mipBias: number | null
   subrenderWorkers: number
   lazyPipelines: boolean

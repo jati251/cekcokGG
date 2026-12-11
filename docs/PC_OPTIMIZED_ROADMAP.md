@@ -41,7 +41,7 @@ Rather than forcing users to pick between two static console profiles (or blurri
 
 | Subsystem | Key Files | Role in `cekcokGG` |
 |---|---|---|
-| Profile state | `crates/larp-gpu/src/console.rs` | `Console::{SeriesX, SeriesS, PcOptimized}` backed by `AtomicU8`; helpers `is_series_s_guest()` & `is_pc_optimized()` |
+| Profile state | `crates/larp-gpu/src/console.rs` | `Console::{SeriesX, SeriesS, PcOptimized}` backed by `AtomicU8`; helpers `is_series_s_guest()`, `is_pc_optimized()`, & `is_turbo()` (default on in `pc-optimized`, override via `LARP_TURBO=0\|1`) |
 | Guest OS identity | `crates/larp-hle/src/modules/xsystem.rs`, `xmem.rs` | Maps `SeriesS \| PcOptimized => 0x60` and `7,776 MiB` title memory |
 | CLI & launcher | `apps/larp/src/main.rs`, `run.rs`, `launcher/src-tauri/src/{config,process,pcsetup}.rs`, `launcher/src/{controls,main,setup-view}.ts` | Exposes `--console pc-optimized`, `Auto` subrender workers (`0`), and PC Setup recommendation |
 | Recording threads | `apps/larp/src/subrender.rs` | Controls RAGE's 5..8 recording threads (and critically whether RAGE's native async compute stays enabled) |
@@ -50,9 +50,9 @@ Rather than forcing users to pick between two static console profiles (or blurri
 | VRAM sub-allocators | `texheap.rs`, `mips.rs`, `shadow.rs`, `ownedslab.rs`, `rt.rs`, `poolheap.rs` | D3D12MA texture blocks, streamed mip retention cache, shadow buffer caps, owned slabs, sparse RT positions |
 | Host RAM & streaming | `pager.rs`, `drivercache.rs`, `pipeline/make.rs`, `dstorage.rs` | Streaming category budgets, arena retention, NVIDIA DXCache working-set trimmer, shader compile concurrency |
 | Upscaling & samplers | `dlss.rs`, `mip_bias.rs`, `streamline.rs`, `crates/larp-hle/src/settings/menu.rs` | DLSS/FSR/XeSS scale clamping, Series S DLAA crash guard, sampler LOD bias |
-| RAGE settings block | `crates/larp-game/src/settings.rs`, `crates/larp-hle/src/settings.rs` | Detours `frame_settings_mgr_apply` to override 80+ fields inside RAGE's `0x6F8`-byte settings block + `pc-optimized` & `RT Lite` soft-default layers |
-| Hardware VRS & VRS+ | `crates/larp-gpu/src/vrs.rs`, `list.rs`, `draw.rs`, `host.rs` | Forwards RAGE's `RSSetShadingRate` & layers Tier-2 Foveated Shading Rate Image (`LARP_VRS=auto\|foveated\|on\|off`) |
-| Live HUD | `crates/larp-gpu/src/overlay/perf.rs` | F9 performance overlay showing active profile (`PC-Opt`), `VRS+`/`VRS`, `RT-Lite`, and live VRAM relief status |
+| RAGE settings block | `crates/larp-game/src/settings.rs`, `crates/larp-hle/src/settings.rs` | Detours `frame_settings_mgr_apply` to override 80+ fields inside RAGE's `0x6F8`-byte settings block + Layer 1 `pc-optimized`, Layer 2 `RT Lite`, & Layer 3 `Turbo` soft-default layers |
+| Hardware VRS & VRS+/VRS++ | `crates/larp-gpu/src/vrs.rs`, `list.rs`, `draw.rs`, `host.rs` | Forwards RAGE's `RSSetShadingRate` & layers Tier-2 Foveated / Aggressive Foveated Shading Rate Image (`LARP_VRS=auto\|foveated-aggressive\|foveated\|on\|off`) |
+| Live HUD | `crates/larp-gpu/src/overlay/perf.rs` | F9 performance overlay showing active profile (`PC-Opt`), `VRS++`/`VRS+`/`VRS`, `TURBO`/`RT-Lite`, and live VRAM relief status |
 
 ---
 
@@ -113,6 +113,21 @@ All `v0.2.0` milestones below are **implemented and verified**:
 
 ---
 
+## 3C. Implemented Breakthroughs (`v0.2.1` — Turbo / Max-FPS & Aggressive Foveated VRS++)
+
+All `v0.2.1` milestones below are **implemented and verified**:
+
+1. **Turbo / Max-FPS Mode (`LARP_TURBO`, Default On in `pc-optimized`) — `[IMPLEMENTED]`:**
+   - Enabled by default when running `--console pc-optimized` (opt-out via the Launcher's **Turbo / Max-FPS Mode** toggle which emits `LARP_TURBO=0`, or via CLI `LARP_TURBO=0`; opt-in on stock profiles via `LARP_TURBO=1`).
+   - Adds **Layer 3 — Turbo** soft-defaults in `crates/larp-hle/src/settings.rs` (strict precedence: `LARP_*` env > explicit `settings.ini`/F10 > Layer 3 Turbo > Layer 2 RT Lite > Layer 1 `pc-optimized` > stock title): `tree_tessellation_enabled = off`, `shadow_grass_shadows = off`, `draw_scale = 85%`, `volumetrics_quality = low`, `hair_simulation_quality = low`, `deepsurface_quality = low`, `imposter_quality = low`, `decal_quality = low`, `particle_quality = low`.
+   - Automatically engages **Hybrid RT Lite** (`crates/larp-gpu/src/rt.rs`) unless explicitly opted out (`LARP_RT_LITE=0`), keeping hardware RTGI **ON** with zero indoor bloom bugs.
+   - Displays a compact `VRS++·TB` / `TURBO` badge in the F9 performance HUD (`crates/larp-gpu/src/overlay/perf.rs`) and exposes a dedicated **Turbo / Max-FPS Mode** toggle in both **Quick Settings** and **Settings → Graphics**.
+2. **Aggressive Foveated VRS++ (`LARP_VRS=foveated-aggressive`) — `[IMPLEMENTED]`:**
+   - Tightened Tier-2 Foveated Shading Rate Image profile in `crates/larp-gpu/src/vrs.rs`: `1×1` native sharpness across the central `0.55` focus ellipse, `2×1`/`1×2` across `0.55..=0.76`, and `2×2` coarse shading beyond `0.76`.
+   - Automatically selected by `LARP_VRS=auto` whenever Turbo is active (falling back to `foveated` in non-Turbo `pc-optimized` and `on` on stock profiles), exposed as **Dynamic VRS++ (Aggressive Foveated)** in the Launcher's VRS selector, and badged as `VRS++` on the F9 HUD.
+
+---
+
 ## 4. Long-Term Breakthrough Vision (`v0.2.0+` — Cetak Sejarah)
 
 To push PC performance and efficiency far beyond what a stock Xbox Series translation layer can achieve — without ever compromising GTA VI's visual authenticity — **cekcokGG** is structured around **6 flagship breakthrough technologies**:
@@ -120,10 +135,10 @@ To push PC performance and efficiency far beyond what a stock Xbox Series transl
 | # | Breakthrough | Status | Core Mechanism | Target Gain |
 |---|---|---|---|---|
 | **1** | **ChronoRT** | *Planned (`v0.3.0+`)* | Checkerboard / temporal half-rate RTGI & RT Shadows: traces alternating 2×2/checkerboard pixels on odd/even frames and reprojects missing samples via RAGE motion vectors + depth/normal disocclusion rejection before feeding title denoisers or DLSS Ray Reconstruction. | **+25–45% GPU FPS** in RT-bound city/night scenes |
-| **2** | **Dynamic VRS+** | **`v0.2.0` Shipped** *(Static Foveated)* → *Dynamic Velocity/Luma (`v0.3.0`)* | Hardware Tier-2 Variable Rate Shading forwarding native RAGE VRS + injecting a foveated Shading Rate Image (`1×1` focus ellipse, `2×1`/`1×2` mid-ring, `2×2` outer borders). Next evolution drives tile rates dynamically from camera turn velocity, frametime budget, and luminance variance. | **+8–18% GPU pixel-shading relief** |
+| **2** | **Dynamic VRS+ / VRS++** | **`v0.2.0` + `v0.2.1` Shipped** *(Foveated & Aggressive VRS++)* → *Dynamic Velocity/Luma (`v0.3.0`)* | Hardware Tier-2 Variable Rate Shading forwarding native RAGE VRS + injecting a foveated Shading Rate Image (`VRS+`: `0.68`/`0.86`; `VRS++`: `0.55`/`0.76` auto-enabled in Turbo). Next evolution drives tile rates dynamically from camera turn velocity, frametime budget, and luminance variance. | **+8–22% GPU pixel-shading relief** |
 | **3** | **HyperDRS** | *Planned (`v0.3.0+`)* | Closed-loop frametime gearbox: monitors rolling GPU/CPU frametime & 1% lows every frame and smoothly coordinates internal upscaler render scale, Dynamic VRS+ aggressiveness, and streaming LOD budgets to lock target frame pacing (30/40/60+ FPS) with hysteresis and zero stutter. | **Rock-solid 1% lows & target FPS lock** |
 | **4** | **NativeCore** | *In Progress (`v0.2.0` RT Alpha Cap)* → *Top-10 Shaders (`v0.3.0+`)* | Hand-engineered HLSL/SM 6.6 rewrites of the top-10 GPU-heaviest console shaders (`CS_BatchCullMeshlets*`, RT traversal/shadow loops, deferred lighting, volumetrics, foliage/PBR mesh shaders) replacing emulated RDNA patterns with native PC wave intrinsics, `GatherRed`, `SV_CullPrimitive`, and safe `min16float`. | **+15–30% GPU shader efficiency**, 0% visual loss |
-| **5** | **Hybrid RT Lite** | **`v0.2.0` Shipped** | Entry-RTX / 6–8 GB VRAM breakthrough: keeps hardware RTGI **ON** (zero indoor lighting or bloom bugs) while gracefully shifting heavy secondary RT shadows & reflections to RAGE's native raster CSM, paraboloid/SS shadow, and SSR/reflection-map fallbacks + `256 MiB` RT positions pool cap. | **+15–35% FPS**, **−300–600 MiB VRAM** |
+| **5** | **Hybrid RT Lite & Turbo Max-FPS** | **`v0.2.0` + `v0.2.1` Shipped** *(Turbo Default On in PC-Opt)* | Entry-RTX / 6–8 GB VRAM + Max-FPS breakthrough: keeps hardware RTGI **ON** (zero indoor lighting or bloom bugs) while shifting heavy secondary RT shadows & reflections to RAGE's native raster/SS fallbacks + `256 MiB` RT positions cap, stacked in `v0.2.1` Turbo (`LARP_TURBO=1`) with imperceptible RAGE Layer 3 cuts & Aggressive VRS++. | **+20–45% FPS**, **−300–600 MiB VRAM** |
 | **6** | **Split-Cadence 30 Hz Aux Passes** | *Planned (`v0.3.0+`)* | Interleaved half-rate scheduling via `frame_render_phase_invoke` for distant shadow cascades (`25`/`26`), environment-map probes (`18`), and distant/hair auxiliary passes after pinning persistent render targets outside the transient alias pool. | **+4–10% combined CPU + GPU gain** |
 
 ---

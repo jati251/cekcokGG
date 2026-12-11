@@ -1,12 +1,17 @@
-//! Hardware Variable Rate Shading (VRS) forwarding and cekcokGG Dynamic Foveated VRS+.
+//! Hardware Variable Rate Shading (VRS) forwarding and cekcokGG Dynamic Foveated VRS+/VRS++.
 //!
 //! Controlled by `LARP_VRS`:
 //! - `off`: disabled completely (zero D3D12 VRS calls).
 //! - `on`: forwards RAGE's native `RSSetShadingRate` (Tier 1 / Tier 2 base rate).
 //! - `foveated`: forwards native VRS and applies a Tier-2 foveated `R8_UINT`
-//!   Shading Rate Image (`1x1` center ellipse, `2x1`/`1x2` mid-ring, `2x2` outer
-//!   periphery) on eligible full-resolution color render targets.
-//! - `auto` / unset: `foveated` when `console::is_pc_optimized()`, else `on`.
+//!   Shading Rate Image (`1x1` center ellipse `<= 0.68`, `2x1`/`1x2` mid-ring
+//!   `0.68..=0.86`, `2x2` outer periphery `> 0.86`) on eligible full-resolution
+//!   color render targets.
+//! - `foveated-aggressive` / `turbo`: tighter Tier-2 foveated Shading Rate Image
+//!   (`VRS++`: `1x1` center ellipse `<= 0.55`, `2x1`/`1x2` mid-ring `0.55..=0.76`,
+//!   `2x2` outer periphery `> 0.76`).
+//! - `auto` / unset: `foveated-aggressive` when `console::is_turbo()`, else
+//!   `foveated` when `console::is_pc_optimized()`, else `on`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -39,6 +44,10 @@ const FOVEA_INNER_RADIUS: f32 = 0.68;
 /// Mid-periphery ring outer radius: `2x1` horizontally on left/right edges,
 /// `1x2` vertically on top/bottom edges. Beyond this radius uses `2x2`.
 const FOVEA_MID_RADIUS: f32 = 0.86;
+/// Aggressive Turbo (`VRS++`) inner sharp `1x1` focus ellipse radius.
+const FOVEA_AGGRESSIVE_INNER_RADIUS: f32 = 0.55;
+/// Aggressive Turbo (`VRS++`) mid-periphery ring outer radius (`2x1`/`1x2`; `> 0.76` uses `2x2`).
+const FOVEA_AGGRESSIVE_MID_RADIUS: f32 = 0.76;
 
 /// Resolved VRS mode for the current run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,15 +58,27 @@ pub enum Mode {
     On,
     /// Native VRS forwarding + cekcokGG Tier-2 Foveated Shading Rate Image (`LARP_VRS=foveated`).
     Foveated,
+    /// Native VRS forwarding + tighter Turbo Tier-2 Foveated Shading Rate Image (`LARP_VRS=foveated-aggressive|turbo`).
+    FoveatedAggressive,
 }
 
-/// Raw `LARP_VRS` environment setting before resolving `Auto` against `console::is_pc_optimized()`.
+impl Mode {
+    /// True when a Tier-2 foveated Shading Rate Image mode (`Foveated` or `FoveatedAggressive`) is active.
+    #[inline]
+    pub const fn is_foveated(self) -> bool {
+        matches!(self, Mode::Foveated | Mode::FoveatedAggressive)
+    }
+}
+
+/// Raw `LARP_VRS` environment setting before resolving `Auto` against
+/// `console::is_turbo()` and `console::is_pc_optimized()`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Asked {
     Auto,
     Off,
     On,
     Foveated,
+    FoveatedAggressive,
 }
 
 /// Cached host GPU VRS capabilities from `D3D12_FEATURE_D3D12_OPTIONS6`.
@@ -82,6 +103,7 @@ pub(crate) struct FoveatedImage {
     pub(crate) tiles_x: u32,
     pub(crate) tiles_y: u32,
     pub(crate) tile_size: u32,
+    pub(crate) mode: Mode,
 }
 
 // SAFETY: `ID3D12Resource` and `IUnknown` are free-threaded COM interfaces; the
@@ -118,6 +140,13 @@ fn parse_asked(raw: Option<&str>) -> Asked {
     {
         return Asked::On;
     }
+    if trimmed.eq_ignore_ascii_case("foveated-aggressive")
+        || trimmed.eq_ignore_ascii_case("foveated_aggressive")
+        || trimmed.eq_ignore_ascii_case("turbo")
+        || trimmed.eq_ignore_ascii_case("vrs++")
+    {
+        return Asked::FoveatedAggressive;
+    }
     if trimmed.eq_ignore_ascii_case("foveated")
         || trimmed.eq_ignore_ascii_case("vrs+")
         || trimmed.eq_ignore_ascii_case("tier2")
@@ -129,15 +158,19 @@ fn parse_asked(raw: Option<&str>) -> Asked {
     Asked::Auto
 }
 
-/// Parses `LARP_VRS` (`"auto"` / unset, `"foveated"`, `"on"`, `"off"`) given
-/// whether `Console::PcOptimized` is active.
-pub fn parse_mode(raw: Option<&str>, pc_optimized: bool) -> Mode {
+/// Parses `LARP_VRS` (`"auto"` / unset, `"foveated-aggressive"` / `"turbo"`,
+/// `"foveated"`, `"on"`, `"off"`) given whether `Console::PcOptimized` and
+/// Turbo mode are active.
+pub fn parse_mode(raw: Option<&str>, pc_optimized: bool, turbo: bool) -> Mode {
     match parse_asked(raw) {
         Asked::Off => Mode::Off,
         Asked::On => Mode::On,
         Asked::Foveated => Mode::Foveated,
+        Asked::FoveatedAggressive => Mode::FoveatedAggressive,
         Asked::Auto => {
-            if pc_optimized {
+            if turbo {
+                Mode::FoveatedAggressive
+            } else if pc_optimized {
                 Mode::Foveated
             } else {
                 Mode::On
@@ -158,8 +191,11 @@ pub fn mode() -> Mode {
         Asked::Off => Mode::Off,
         Asked::On => Mode::On,
         Asked::Foveated => Mode::Foveated,
+        Asked::FoveatedAggressive => Mode::FoveatedAggressive,
         Asked::Auto => {
-            if crate::console::is_pc_optimized() {
+            if crate::console::is_turbo() {
+                Mode::FoveatedAggressive
+            } else if crate::console::is_pc_optimized() {
                 Mode::Foveated
             } else {
                 Mode::On
@@ -188,10 +224,20 @@ pub const fn label_for(mode: Mode, caps: Caps) -> Option<&'static str> {
                 None
             }
         }
+        Mode::FoveatedAggressive => {
+            if caps.tier >= 2 && caps.tile_size > 0 {
+                Some("VRS++")
+            } else if caps.tier >= 1 {
+                Some("VRS")
+            } else {
+                None
+            }
+        }
     }
 }
 
 /// Compact indicator label for HUD/telemetry:
+/// - `Some("VRS++")` when Tier-2 Aggressive Foveated VRS++ (Turbo) is active
 /// - `Some("VRS+")` when Tier-2 Dynamic Foveated VRS+ is active
 /// - `Some("VRS")` when Tier-1 / native VRS forwarding is active
 /// - `None` when disabled or unsupported by the host GPU
@@ -245,10 +291,10 @@ pub(crate) fn caps(host: &Host) -> Caps {
     })
 }
 
-/// True when Tier-2 foveated VRS+ is enabled and supported by the host GPU.
+/// True when Tier-2 foveated VRS+/VRS++ is enabled and supported by the host GPU.
 #[inline]
 pub(crate) fn foveated_active(host: &Host) -> bool {
-    if mode() != Mode::Foveated {
+    if !mode().is_foveated() {
         return false;
     }
     let c = caps(host);
@@ -292,7 +338,7 @@ pub const fn effective_state(
         return (RATE_1X1 as u32, None, false);
     }
     let rate = sanitize_shading_rate(title_rate, caps.additional_rates);
-    if matches!(mode, Mode::Foveated) && caps.tier >= 2 && caps.tile_size > 0 && foveated_eligible {
+    if mode.is_foveated() && caps.tier >= 2 && caps.tile_size > 0 && foveated_eligible {
         let image_combiner = if rate == RATE_1X1 as u32 {
             COMBINER_OVERRIDE
         } else {
@@ -302,7 +348,7 @@ pub const fn effective_state(
     }
     // Non-eligible target or native-only mode: never bind foveated SRI, always reset combiners to None.
     // On depth-only / shadow passes (num_rtvs == 0) in foveated mode, also reset shading rate to 1x1.
-    if matches!(mode, Mode::Foveated) && num_rtvs == 0 {
+    if mode.is_foveated() && num_rtvs == 0 {
         return (RATE_1X1 as u32, None, false);
     }
     (rate, None, false)
@@ -353,14 +399,15 @@ pub fn is_foveated_eligible(
     sri_tiles_x >= req_tx && sri_tiles_y >= req_ty
 }
 
-/// Pure foveated Tier-2 Shading Rate Image generator.
-///
-/// Produces `(tiles_x, tiles_y, data)` as an `R8_UINT` row-major tile grid where:
-/// - Inner `~68%` radius ellipse (screen center): `0x0` (`1x1` native pixel sharpness)
-/// - Mid-periphery ring (`~68%..=86%` radius): `0x4` (`2x1`) on left/right edges or
-///   `0x1` (`1x2`) on top/bottom edges
-/// - Far outer borders/corners (`> 86%` radius): `0x5` (`2x2`, 1/4 pixel-shader cost)
-pub fn build_foveated_tiles(width: u32, height: u32, tile_size: u32) -> (u32, u32, Vec<u8>) {
+/// Pure foveated Tier-2 Shading Rate Image generator with configurable inner
+/// (`1x1`) and mid (`2x1`/`1x2`) normalized ellipse radii.
+fn build_foveated_tiles_with_radii(
+    width: u32,
+    height: u32,
+    tile_size: u32,
+    inner_radius: f32,
+    mid_radius: f32,
+) -> (u32, u32, Vec<u8>) {
     if width == 0 || height == 0 || tile_size == 0 {
         return (0, 0, Vec::new());
     }
@@ -370,8 +417,8 @@ pub fn build_foveated_tiles(width: u32, height: u32, tile_size: u32) -> (u32, u3
     let w_f = width as f32;
     let h_f = height as f32;
     let tile_f = tile_size as f32;
-    let inner_r2 = FOVEA_INNER_RADIUS * FOVEA_INNER_RADIUS;
-    let mid_r2 = FOVEA_MID_RADIUS * FOVEA_MID_RADIUS;
+    let inner_r2 = inner_radius * inner_radius;
+    let mid_r2 = mid_radius * mid_radius;
 
     for ty in 0..tiles_y {
         let py = ((ty as f32 + 0.5) * tile_f).min(h_f);
@@ -399,13 +446,47 @@ pub fn build_foveated_tiles(width: u32, height: u32, tile_size: u32) -> (u32, u3
     (tiles_x, tiles_y, data)
 }
 
-/// Ensures the cached Tier-2 foveated Shading Rate Image matches `(width, height)`,
-/// uploading it once into a `D3D12_RESOURCE_STATE_SHADING_RATE_SOURCE` `R8_UINT`
-/// `Texture2D` when first needed or after a swapchain resize.
+/// Pure foveated Tier-2 Shading Rate Image generator (`Mode::Foveated`):
+///
+/// Produces `(tiles_x, tiles_y, data)` as an `R8_UINT` row-major tile grid where:
+/// - Inner `~68%` radius ellipse (screen center): `0x0` (`1x1` native pixel sharpness)
+/// - Mid-periphery ring (`~68%..=86%` radius): `0x4` (`2x1`) on left/right edges or
+///   `0x1` (`1x2`) on top/bottom edges
+/// - Far outer borders/corners (`> 86%` radius): `0x5` (`2x2`, 1/4 pixel-shader cost)
+pub fn build_foveated_tiles(width: u32, height: u32, tile_size: u32) -> (u32, u32, Vec<u8>) {
+    build_foveated_tiles_with_radii(width, height, tile_size, FOVEA_INNER_RADIUS, FOVEA_MID_RADIUS)
+}
+
+/// Pure foveated Tier-2 Shading Rate Image generator for a specific [`Mode`]:
+/// - `Mode::FoveatedAggressive` (`VRS++`): `0.55` inner `1x1`, `0.55..=0.76` mid `2x1`/`1x2`, `> 0.76` outer `2x2`
+/// - Otherwise (`Mode::Foveated`): `0.68` inner `1x1`, `0.68..=0.86` mid `2x1`/`1x2`, `> 0.86` outer `2x2`
+pub fn build_foveated_tiles_for_mode(
+    mode: Mode,
+    width: u32,
+    height: u32,
+    tile_size: u32,
+) -> (u32, u32, Vec<u8>) {
+    match mode {
+        Mode::FoveatedAggressive => build_foveated_tiles_with_radii(
+            width,
+            height,
+            tile_size,
+            FOVEA_AGGRESSIVE_INNER_RADIUS,
+            FOVEA_AGGRESSIVE_MID_RADIUS,
+        ),
+        _ => build_foveated_tiles(width, height, tile_size),
+    }
+}
+
+/// Ensures the cached Tier-2 foveated Shading Rate Image matches `(width, height)`
+/// and the active foveated mode, uploading it once into a
+/// `D3D12_RESOURCE_STATE_SHADING_RATE_SOURCE` `R8_UINT` `Texture2D` when first
+/// needed or after a swapchain resize.
 pub(crate) fn ensure_foveated_image(host: &Host, width: u32, height: u32) {
     if width == 0 || height == 0 || !foveated_active(host) {
         return;
     }
+    let m = mode();
     let c = caps(host);
     // Fast path: read lock check.
     if let Ok(guard) = FOVEATED_CACHE.read()
@@ -413,6 +494,7 @@ pub(crate) fn ensure_foveated_image(host: &Host, width: u32, height: u32) {
         && img.width == width
         && img.height == height
         && img.tile_size == c.tile_size
+        && img.mode == m
     {
         return;
     }
@@ -423,18 +505,21 @@ pub(crate) fn ensure_foveated_image(host: &Host, width: u32, height: u32) {
         && img.width == width
         && img.height == height
         && img.tile_size == c.tile_size
+        && img.mode == m
     {
         return;
     }
-    match upload_foveated_image(host, width, height, c.tile_size) {
+    match upload_foveated_image(host, width, height, c.tile_size, m) {
         Ok(img) => {
+            let tag = label_for(m, c).unwrap_or("VRS+");
             tracing::info!(
                 width,
                 height,
                 tile_size = c.tile_size,
                 tiles_x = img.tiles_x,
                 tiles_y = img.tiles_y,
-                "VRS+: uploaded Tier-2 foveated shading rate image"
+                mode = ?m,
+                "{tag}: uploaded Tier-2 foveated shading rate image"
             );
             let mut guard = FOVEATED_CACHE.write().unwrap_or_else(|e| e.into_inner());
             *guard = Some(Arc::new(img));
@@ -445,6 +530,7 @@ pub(crate) fn ensure_foveated_image(host: &Host, width: u32, height: u32) {
                     width,
                     height,
                     tile_size = c.tile_size,
+                    mode = ?m,
                     %error,
                     "VRS+: failed to upload Tier-2 foveated shading rate image; falling back to native VRS"
                 );
@@ -460,6 +546,7 @@ pub(crate) fn foveated_image(host: &Host) -> Option<Arc<FoveatedImage>> {
         return None;
     }
     let (out_w, out_h) = crate::host::swapchain_size()?;
+    let m = mode();
     let c = caps(host);
     {
         let guard = FOVEATED_CACHE.read().unwrap_or_else(|e| e.into_inner());
@@ -467,6 +554,7 @@ pub(crate) fn foveated_image(host: &Host) -> Option<Arc<FoveatedImage>> {
             && img.width == out_w
             && img.height == out_h
             && img.tile_size == c.tile_size
+            && img.mode == m
         {
             return Some(Arc::clone(img));
         }
@@ -475,7 +563,7 @@ pub(crate) fn foveated_image(host: &Host) -> Option<Arc<FoveatedImage>> {
     let guard = FOVEATED_CACHE.read().unwrap_or_else(|e| e.into_inner());
     guard
         .as_ref()
-        .filter(|img| img.width == out_w && img.height == out_h && img.tile_size == c.tile_size)
+        .filter(|img| img.width == out_w && img.height == out_h && img.tile_size == c.tile_size && img.mode == m)
         .cloned()
 }
 
@@ -484,8 +572,9 @@ fn upload_foveated_image(
     width: u32,
     height: u32,
     tile_size: u32,
+    mode: Mode,
 ) -> windows::core::Result<FoveatedImage> {
-    let (tiles_x, tiles_y, tiles) = build_foveated_tiles(width, height, tile_size);
+    let (tiles_x, tiles_y, tiles) = build_foveated_tiles_for_mode(mode, width, height, tile_size);
     if tiles_x == 0 || tiles_y == 0 {
         return Err(windows::core::Error::empty());
     }
@@ -646,6 +735,7 @@ fn upload_foveated_image(
         tiles_x,
         tiles_y,
         tile_size,
+        mode,
     })
 }
 
@@ -674,28 +764,37 @@ mod tests {
 
     #[test]
     fn parse_larp_vrs_modes() {
-        // Auto / unset resolves to Foveated in PcOptimized, On otherwise.
-        assert_eq!(parse_mode(None, true), Mode::Foveated);
-        assert_eq!(parse_mode(None, false), Mode::On);
-        assert_eq!(parse_mode(Some(""), true), Mode::Foveated);
-        assert_eq!(parse_mode(Some(""), false), Mode::On);
-        assert_eq!(parse_mode(Some("auto"), true), Mode::Foveated);
-        assert_eq!(parse_mode(Some("AUTO"), false), Mode::On);
+        // Auto / unset resolves to FoveatedAggressive in Turbo (default for pc-optimized),
+        // Foveated in non-Turbo PcOptimized, and On otherwise.
+        assert_eq!(parse_mode(None, true, true), Mode::FoveatedAggressive);
+        assert_eq!(parse_mode(None, false, true), Mode::FoveatedAggressive);
+        assert_eq!(parse_mode(None, true, false), Mode::Foveated);
+        assert_eq!(parse_mode(None, false, false), Mode::On);
+        assert_eq!(parse_mode(Some(""), true, true), Mode::FoveatedAggressive);
+        assert_eq!(parse_mode(Some(""), true, false), Mode::Foveated);
+        assert_eq!(parse_mode(Some(""), false, false), Mode::On);
+        assert_eq!(parse_mode(Some("auto"), true, true), Mode::FoveatedAggressive);
+        assert_eq!(parse_mode(Some("auto"), true, false), Mode::Foveated);
+        assert_eq!(parse_mode(Some("AUTO"), false, false), Mode::On);
 
-        // Explicit overrides always win regardless of console profile.
-        assert_eq!(parse_mode(Some("off"), true), Mode::Off);
-        assert_eq!(parse_mode(Some("0"), true), Mode::Off);
-        assert_eq!(parse_mode(Some("false"), false), Mode::Off);
-        assert_eq!(parse_mode(Some("on"), true), Mode::On);
-        assert_eq!(parse_mode(Some("1"), false), Mode::On);
-        assert_eq!(parse_mode(Some("native"), true), Mode::On);
-        assert_eq!(parse_mode(Some("foveated"), false), Mode::Foveated);
-        assert_eq!(parse_mode(Some("VRS+"), false), Mode::Foveated);
-        assert_eq!(parse_mode(Some("  foveated  "), true), Mode::Foveated);
+        // Explicit overrides always win regardless of console profile or Turbo.
+        assert_eq!(parse_mode(Some("off"), true, true), Mode::Off);
+        assert_eq!(parse_mode(Some("0"), true, true), Mode::Off);
+        assert_eq!(parse_mode(Some("false"), false, false), Mode::Off);
+        assert_eq!(parse_mode(Some("on"), true, true), Mode::On);
+        assert_eq!(parse_mode(Some("1"), false, true), Mode::On);
+        assert_eq!(parse_mode(Some("native"), true, true), Mode::On);
+        assert_eq!(parse_mode(Some("foveated"), false, true), Mode::Foveated);
+        assert_eq!(parse_mode(Some("VRS+"), false, false), Mode::Foveated);
+        assert_eq!(parse_mode(Some("  foveated  "), true, true), Mode::Foveated);
+        assert_eq!(parse_mode(Some("foveated-aggressive"), false, false), Mode::FoveatedAggressive);
+        assert_eq!(parse_mode(Some("TURBO"), false, false), Mode::FoveatedAggressive);
+        assert_eq!(parse_mode(Some("VRS++"), false, false), Mode::FoveatedAggressive);
 
         // Unknown values fall back to auto.
-        assert_eq!(parse_mode(Some("bogus"), true), Mode::Foveated);
-        assert_eq!(parse_mode(Some("bogus"), false), Mode::On);
+        assert_eq!(parse_mode(Some("bogus"), true, true), Mode::FoveatedAggressive);
+        assert_eq!(parse_mode(Some("bogus"), true, false), Mode::Foveated);
+        assert_eq!(parse_mode(Some("bogus"), false, false), Mode::On);
     }
 
     #[test]
@@ -708,11 +807,15 @@ mod tests {
         assert_eq!(label_for(Mode::Off, tier2), None);
         assert_eq!(label_for(Mode::On, none), None);
         assert_eq!(label_for(Mode::Foveated, none), None);
+        assert_eq!(label_for(Mode::FoveatedAggressive, none), None);
         assert_eq!(label_for(Mode::On, tier1), Some("VRS"));
         assert_eq!(label_for(Mode::On, tier2), Some("VRS"));
         assert_eq!(label_for(Mode::Foveated, tier1), Some("VRS"));
         assert_eq!(label_for(Mode::Foveated, tier2), Some("VRS+"));
         assert_eq!(label_for(Mode::Foveated, tier2_bad_tile), Some("VRS"));
+        assert_eq!(label_for(Mode::FoveatedAggressive, tier1), Some("VRS"));
+        assert_eq!(label_for(Mode::FoveatedAggressive, tier2), Some("VRS++"));
+        assert_eq!(label_for(Mode::FoveatedAggressive, tier2_bad_tile), Some("VRS"));
     }
 
     #[test]
@@ -763,6 +866,61 @@ mod tests {
     }
 
     #[test]
+    fn foveated_aggressive_has_more_2x2_outer_tiles_and_keeps_center_1x1() {
+        for &(w, h, tile) in &[(1920, 1080, 16), (2560, 1440, 16), (3840, 2160, 8), (1280, 720, 32)] {
+            let (tx, ty, normal) = build_foveated_tiles_for_mode(Mode::Foveated, w, h, tile);
+            let (tx_a, ty_a, aggressive) =
+                build_foveated_tiles_for_mode(Mode::FoveatedAggressive, w, h, tile);
+            assert_eq!((tx, ty), (tx_a, ty_a));
+            assert_eq!(normal.len(), aggressive.len());
+
+            for &b in &aggressive {
+                assert!(
+                    matches!(b, RATE_1X1 | RATE_1X2 | RATE_2X1 | RATE_2X2),
+                    "unexpected shading rate byte {b:#x}"
+                );
+            }
+
+            // Center focus area stays strictly 1x1 sharp.
+            let cx = (tx / 2) as usize;
+            let cy = (ty / 2) as usize;
+            assert_eq!(
+                aggressive[cy * tx as usize + cx],
+                RATE_1X1,
+                "VRS++ center must stay 1x1 for {w}x{h} tile={tile}"
+            );
+
+            // Strictly more 2x2 outer tiles and strictly fewer 1x1 tiles than standard Foveated.
+            let normal_2x2 = normal.iter().filter(|&&r| r == RATE_2X2).count();
+            let aggr_2x2 = aggressive.iter().filter(|&&r| r == RATE_2X2).count();
+            let normal_1x1 = normal.iter().filter(|&&r| r == RATE_1X1).count();
+            let aggr_1x1 = aggressive.iter().filter(|&&r| r == RATE_1X1).count();
+            assert!(
+                aggr_2x2 > normal_2x2,
+                "expected VRS++ 2x2 tiles ({aggr_2x2}) > VRS+ ({normal_2x2}) for {w}x{h} tile={tile}"
+            );
+            assert!(
+                aggr_1x1 < normal_1x1,
+                "expected VRS++ 1x1 tiles ({aggr_1x1}) < VRS+ ({normal_1x1}) for {w}x{h} tile={tile}"
+            );
+        }
+
+        // Verify aggressive mid-ring (0.55..=0.76) directional shading and outer > 0.76 -> 2x2.
+        let (tx, ty, data) = build_foveated_tiles_for_mode(Mode::FoveatedAggressive, 1920, 1080, 16);
+        let mid_y = (ty / 2) as usize;
+        let mid_x = (tx / 2) as usize;
+        // ~65% radius along horizontal midline -> 2x1.
+        let horiz_ring_x = ((1.0 - 0.65) * 0.5 * tx as f32) as usize;
+        assert_eq!(data[mid_y * tx as usize + horiz_ring_x], RATE_2X1);
+        // ~65% radius along vertical midline -> 1x2.
+        let vert_ring_y = ((1.0 - 0.65) * 0.5 * ty as f32) as usize;
+        assert_eq!(data[vert_ring_y * tx as usize + mid_x], RATE_1X2);
+        // ~80% radius along horizontal midline (2x1 in standard Foveated, 2x2 in FoveatedAggressive!).
+        let outer_x = ((1.0 - 0.80) * 0.5 * tx as f32) as usize;
+        assert_eq!(data[mid_y * tx as usize + outer_x], RATE_2X2);
+    }
+
+    #[test]
     fn sanitize_rates_and_effective_state() {
         let tier1 = Caps { tier: 1, tile_size: 0, additional_rates: false };
         let tier2_basic = Caps { tier: 2, tile_size: 16, additional_rates: false };
@@ -773,21 +931,23 @@ mod tests {
         assert_eq!(sanitize_shading_rate(RATE_4X4 as u32, true), RATE_4X4 as u32);
         assert_eq!(sanitize_shading_rate(0xFF, true), RATE_1X1 as u32);
 
-        // Tier-2 foveated on eligible full-res RT: 1x1 title uses OVERRIDE, coarser title uses MAX.
-        assert_eq!(
-            effective_state(Mode::Foveated, tier2_full, RATE_1X1 as u32, 1, true),
-            (RATE_1X1 as u32, Some([COMBINER_PASSTHROUGH, COMBINER_OVERRIDE]), true)
-        );
-        assert_eq!(
-            effective_state(Mode::Foveated, tier2_full, RATE_2X1 as u32, 1, true),
-            (RATE_2X1 as u32, Some([COMBINER_PASSTHROUGH, COMBINER_MAX]), true)
-        );
-
-        // Depth-only / shadow pass in foveated mode resets to 1x1 and unbinds SRI.
-        assert_eq!(
-            effective_state(Mode::Foveated, tier2_full, RATE_2X2 as u32, 0, false),
-            (RATE_1X1 as u32, None, false)
-        );
+        // Tier-2 foveated (both Foveated and FoveatedAggressive) on eligible full-res RT:
+        // 1x1 title uses OVERRIDE, coarser title uses MAX.
+        for m in [Mode::Foveated, Mode::FoveatedAggressive] {
+            assert_eq!(
+                effective_state(m, tier2_full, RATE_1X1 as u32, 1, true),
+                (RATE_1X1 as u32, Some([COMBINER_PASSTHROUGH, COMBINER_OVERRIDE]), true)
+            );
+            assert_eq!(
+                effective_state(m, tier2_full, RATE_2X1 as u32, 1, true),
+                (RATE_2X1 as u32, Some([COMBINER_PASSTHROUGH, COMBINER_MAX]), true)
+            );
+            // Depth-only / shadow pass in foveated mode resets to 1x1 and unbinds SRI.
+            assert_eq!(
+                effective_state(m, tier2_full, RATE_2X2 as u32, 0, false),
+                (RATE_1X1 as u32, None, false)
+            );
+        }
 
         // Native-only / Tier-1 forwards sanitized base rate with None combiners and no SRI.
         assert_eq!(

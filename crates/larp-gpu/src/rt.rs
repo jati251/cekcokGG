@@ -96,7 +96,7 @@
 //! instance array).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
@@ -109,24 +109,54 @@ use crate::askwhy::{Ask, Who};
 use crate::host::{HostList, host, transition};
 use crate::sparse::{Class, Span, Sparse};
 
-/// Parses `LARP_RT_LITE` values (`1`, `on`, `true`, `yes` enable Hybrid RT Lite).
-fn parse_rt_lite(value: &str) -> bool {
-    matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes")
+/// Parses an explicit `LARP_RT_LITE` override:
+/// - `Some(true)` for `"1" | "on" | "true" | "yes"`
+/// - `Some(false)` for `"0" | "off" | "false" | "no"`
+/// - `None` when unset, empty, or unrecognized.
+fn parse_rt_lite_env(raw: Option<&str>) -> Option<bool> {
+    let value = raw?.trim();
+    if value.is_empty() {
+        return None;
+    }
+    match value.to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" | "yes" => Some(true),
+        "0" | "off" | "false" | "no" => Some(false),
+        _ => None,
+    }
 }
 
-/// Hybrid "RT Lite" mode (`LARP_RT_LITE=1|on|true|yes`): keeps RTGI active while
-/// shifting secondary ray-traced passes and RT pools to lightweight budgets.
+/// Resolves Hybrid RT Lite from `LARP_RT_LITE` and `turbo`:
+/// explicit `LARP_RT_LITE` always wins (including explicit `0|off|false|no`
+/// opt-out in Turbo mode); when unset/empty, follows `turbo`.
+pub fn resolve_rt_lite(raw: Option<&str>, turbo: bool) -> bool {
+    parse_rt_lite_env(raw).unwrap_or(turbo)
+}
+
+/// Hybrid "RT Lite" mode (`LARP_RT_LITE`): keeps RTGI active while shifting
+/// secondary ray-traced passes and RT pools to lightweight budgets.
+///
+/// Auto-enabled when [`crate::console::is_turbo`] is true unless explicitly
+/// opted out via `LARP_RT_LITE=0|off|false|no`. Caches only the parsed
+/// `LARP_RT_LITE` override so `console::set(...)` is always honored dynamically.
 pub fn is_rt_lite() -> bool {
-    static RT_LITE: OnceLock<bool> = OnceLock::new();
-    *RT_LITE.get_or_init(|| {
-        let enabled = std::env::var("LARP_RT_LITE").ok().is_some_and(|v| parse_rt_lite(&v));
-        if enabled {
-            tracing::info!(
-                "host ray tracing: LARP_RT_LITE enabled (RTGI kept on; secondary RT passes & pools tuned for low-VRAM GPUs)"
-            );
-        }
-        enabled
-    })
+    static RT_LITE_ENV: OnceLock<Option<bool>> = OnceLock::new();
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    let env_override = *RT_LITE_ENV.get_or_init(|| {
+        parse_rt_lite_env(std::env::var("LARP_RT_LITE").ok().as_deref())
+    });
+    let enabled = env_override.unwrap_or_else(crate::console::is_turbo);
+    if enabled && !LOGGED.swap(true, Ordering::Relaxed) {
+        let via = if env_override == Some(true) {
+            "LARP_RT_LITE"
+        } else {
+            "Turbo (auto)"
+        };
+        tracing::info!(
+            via,
+            "host ray tracing: Hybrid RT Lite enabled (RTGI kept on; secondary RT passes & pools tuned for low-VRAM GPUs)"
+        );
+    }
+    enabled
 }
 
 /// Computes the sparse RT positions pool size in MiB:
@@ -5858,12 +5888,30 @@ mod triangles_shader_tests {
     }
 
     #[test]
-    fn parse_rt_lite_recognizes_truthy_values() {
+    fn resolve_rt_lite_follows_turbo_and_honors_explicit_overrides() {
+        // Explicit truthy enables RT Lite regardless of Turbo.
         for truthy in ["1", "on", "ON", "true", "True", "yes", " YES ", " 1 "] {
-            assert!(parse_rt_lite(truthy), "expected truthy: {truthy:?}");
+            assert_eq!(parse_rt_lite_env(Some(truthy)), Some(true), "expected Some(true): {truthy:?}");
+            assert!(resolve_rt_lite(Some(truthy), false));
+            assert!(resolve_rt_lite(Some(truthy), true));
         }
-        for falsy in ["", "0", "off", "false", "no", "2", "lite", "hardware"] {
-            assert!(!parse_rt_lite(falsy), "expected falsy: {falsy:?}");
+        // Explicit falsy disables RT Lite even when Turbo is active.
+        for falsy in ["0", "off", "OFF", "false", "False", "no", " NO ", " 0 "] {
+            assert_eq!(parse_rt_lite_env(Some(falsy)), Some(false), "expected Some(false): {falsy:?}");
+            assert!(!resolve_rt_lite(Some(falsy), false));
+            assert!(!resolve_rt_lite(Some(falsy), true));
+        }
+        // Unset / empty follows Turbo (auto-ON in Turbo, OFF otherwise).
+        for unset in [None, Some(""), Some("   ")] {
+            assert_eq!(parse_rt_lite_env(unset), None);
+            assert!(!resolve_rt_lite(unset, false));
+            assert!(resolve_rt_lite(unset, true));
+        }
+        // Unrecognized values fall back to Turbo default.
+        for unknown in ["2", "lite", "hardware"] {
+            assert_eq!(parse_rt_lite_env(Some(unknown)), None);
+            assert!(!resolve_rt_lite(Some(unknown), false));
+            assert!(resolve_rt_lite(Some(unknown), true));
         }
     }
 
