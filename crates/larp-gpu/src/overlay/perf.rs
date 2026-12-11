@@ -581,23 +581,38 @@ mod sampler {
     fn profile_header(console: crate::console::Console) -> &'static str {
         match console {
             crate::console::Console::PcOptimized => "cekcokGG · PC-Opt",
+            crate::console::Console::Handheld => "cekcokGG · Handheld",
             crate::console::Console::SeriesS => "cekcokGG · Series S",
             crate::console::Console::SeriesX => "cekcokGG · Series X",
         }
     }
 
-    fn header_badge(turbo: bool, rt_lite: bool, vrs: Option<&'static str>) -> (&'static str, Tone) {
+    fn header_badge(
+        turbo: bool,
+        rt_lite: bool,
+        chrono_rt: bool,
+        vrs: Option<&'static str>,
+    ) -> (&'static str, Tone) {
+        let cyan = Tone::Rgb(super::super::secondary_rgb());
         let ok = Tone::Rgb(super::super::ok_rgb());
+        if chrono_rt {
+            return match vrs {
+                Some("VRS++") => ("VRS++·CR", cyan),
+                Some("VRS+") => ("VRS+·CR", cyan),
+                Some(_) => ("VRS·CR", cyan),
+                None => ("CHRONO", cyan),
+            };
+        }
         match (turbo, rt_lite, vrs) {
-            (true, _, Some("VRS++")) => ("VRS++·TB", ok),
-            (true, _, Some("VRS+")) => ("VRS+·TB", ok),
-            (true, _, Some(_)) => ("VRS·TB", ok),
-            (true, _, None) => ("TURBO", ok),
+            (true, _, Some("VRS++")) => ("VRS++·TB", cyan),
+            (true, _, Some("VRS+")) => ("VRS+·TB", cyan),
+            (true, _, Some(_)) => ("VRS·TB", cyan),
+            (true, _, None) => ("TURBO", cyan),
             (false, true, Some("VRS++")) => ("VRS++·RL", ok),
             (false, true, Some("VRS+")) => ("VRS+·RTL", ok),
             (false, true, Some(_)) => ("VRS·RTL", ok),
             (false, true, None) => ("RT-Lite", ok),
-            (false, false, Some(label)) => (label, ok),
+            (false, false, Some(label)) => (label, cyan),
             (false, false, None) => ("VODKA", Tone::Dim),
         }
     }
@@ -620,23 +635,23 @@ mod sampler {
         if bytes >= 1 << 30 { format!("{:.1} GB", gb(bytes)) } else { format!("{} MB", bytes >> 20) }
     }
 
-    /// A pool's colour, harmonized with the VODKA launcher theme palette.
+    /// A pool's colour, harmonized with the cekcokGG volcanic-obsidian / ember / cyan palette.
     fn colour(pool: Pool) -> [u8; 3] {
         match pool {
-            Pool::Streamed => [0xf9, 0x73, 0x16],   // Ember orange
-            Pool::Textures => [0xfb, 0xbf, 0x24],   // Warm amber
-            Pool::Copies => [0x4a, 0xde, 0x80],     // Ready green
-            Pool::FedHeap => [0x38, 0xbd, 0xf8],    // Crisp sky
-            Pool::Geometry => [0xc0, 0x84, 0xfc],   // Soft violet
-            Pool::RayTracing => [0xf8, 0x71, 0x71], // Coral red
-            Pool::Bind => [0x2d, 0xd4, 0xbf],       // Teal
-            Pool::FrameGen => [0xf4, 0x72, 0xb6],   // Rose
-            Pool::Sharpen => [0x86, 0xef, 0xac],    // Mint
+            Pool::Streamed => [0xff, 0x6b, 0x2b],          // Molten ember orange
+            Pool::Textures => [0xff, 0xb8, 0x30],          // Volcanic amber
+            Pool::Copies => [0x2e, 0xe6, 0xa6],            // Cyber emerald
+            Pool::FedHeap => [0x00, 0xe5, 0xff],           // Electric vice cyan
+            Pool::Geometry => [0xc0, 0x84, 0xfc],          // Neon violet
+            Pool::RayTracing => [0xff, 0x4d, 0x6d],        // Coral crimson
+            Pool::Bind => [0x2d, 0xd4, 0xbf],              // Teal
+            Pool::FrameGen => [0xff, 0x2e, 0x93],          // Vice magenta
+            Pool::Sharpen => [0x86, 0xef, 0xac],           // Mint
             Pool::RayReconstruction => [0x81, 0x8c, 0xf8], // Periwinkle
-            Pool::Upload => [0xa3, 0xe6, 0x35],     // Lime
-            Pool::ReadBack => [0xd6, 0xb2, 0x8a],   // Sand
-            Pool::Diagnostics => [0xa8, 0x9f, 0x96],// Warm stone
-            Pool::AliasPool => [0xfd, 0xe0, 0x47],  // Bright gold
+            Pool::Upload => [0xa3, 0xe6, 0x35],            // Lime
+            Pool::ReadBack => [0xd6, 0xb2, 0x8a],          // Warm sand
+            Pool::Diagnostics => [0x9e, 0xa5, 0xba],       // Slate
+            Pool::AliasPool => [0xfd, 0xe0, 0x47],         // Bright gold
         }
     }
 
@@ -724,7 +739,7 @@ mod sampler {
                 if let Some(shown) = shown {
                     let shown = format!("({shown:.0})");
                     let width = shown.chars().count() as u16;
-                    head.push(span(after, shown, Tone::Rgb(super::super::ok_rgb())));
+                    head.push(span(after, shown, Tone::Rgb(super::super::secondary_rgb())));
                     after += width + 1;
                 }
                 head.push(span(after, "fps", Tone::Dim));
@@ -736,16 +751,21 @@ mod sampler {
             let (badge_text, badge_tone) = header_badge(
                 crate::console::is_turbo(),
                 crate::rt::is_rt_lite(),
+                crate::console::is_chrono_rt(),
                 crate::vrs::active_label(),
             );
+            let hdr = profile_header(crate::console::current());
+            let mut title_spans = if let Some(rest) = hdr.strip_prefix("cekcokGG") {
+                vec![
+                    span(0, "cekcokGG", Tone::Rgb(super::super::accent_rgb())),
+                    span(8, rest, Tone::Heading),
+                ]
+            } else {
+                vec![span(0, hdr, Tone::Heading)]
+            };
+            title_spans.push(right(badge_text.to_owned(), badge_tone));
             let mut rows = vec![
-                Row {
-                    band: Band::Plain,
-                    spans: vec![
-                        span(0, profile_header(crate::console::current()), Tone::Heading),
-                        right(badge_text.to_owned(), badge_tone),
-                    ],
-                },
+                Row { band: Band::Title, spans: title_spans },
                 Row { band: Band::Head, spans: head },
             ];
             let auto_drop = crate::cardmem::auto_texture_drop();
@@ -792,6 +812,7 @@ mod sampler {
                 }
             }
             // The card's last second, from the frame line.
+            rows.push(Row { band: Band::Rule, spans: Vec::new() });
             let [busy, copied] = [&BUSY, &COPIED].map(|v| f32::from_bits(v.load(Ordering::Relaxed)));
             if !busy.is_nan() {
                 rows.push(line("GPU", format!("{busy:.0}%  {copied:.0} MB/frame"), Tone::Value));
@@ -839,36 +860,43 @@ mod sampler {
     #[test]
     fn header_rt_lite_and_turbo_badges_fit_alongside_every_profile() {
         use crate::console::Console;
-        for console in [Console::PcOptimized, Console::SeriesS, Console::SeriesX] {
+        for console in [Console::PcOptimized, Console::Handheld, Console::SeriesS, Console::SeriesX] {
             let left = profile_header(console).chars().count() as u16;
             for turbo in [false, true] {
                 for rt_lite in [false, true] {
-                    for vrs in [None, Some("VRS"), Some("VRS+"), Some("VRS++")] {
-                        let (badge, _) = header_badge(turbo, rt_lite, vrs);
-                        let badge_len = badge.chars().count() as u16;
-                        assert!(
-                            badge_len <= 8,
-                            "badge {badge:?} exceeds 8 chars ({badge_len})"
-                        );
-                        assert!(
-                            left + 1 + badge_len <= COLUMNS,
-                            "{console:?} + {badge} overflows {COLUMNS} columns"
-                        );
+                    for chrono_rt in [false, true] {
+                        for vrs in [None, Some("VRS"), Some("VRS+"), Some("VRS++")] {
+                            let (badge, _) = header_badge(turbo, rt_lite, chrono_rt, vrs);
+                            let badge_len = badge.chars().count() as u16;
+                            assert!(
+                                badge_len <= 8,
+                                "badge {badge:?} exceeds 8 chars ({badge_len})"
+                            );
+                            assert!(
+                                left + 1 + badge_len <= COLUMNS,
+                                "{console:?} + {badge} overflows {COLUMNS} columns"
+                            );
+                        }
                     }
                 }
             }
         }
-        assert_eq!(header_badge(true, true, Some("VRS++")).0, "VRS++·TB");
-        assert_eq!(header_badge(true, false, Some("VRS++")).0, "VRS++·TB");
-        assert_eq!(header_badge(true, true, Some("VRS+")).0, "VRS+·TB");
-        assert_eq!(header_badge(true, true, Some("VRS")).0, "VRS·TB");
-        assert_eq!(header_badge(true, true, None).0, "TURBO");
-        assert_eq!(header_badge(false, true, Some("VRS++")).0, "VRS++·RL");
-        assert_eq!(header_badge(false, true, Some("VRS+")).0, "VRS+·RTL");
-        assert_eq!(header_badge(false, true, Some("VRS")).0, "VRS·RTL");
-        assert_eq!(header_badge(false, true, None).0, "RT-Lite");
-        assert_eq!(header_badge(false, false, Some("VRS++")).0, "VRS++");
-        assert_eq!(header_badge(false, false, Some("VRS+")).0, "VRS+");
-        assert_eq!(header_badge(false, false, None).0, "VODKA");
+        assert_eq!(profile_header(Console::Handheld), "cekcokGG · Handheld");
+        assert_eq!(header_badge(true, true, true, Some("VRS++")).0, "VRS++·CR");
+        assert_eq!(header_badge(true, true, true, Some("VRS+")).0, "VRS+·CR");
+        assert_eq!(header_badge(true, true, true, Some("VRS")).0, "VRS·CR");
+        assert_eq!(header_badge(true, true, true, None).0, "CHRONO");
+        assert_eq!(header_badge(true, true, false, Some("VRS++")).0, "VRS++·TB");
+        assert_eq!(header_badge(true, false, false, Some("VRS++")).0, "VRS++·TB");
+        assert_eq!(header_badge(true, true, false, Some("VRS+")).0, "VRS+·TB");
+        assert_eq!(header_badge(true, true, false, Some("VRS")).0, "VRS·TB");
+        assert_eq!(header_badge(true, true, false, None).0, "TURBO");
+        assert_eq!(header_badge(false, true, false, Some("VRS++")).0, "VRS++·RL");
+        assert_eq!(header_badge(false, true, false, Some("VRS+")).0, "VRS+·RTL");
+        assert_eq!(header_badge(false, true, false, Some("VRS")).0, "VRS·RTL");
+        assert_eq!(header_badge(false, true, false, None).0, "RT-Lite");
+        assert_eq!(header_badge(false, false, false, Some("VRS++")).0, "VRS++");
+        assert_eq!(header_badge(false, false, false, Some("VRS+")).0, "VRS+");
+        assert_eq!(header_badge(false, false, false, None).0, "VODKA");
     }
 }

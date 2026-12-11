@@ -268,6 +268,11 @@ pub fn ask_generator(which: Option<u32>) {
     );
 }
 
+/// Generator requested via `settings.ini` (`0` unset/default, `1` DLSS, `2` FSR, `3` XeSS).
+pub(crate) fn asked_generator() -> u32 {
+    ASKED_GENERATOR.load(Relaxed)
+}
+
 /// Multiplier (`2..=4`) requested via `settings.ini` when `frame_generator = xess`
 /// (`3`) and `frame_generation` is non-zero (`1..=3` generated frames), else `0`.
 pub(crate) fn asked_xess_multiplier() -> u32 {

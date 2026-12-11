@@ -655,20 +655,58 @@ fn when_text(when: When) -> (&'static str, Tone) {
 }
 
 fn title_bar(page: usize) -> Row {
-    let mut title = vec![span(1, "cekcokGG Settings", Tone::Heading)];
-    let mut column = 42;
+    let mut title = vec![
+        span(1, "cekcokGG", Tone::Rgb(overlay::accent_rgb())),
+        span(10, "SETTINGS", Tone::Heading),
+        span(19, "· F10", Tone::Dim),
+    ];
+    let mut column = 43;
     for (i, name) in ["Picture", "Untested", "Controls"].iter().enumerate() {
-        let tone = if i == page { Tone::Value } else { Tone::Dim };
-        let text = if i == page {
-            format!("[{name}]")
+        let (text, tone) = if i == page {
+            (format!("[{name}]"), Tone::Value)
         } else {
-            format!(" {name} ")
+            (format!(" {name} "), Tone::Dim)
         };
-        let width = text.len() as u16 + 1;
+        let width = text.chars().count() as u16 + 1;
         title.push(span(column, text, tone));
         column += width;
     }
     row(Band::Title, title)
+}
+
+fn scroll_badge(at: usize, top: usize, len: usize) -> String {
+    let up = if top > 0 { "^" } else { " " };
+    let down = if top + VISIBLE < len { "v" } else { " " };
+    let cur = if len == 0 { 0 } else { at + 1 };
+    format!("{up} {cur}/{len} {down}")
+}
+
+fn right_span(text: String, tone: Tone) -> Span {
+    let col = COLUMNS.saturating_sub(text.chars().count() as u16 + 1);
+    span(col, text, tone)
+}
+
+fn active_profile_header() -> (String, String) {
+    let profile = match larp_gpu::console::current() {
+        larp_gpu::console::Console::PcOptimized => "PC-Opt",
+        larp_gpu::console::Console::Handheld => "Handheld",
+        larp_gpu::console::Console::SeriesS => "Series S",
+        larp_gpu::console::Console::SeriesX => "Series X",
+    };
+    let mut flags: Vec<&str> = Vec::new();
+    if larp_gpu::console::is_turbo() {
+        flags.push("TURBO");
+    }
+    if larp_gpu::rt::is_rt_lite() {
+        flags.push("RT-Lite");
+    }
+    if larp_gpu::console::is_chrono_rt() {
+        flags.push("ChronoRT");
+    }
+    if let Some(vrs) = larp_gpu::vrs::active_label() {
+        flags.push(vrs);
+    }
+    (profile.to_owned(), flags.join(" · "))
 }
 
 fn control_row_view(r: ControlRow) -> (&'static str, String, &'static str, &'static str) {
@@ -754,8 +792,9 @@ fn show_controls(s: &State) {
     rows.push(row(
         Band::Plain,
         vec![
-            span(1, "Live Mouse & Keyboard (set in-game Controls preset to Classic).", Tone::Dim),
-            span(WHEN_AT + 6, format!("{}/{}", at + 1, list.len()), Tone::Dim),
+            span(1, "Mouse & Keyboard", Tone::Heading),
+            span(18, "· set in-game Controls preset to Classic", Tone::Dim),
+            right_span(scroll_badge(at, top, list.len()), Tone::Dim),
         ],
     ));
     rows.push(rule());
@@ -773,7 +812,11 @@ fn show_controls(s: &State) {
             "rebind" => Tone::Dim,
             _ => Tone::Now,
         };
-        let mut spans = vec![span(LABEL_AT, label, label_tone)];
+        let mut spans = Vec::with_capacity(4);
+        if selected {
+            spans.push(span(0, ">", Tone::Rgb(overlay::accent_rgb())));
+        }
+        spans.push(span(LABEL_AT, label, label_tone));
         if selected && s.menu.rebind.is_some() {
             spans.push(span(VALUE_AT, "[ Press key... ]", Tone::Later));
             spans.push(span(WHEN_AT, "listening", Tone::Later));
@@ -854,17 +897,29 @@ fn show(s: &State) {
     let top = s.menu.top[page];
     let mut rows = Vec::new();
     rows.push(title_bar(page));
-    let about_page = match PAGES[page] {
-        Page::Picture => "Read in the title's code.",
-        Page::Untested => "Read by the title; their effect on this host is not known.",
-    };
-    rows.push(row(
-        Band::Plain,
-        vec![
-            span(1, about_page, Tone::Dim),
-            span(WHEN_AT + 6, format!("{}/{}", at + 1, list.len()), Tone::Dim),
-        ],
-    ));
+    let (profile, flags) = active_profile_header();
+    let mut sub = Vec::new();
+    match PAGES[page] {
+        Page::Picture => {
+            sub.push(span(1, "Profile:", Tone::Dim));
+            sub.push(span(10, &profile, Tone::Heading));
+            if !flags.is_empty() {
+                let col = 10 + profile.chars().count() as u16 + 1;
+                sub.push(span(col, format!("· {flags}"), Tone::Value));
+            }
+        }
+        Page::Untested => {
+            sub.push(span(1, "Untested RAGE fields", Tone::Dim));
+            let col = 22u16;
+            if flags.is_empty() {
+                sub.push(span(col, format!("· {profile}"), Tone::Heading));
+            } else {
+                sub.push(span(col, format!("· {profile} · {flags}"), Tone::Value));
+            }
+        }
+    }
+    sub.push(right_span(scroll_badge(at, top, list.len()), Tone::Dim));
+    rows.push(row(Band::Plain, sub));
     rows.push(rule());
     for slot in 0..VISIBLE {
         let Some(&o) = list.get(top + slot) else {
@@ -874,7 +929,11 @@ fn show(s: &State) {
         let opt = &s.opts[o];
         let selected = top + slot == at;
         let label_tone = if selected { Tone::Heading } else { Tone::Text };
-        let mut spans = vec![span(LABEL_AT, opt.def.label, label_tone)];
+        let mut spans = Vec::with_capacity(4);
+        if selected {
+            spans.push(span(0, ">", Tone::Rgb(overlay::accent_rgb())));
+        }
+        spans.push(span(LABEL_AT, opt.def.label, label_tone));
         match (&opt.env, s.menu.edit.filter(|_| selected)) {
             (Some((text, _)), _) => {
                 spans.push(span(VALUE_AT, text.clone(), Tone::Fixed));
@@ -981,5 +1040,20 @@ mod tests {
             assert!(def.about.starts_with("Experimental"), "{key}");
             assert!(def.label.chars().count() < usize::from(VALUE_AT - LABEL_AT), "{key}");
         }
+    }
+
+    #[test]
+    fn resolution_is_exposed_at_top_of_picture_tab_and_fits_panel() {
+        let picture: Vec<_> = larp_game::settings::SETTINGS
+            .iter()
+            .filter(|s| s.page == Page::Picture && !s.at_launch())
+            .collect();
+        let pos = picture.iter().position(|s| s.key == "resolution").expect("resolution in Picture tab");
+        assert_eq!(pos, 1, "resolution should sit right below Window mode");
+        let def = picture[pos];
+        assert!(matches!(def.when, When::Start(_)));
+        let about = wrap(def.about, (COLUMNS - 2) as usize);
+        assert!(about.len() <= ABOUT_ROWS, "resolution about wraps to {about:?}");
+        assert!(def.label.chars().count() < usize::from(VALUE_AT - LABEL_AT));
     }
 }

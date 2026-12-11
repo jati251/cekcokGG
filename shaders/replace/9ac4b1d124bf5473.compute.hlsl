@@ -610,7 +610,7 @@ void comp_main()
                     _918 = _3585;
                 }
                 // The walks' iteration cap s32 = T5 +0x1c0 byte 0x78 (`s_buffer_load_dword` at 0x60c), which the title sets to 0xFFFF.
-                uint _cap = heap_ByteAddressBuffer(view_T5_1c0).Load<uint>(((min((base_T5_1c0 + 112u), 2147483584u) >> 2u) + 2u) * 4 + 0);
+                uint _cap = min(heap_ByteAddressBuffer(view_T5_1c0).Load<uint>(((min((base_T5_1c0 + 112u), 2147483584u) >> 2u) + 2u) * 4 + 0), 24u); // RT candidate cap (was 0xFFFF)
                 uint _930 = (_655 >> 23u) & 255u;
                 bool _936 = _930 == 255u;
                 bool _937 = (_655 & 8388607u) == 0u;

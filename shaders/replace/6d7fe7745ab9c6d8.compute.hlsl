@@ -544,7 +544,7 @@ void comp_main()
                 uint sh_204_800 = view_shifts.Load<uint>(s_204_800 << 2u);
                 float _997 = asfloat(h_srv_raw_204_800.Load<uint>(shifted_by(sh_204_800, (1992u >> 2u) * 4 + 0)));
                 uint4 _1012 = asuint(cbv_row(cb_204_4128, cbo_204_4128, 26u));
-                uint _1013 = _1012.w;
+                uint _1013 = min(_1012.w, 16u); // RT candidate cap (was 0xFFFF)
                 bool _1015 = _990 > abs(_997);
                 uint _24470;
                 uint _24471;

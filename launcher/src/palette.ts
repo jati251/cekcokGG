@@ -36,6 +36,52 @@ export const CORE_TOKEN_KEYS = ['bg', 'surface', 'fg', 'accent'] as const
 
 export const PALETTE_PRESETS: PalettePreset[] = [
   {
+    id: 'cekcok',
+    backendPreset: 'cekcok',
+    name: 'cekcokGG',
+    tagline: 'Volcanic obsidian, ember & vice cyan',
+    scheme: 'dark',
+    tokens: {
+      bg: '#0a0a0e',
+      'bg-elevated': '#121218',
+      surface: '#191a24',
+      'surface-hover': '#242635',
+      border: '#252838',
+      'border-strong': '#3d425c',
+      fg: '#f6f7fb',
+      'fg-muted': '#9ea5ba',
+      'fg-subtle': '#666d85',
+      accent: '#ff6b2b',
+      'accent-fg': '#140800',
+      ok: '#2ee6a6',
+      warn: '#ffb830',
+      danger: '#ff4d6d',
+    },
+  },
+  {
+    id: 'vice',
+    backendPreset: 'vice',
+    name: 'Vice Night',
+    tagline: 'Midnight violet, magenta & cyan',
+    scheme: 'dark',
+    tokens: {
+      bg: '#0b0914',
+      'bg-elevated': '#141022',
+      surface: '#1d1830',
+      'surface-hover': '#292242',
+      border: '#2f274a',
+      'border-strong': '#4c3f73',
+      fg: '#f8f6ff',
+      'fg-muted': '#b1a7cc',
+      'fg-subtle': '#756b94',
+      accent: '#ff2e93',
+      'accent-fg': '#ffffff',
+      ok: '#2ee6a6',
+      warn: '#ffc857',
+      danger: '#ff5c8a',
+    },
+  },
+  {
     id: 'ember',
     backendPreset: 'ember',
     name: 'Ember',
@@ -205,7 +251,7 @@ export function detectActivePreset(theme: Theme): PresetId {
   const found = PALETTE_PRESETS.find(
     preset => preset.id !== 'ink' && preset.backendPreset === theme.preset,
   )
-  return found ? found.id : 'ember'
+  return found ? found.id : 'cekcok'
 }
 
 export function hasCustomTokenOverrides(theme: Theme): boolean {

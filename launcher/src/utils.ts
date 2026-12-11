@@ -28,6 +28,7 @@ export const TITLE_CASE: Values = {
   ultra: 'Ultra',
   full: 'Full',
   'pc-optimized': 'PC-Optimized (cekcokGG)',
+  handheld: 'Handheld 1080p (MSI Claw / Intel Arc UMA)',
   'series-s': 'Series S',
   'series-x': 'Series X',
 }

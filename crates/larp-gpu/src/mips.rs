@@ -1798,7 +1798,12 @@ impl Store {
             self.trim_to_limit(frame);
             return;
         };
-        self.limit = kept_limit_for(f, kept_cap(), crate::console::is_pc_optimized());
+        self.limit = kept_limit_for(
+            f,
+            kept_cap(),
+            crate::console::is_pc_optimized(),
+            crate::console::is_handheld(),
+        );
         self.trim_to_limit(frame);
         let going: u64 = self.going.iter().map(|g| g.2).sum();
         let asked = f.used.saturating_add(f.reserve()).saturating_sub(f.target());
@@ -1843,13 +1848,22 @@ fn kept_limit(target: u64, cap: Option<u64>) -> u64 {
 
 /// Budget- and pressure-aware kept-mip ceiling:
 /// - Explicit `LARP_KEPT_MIPS_MB` (`cap`) always takes precedence.
+/// - `Handheld` disables kept dropped mips (`0`) to conserve 16 GB UMA memory.
 /// - Non-`PcOptimized` keeps [`kept_limit`].
 /// - `PcOptimized` lowers the floor to `32 MiB` on `< 7 GiB` and `64 MiB` on
 ///   `< 10 GiB`, and proactively ramps the limit linearly toward `0` as `used`
 ///   rises from `85%` of `budget` to `target` so cached mips evict early.
-fn kept_limit_for(f: crate::cardmem::Figures, cap: Option<u64>, pc_optimized: bool) -> u64 {
+fn kept_limit_for(
+    f: crate::cardmem::Figures,
+    cap: Option<u64>,
+    pc_optimized: bool,
+    handheld: bool,
+) -> u64 {
     if let Some(explicit) = cap {
         return explicit;
+    }
+    if handheld {
+        return 0;
     }
     let target = f.target();
     if !pc_optimized {
@@ -3091,12 +3105,12 @@ mod kept_limit_tests {
     fn pc_optimized_mip_ceiling_lowers_floors_and_ramps_under_pressure() {
         // Floors when target/24 is below the floor.
         let tiny_under_7 = Figures { budget: 512 << 20, system: 512 << 20, used: 0 };
-        assert_eq!(kept_limit_for(tiny_under_7, None, true), 32 << 20);
-        assert_eq!(kept_limit_for(tiny_under_7, None, false), 128 << 20);
+        assert_eq!(kept_limit_for(tiny_under_7, None, true, false), 32 << 20);
+        assert_eq!(kept_limit_for(tiny_under_7, None, false, false), 128 << 20);
 
         // At 8 GiB budget (< 10 GiB), target/24 exceeds 64 MiB; verify floor logic via 64 MiB tier.
         let eight_gb = Figures { budget: 8 * GIB, system: 8 * GIB, used: 0 };
-        assert_eq!(kept_limit_for(eight_gb, None, true), eight_gb.target() / 24);
+        assert_eq!(kept_limit_for(eight_gb, None, true, false), eight_gb.target() / 24);
 
         // Proactive ramp between 85% budget and target on a 6 GiB card.
         let budget = 6 * GIB;
@@ -3107,13 +3121,18 @@ mod kept_limit_tests {
         let mid = Figures { budget, system: budget, used: mid_used };
         let at_target = Figures { budget, system: budget, used: target };
 
-        let base = kept_limit_for(low, None, true);
-        assert_eq!(kept_limit_for(at_85, None, true), base);
-        let mid_lim = kept_limit_for(mid, None, true);
+        let base = kept_limit_for(low, None, true, false);
+        assert_eq!(kept_limit_for(at_85, None, true, false), base);
+        let mid_lim = kept_limit_for(mid, None, true, false);
         assert!(mid_lim > 0 && mid_lim < base, "mid_lim={mid_lim} base={base}");
-        assert_eq!(kept_limit_for(at_target, None, true), 0);
+        assert_eq!(kept_limit_for(at_target, None, true, false), 0);
+
+        // Handheld sets kept_limit = 0 unless explicitly overridden by LARP_KEPT_MIPS_MB.
+        assert_eq!(kept_limit_for(low, None, true, true), 0);
+        assert_eq!(kept_limit_for(eight_gb, None, true, true), 0);
+        assert_eq!(kept_limit_for(low, Some(128 << 20), true, true), 128 << 20);
 
         // Explicit LARP_KEPT_MIPS_MB always wins even at target pressure.
-        assert_eq!(kept_limit_for(at_target, Some(256 << 20), true), 256 << 20);
+        assert_eq!(kept_limit_for(at_target, Some(256 << 20), true, false), 256 << 20);
     }
 }

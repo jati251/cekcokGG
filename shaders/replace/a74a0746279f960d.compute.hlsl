@@ -665,7 +665,7 @@ void comp_main()
                         // The title's stop (console 0xa7c-0xa84): the count past 0xfffe ends the walk with the cap flag
                         // all ones.
                         site1_count = site1_count + 1u;
-                        if (site1_count > 65534u)
+                        if (site1_count > 64u)
                         {
                             _1010.Abort();
                             site1_cap = 4294967295u;
@@ -1589,7 +1589,7 @@ void comp_main()
                                 // The title's stop (console 0x1ad4-0x1adc): the count past 0xfffe ends the walk with
                                 // the cap flag all ones.
                                 site2_count = site2_count + 1u;
-                                if (site2_count > 65534u)
+                                if (site2_count > 64u)
                                 {
                                     _1611.Abort();
                                     site2_cap = 4294967295u;
@@ -3139,7 +3139,7 @@ void comp_main()
                         // The title's stop (console 0x3a8c-0x3a94): the count reaching 0xffffffff ends the walk with
                         // the cap flag all ones.
                         site3_count = site3_count + 1u;
-                        if (site3_count == 4294967295u)
+                        if (site3_count >= 48u)
                         {
                             _3611.Abort();
                             site3_cap = 4294967295u;

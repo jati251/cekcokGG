@@ -529,7 +529,7 @@ void comp_main()
                     }
                     _985 = _18097;
                 }
-                uint _1008 = asuint(asfloat(uint4(_591, _591, _591, cb_202_4128.Load<uint>(((min((cbo_202_4128 + 416u), 2147483584u) >> 2u) + 3u) * 4 + 0))).w);
+                uint _1008 = min(asuint(asfloat(uint4(_591, _591, _591, cb_202_4128.Load<uint>(((min((cbo_202_4128 + 416u), 2147483584u) >> 2u) + 3u) * 4 + 0))).w), 16u); // RT candidate cap (was 0xFFFF)
                 float _1014 = 0.0f + _856;
                 uint _1015 = asuint(_1014);
                 float _1016 = 0.0f + _852;

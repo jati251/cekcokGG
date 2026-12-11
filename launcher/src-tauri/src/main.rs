@@ -124,20 +124,80 @@ fn reset_bindings(
     reply(bindings::save(&target, bindings::Bindings::default()))
 }
 
+fn preflight_runtimes(
+    app: &AppHandle,
+    state: &Launcher,
+    config: &Config,
+    changes: &Values,
+) -> Result<Vec<String>> {
+    ensure!(!state.runner.busy(), "An operation is already running");
+    config.validate()?;
+    let root = process::runtime_dir(&config.paths.larp_exe)?;
+    let mut effective_settings = {
+        let _settings = state.settings_io.lock().unwrap();
+        settings::load(&config.paths.data_dir).unwrap_or_default()
+    };
+    for (key, value) in changes {
+        if value.eq_ignore_ascii_case(settings::DEFAULT) {
+            effective_settings.remove(key);
+        } else {
+            effective_settings.insert(key.clone(), value.clone());
+        }
+    }
+    let required = runtimes::required_component_ids(&config.launch, &effective_settings);
+    let missing = runtimes::missing_required(&root, &config.paths.game_dir, &required);
+    if missing.is_empty() {
+        return Ok(Vec::new());
+    }
+    let joined = missing.join(", ");
+    match runtimes::install_many(app, &root, &missing) {
+        Ok(()) => Ok(vec![format!(
+            "Pre-flight runtimes verified and installed: {joined}"
+        )]),
+        Err(error) => {
+            if !runtimes::is_package_present(&root, &config.paths.game_dir, "agility") {
+                anyhow::bail!(
+                    "Missing required runtime Direct3D 12 Agility SDK could not be downloaded: {error:#}. Connect to the internet or import runtimes in the Runtimes tab."
+                );
+            }
+            Ok(vec![format!(
+                "Warning: pre-flight runtime download failed for [{joined}] ({error:#}); continuing launch."
+            )])
+        }
+    }
+}
+
 #[tauri::command]
-fn start_process(
+async fn start_process(
     app: AppHandle,
     state: State<'_, Launcher>,
     config: Config,
     kind: process::Kind,
     changes: Values,
 ) -> Reply<()> {
-    let _operation = state
-        .operations
-        .try_lock()
-        .map_err(|_| "Runtime installation is in progress".to_owned())?;
-    let _settings = state.settings_io.lock().unwrap();
-    reply(state.runner.start(app, &state.base, config, kind, changes))
+    let state = state.inner().clone();
+    async_runtime::spawn_blocking(move || {
+        let _operation = state
+            .operations
+            .try_lock()
+            .map_err(|_| "Runtime installation is in progress".to_owned())?;
+        let preflight_notes = if kind == process::Kind::Play {
+            reply(preflight_runtimes(&app, &state, &config, &changes))?
+        } else {
+            Vec::new()
+        };
+        let _settings = state.settings_io.lock().unwrap();
+        reply(state.runner.start(
+            app,
+            &state.base,
+            config,
+            kind,
+            changes,
+            preflight_notes,
+        ))
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]

@@ -668,7 +668,7 @@ void comp_main()
                     float _1307 = asfloat(heap_ByteAddressBuffer(_1289).Load<uint>((min(((_1299 < _1298) ? 1992u : _1299), 2147483584u) >> 2u) * 4 + 0));
                     // The walks' iteration cap: dword +0x78 of the buffer at table +0x160 (console 0x940, s66), read as
                     // the translation reads it after sites 2 and 3.
-                    uint walk_cap = asuint(asfloat(uint3(_158, _158, heap_ByteAddressBuffer(_1267).Load<uint>(((min(((_1263 ? (_1261 << 4u) : 0u) + 112u), 2147483584u) >> 2u) + 2u) * 4 + 0))).z);
+                    uint walk_cap = min(asuint(asfloat(uint3(_158, _158, heap_ByteAddressBuffer(_1267).Load<uint>(((min(((_1263 ? (_1261 << 4u) : 0u) + 112u), 2147483584u) >> 2u) + 2u) * 4 + 0))).z), 16u); // RT candidate cap (was 0xFFFF)
                     float _1308 = _1256 * _737;
                     float _1312 = ((_1256 == 0.0f) || (_737 == 0.0f)) ? 0.0f : _1308;
                     float _1314 = rsqrt(mad(_759, _759, mad(_738, _738, _1239 ? 0.0f : _1238)));

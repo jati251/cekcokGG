@@ -426,8 +426,16 @@ pub(crate) struct State {
     /// Effective host VRS state currently bound on the open `HostList`:
     /// `(base_rate, combiners_opt, sri_raw_ptr)`. `None` when freshly reset or invalidated.
     host_vrs: Option<(u32, Option<[u32; 2]>, usize)>,
-    /// A foreign pass (`after_foreign`, `twin_out`) may have touched VRS state on this host list.
+    /// Local VRS inputs (targets, viewport, shading rate, list cut, or foreign
+    /// pass) changed since the last [`State::sync_vrs`] evaluation.
     dirty_vrs: bool,
+    /// A foreign pass (`after_foreign`, `twin_out`) may have touched VRS state
+    /// on this host list, requiring explicit COM re-binds even if desired state
+    /// matches `host_vrs` or defaults to `(1x1, None, None)`.
+    vrs_foreign_dirty: bool,
+    /// Last `crate::vrs::sri_epoch()` observed by [`State::sync_vrs`] (`0` =
+    /// never synced, while `sri_epoch()` starts at `1`).
+    vrs_sri_epoch: u64,
     /// Cached render-target dimensions for Tier-2 Foveated VRS+ eligibility:
     /// `(num_rtvs, first_rt_w, first_rt_h, max_bound_w, max_bound_h, sample_count)`.
     target_vrs_dims: (usize, u32, u32, u32, u32, u32),
@@ -2749,6 +2757,8 @@ impl State {
             shading_rate_set,
             host_vrs,
             dirty_vrs,
+            vrs_foreign_dirty,
+            vrs_sri_epoch,
             target_vrs_dims,
             quad_mask,
             quad_classed,
@@ -2827,7 +2837,9 @@ impl State {
         *shading_rate = (0, [0, 0]);
         *shading_rate_set = false;
         *host_vrs = None;
-        *dirty_vrs = false;
+        *dirty_vrs = true;
+        *vrs_foreign_dirty = false;
+        *vrs_sri_epoch = 0;
         *target_vrs_dims = (0, 0, 0, 0, 0, 0);
         *quad_mask = None;
         *quad_classed = None;
@@ -3359,6 +3371,7 @@ impl State {
         } else {
             (self.targets.len(), 0, 0, 0, 0, 0)
         };
+        self.dirty_vrs = true;
         if collect_rr {
             crate::rr::gbuffer::bound(&gb_slots, self.depth, gb_depth_fmt);
         }
@@ -3402,6 +3415,7 @@ impl State {
         }
         self.viewports.clear();
         self.viewports.extend_from_slice(viewports);
+        self.dirty_vrs = true;
         if !self.pending_replay {
             crate::draw::viewports(list, viewports);
         }
@@ -3457,8 +3471,11 @@ impl State {
             crate::vrs::sanitize_combiner(c0),
             crate::vrs::sanitize_combiner(c1),
         ]);
-        self.shading_rate = (base_rate, c);
-        self.shading_rate_set = true;
+        if !self.shading_rate_set || self.shading_rate != (base_rate, c) {
+            self.shading_rate = (base_rate, c);
+            self.shading_rate_set = true;
+            self.dirty_vrs = true;
+        }
     }
 
     /// Work of the layer's recorded on the host list set its own compute root signature and
@@ -3505,7 +3522,8 @@ impl State {
         self.host_vrs = None;
         self.pending_replay = true;
         self.dirty_targets |= dirty_targets;
-        self.dirty_vrs |= dirty_targets;
+        self.dirty_vrs = true;
+        self.vrs_foreign_dirty |= dirty_targets;
     }
 
     /// Replays deferred graphics fixed-function state onto `list` just before
@@ -3525,6 +3543,7 @@ impl State {
             // SAFETY: an open list.
             unsafe { list.list.OMSetRenderTargets(0, None, false, None) };
             self.target_vrs_dims = (0, 0, 0, 0, 0, 0);
+            self.dirty_vrs = true;
         }
         self.dirty_targets = false;
         if !self.viewports.is_empty() {
@@ -3741,15 +3760,22 @@ impl State {
     }
 
     /// Applies RAGE's native `RSSetShadingRate` and (when active on eligible
-    /// full-res color targets) cekcokGG's Tier-2 Foveated Shading Rate Image.
-    /// Zero COM calls when VRS is off/unsupported or when the effective state
-    /// already matches the open host list.
+    /// full-res color targets) cekcokGG's Tier-2 Foveated / VelocityVRS Shading
+    /// Rate Image. Short-circuits with ZERO locks, ZERO `Arc::clone`, and ZERO
+    /// COM calls whenever local VRS inputs and `vrs::sri_epoch()` are unchanged.
     fn sync_vrs(&mut self, list: &HostList) {
         if list.compute {
             return;
         }
+        let epoch = crate::vrs::sri_epoch();
+        if !self.dirty_vrs && self.vrs_sri_epoch == epoch {
+            return;
+        }
         let mode = crate::vrs::mode();
         if mode == crate::vrs::Mode::Off {
+            self.dirty_vrs = false;
+            self.vrs_foreign_dirty = false;
+            self.vrs_sri_epoch = epoch;
             return;
         }
         let Some(host) = crate::host::host() else {
@@ -3757,13 +3783,18 @@ impl State {
         };
         let caps = crate::vrs::caps(host);
         if caps.tier == 0 {
+            self.dirty_vrs = false;
+            self.vrs_foreign_dirty = false;
+            self.vrs_sri_epoch = epoch;
             return;
         }
         if mode == crate::vrs::Mode::On
             && !self.shading_rate_set
-            && !self.dirty_vrs
+            && !self.vrs_foreign_dirty
             && self.host_vrs.is_none()
         {
+            self.dirty_vrs = false;
+            self.vrs_sri_epoch = epoch;
             return;
         }
 
@@ -3809,12 +3840,17 @@ impl State {
         };
         let desired = (rate, combiners, sri_raw);
 
-        if !self.dirty_vrs {
+        let force_bind = self.vrs_foreign_dirty;
+        if !force_bind {
             if self.host_vrs == Some(desired) {
+                self.dirty_vrs = false;
+                self.vrs_sri_epoch = epoch;
                 return;
             }
             if self.host_vrs.is_none() && desired == (0, None, 0) {
                 self.host_vrs = Some(desired);
+                self.dirty_vrs = false;
+                self.vrs_sri_epoch = epoch;
                 return;
             }
         }
@@ -3825,8 +3861,8 @@ impl State {
 
         let prev_sri = self.host_vrs.map_or(0, |v| v.2);
         let prev_rate = self.host_vrs.map(|v| (v.0, v.1));
-        let need_sri_call = caps.tier >= 2 && (self.dirty_vrs || prev_sri != sri_raw);
-        let need_rate_call = self.dirty_vrs || prev_rate != Some((rate, combiners));
+        let need_sri_call = caps.tier >= 2 && (force_bind || prev_sri != sri_raw);
+        let need_rate_call = force_bind || prev_rate != Some((rate, combiners));
 
         // SAFETY: an open direct `ID3D12GraphicsCommandList7` (which inherits `List5`)
         // on a VRS-capable device; any bound foveated SRI is permanently in
@@ -3850,6 +3886,8 @@ impl State {
         }
         self.host_vrs = Some(desired);
         self.dirty_vrs = false;
+        self.vrs_foreign_dirty = false;
+        self.vrs_sri_epoch = epoch;
     }
 
     /// The vertex buffers the pipeline's input layout reads (`slots`) and,
@@ -8925,6 +8963,9 @@ mod tests {
         s.mark_replay_needed(true);
         assert!(s.pending_replay);
         assert!(s.dirty_targets);
+        assert!(s.dirty_vrs);
+        assert!(s.vrs_foreign_dirty);
+        assert_eq!(s.host_vrs, None);
         assert_eq!(s.host_pipeline, 0);
         assert_eq!(s.host_roots, [0; 2]);
         assert_eq!(s.host_heaps, [0; 2]);
@@ -8934,6 +8975,9 @@ mod tests {
         s.clear();
         assert!(s.pending_replay);
         assert!(!s.dirty_targets);
+        assert!(s.dirty_vrs);
+        assert!(!s.vrs_foreign_dirty);
+        assert_eq!(s.vrs_sri_epoch, 0);
         assert!(!s.topology_set);
         assert_eq!(s.topology, 0);
     }

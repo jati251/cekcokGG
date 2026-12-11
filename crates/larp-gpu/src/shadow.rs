@@ -237,8 +237,12 @@ const CARD_LEAST: u64 = 1 << 20;
 const CARD_MOST: u64 = 1024 << 20;
 const CARD_MOST_TIGHT: u64 = 768 << 20;
 const CARD_MOST_ULTRA_TIGHT: u64 = 512 << 20;
+const CARD_MOST_HANDHELD: u64 = 256 << 20;
 
-fn card_most_for(budget: Option<u64>, pc_optimized: bool) -> u64 {
+fn card_most_for(budget: Option<u64>, pc_optimized: bool, handheld: bool) -> u64 {
+    if handheld {
+        return CARD_MOST_HANDHELD;
+    }
     if !pc_optimized {
         return CARD_MOST;
     }
@@ -250,7 +254,11 @@ fn card_most_for(budget: Option<u64>, pc_optimized: bool) -> u64 {
 }
 
 fn card_most() -> u64 {
-    card_most_for(crate::cardmem::figures().map(|f| f.budget), crate::console::is_pc_optimized())
+    card_most_for(
+        crate::cardmem::figures().map(|f| f.budget),
+        crate::console::is_pc_optimized(),
+        crate::console::is_handheld(),
+    )
 }
 
 /// Bytes alive of copies' card sides, and of their "before" twins.
@@ -6077,10 +6085,14 @@ mod wide_chunk_tests {
     fn pc_optimized_scales_card_most_by_vram_budget() {
         use super::card_most_for;
         const GIB: u64 = 1 << 30;
-        assert_eq!(card_most_for(Some(6 * GIB), false), 1024 << 20);
-        assert_eq!(card_most_for(Some(6 * GIB), true), 512 << 20);
-        assert_eq!(card_most_for(Some(8 * GIB), true), 768 << 20);
-        assert_eq!(card_most_for(Some(10 * GIB), true), 1024 << 20);
-        assert_eq!(card_most_for(None, true), 1024 << 20);
+        assert_eq!(card_most_for(Some(6 * GIB), false, false), 1024 << 20);
+        assert_eq!(card_most_for(Some(6 * GIB), true, false), 512 << 20);
+        assert_eq!(card_most_for(Some(8 * GIB), true, false), 768 << 20);
+        assert_eq!(card_most_for(Some(10 * GIB), true, false), 1024 << 20);
+        assert_eq!(card_most_for(None, true, false), 1024 << 20);
+        // Handheld caps CARD_MOST to 256 MiB across all budgets.
+        assert_eq!(card_most_for(Some(6 * GIB), true, true), 256 << 20);
+        assert_eq!(card_most_for(Some(16 * GIB), true, true), 256 << 20);
+        assert_eq!(card_most_for(None, true, true), 256 << 20);
     }
 }

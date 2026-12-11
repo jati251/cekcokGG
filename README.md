@@ -1,14 +1,19 @@
 ![cekcokGG Banner](assets/banner.png)
 
-# cekcokGG v0.2.2 (forked from VODKA)
+# cekcokGG v0.3.0 (forked from VODKA)
 
-**cekcokGG** (`v0.2.2`) is a custom Windows x64 fork of **VODKA** (by **skuza**, forked from `larp`), an Xbox Series compatibility layer focused on maximum frame rates, low-VRAM/entry-RTX efficiency, adaptive PC stability, and smooth gameplay without sacrificing visual authenticity.
+**cekcokGG** (`v0.3.0`) is a custom Windows x64 fork of **VODKA** (by **skuza**, forked from `larp`), an Xbox Series compatibility layer focused on maximum frame rates, low-VRAM/entry-RTX & Intel Arc 16 GB UMA handheld (MSI Claw) efficiency, adaptive PC stability, and smooth gameplay.
 
 > **No game files included.** This repository and its release archives contain no original game files, game code, game assets, saves, caches, or proprietary SDK binaries. Supply your own copy of the Xbox Series title. This project is independent of the game's developer and publisher. Replacement HLSL shaders are written by hand or adapted from the layer's own translation output — see [`shaders/replace/README.md`](shaders/replace/README.md).
 
 ## Overview
 
 - **High-throughput D3D12 runtime (`cekcokgg.exe`)** built with Fat LTO (`x86-64-v3` for portable ZIPs, or `-NativeCpu` for host-tuned local builds), Warm Pipeline Manifest (`warm-manifest-v1.bin`) for ~10 s warm launches, multi-threaded deferred command lists, async compute, and **PC-Optimized Mode** (`--console pc-optimized`).
+- **v0.3.0 Highlights (Project MSI Claw, VelocityVRS, ChronoRT, UI Redesign & Auto-Runtimes):**
+  - **Handheld 1080p Mode (`--console handheld`):** Full Intel Arc Xe-LPG / 16 GB UMA support (MSI Claw Ultra 5 135H) with UMA 128 MB bug fix, 16 GB memory diet, auto Intel XeSS Performance + XeSS-FG 2× + XeLL, and Layer 4 potato cuts with RTGI intact.
+  - **VelocityVRS & ChronoRT (`LARP_CHRONO_RT`):** 3-tier motion-adaptive VRS++ (`2×4`/`4×2` outer corners) + zero-lock `sync_vrs()`, plus 23 tightened RT shaders & dynamic ChronoRT indoor-safe `120 m` RTGI clamp.
+  - **AAA Engine Stack:** Native Async Compute restored on 8+ core CPUs, vectorized `Load4/Store4` `HEAP_SCATTER`, Reflex hardware FPS limiter, E-core background isolation, zero-alloc `dstorage`, `LARP_MAX_ANISO`, and exact `dx.viewIdState` + `PSV0`.
+  - **Full cekcokGG UI Redesign, F10 Resolution & Pre-Flight Auto-Runtimes:** Obsidian/Ember/Cyan theme for F9/F10 & Launcher, `Resolution` inside F10, and automatic missing-runtime downloading across Americas Launcher, CLI, and GUI Launcher.
 - **v0.2.2 Low-Usage, Slim-Cache & Max-FPS Breakthroughs:**
   - **Smart Hot-Set Pipeline Precompile (`LARP_HOT_PIPELINES`, default ON in `PC-Optimized`):** Precompiles all ~2,682 compute pipelines + only actually-drawn graphics pipelines (`hot-pipelines.txt`), skipping ~85,000+ unused cold permutations to slash startup compile time and pipeline disk cache by **>90%**.
   - **Turbo / Max-FPS Mode (`LARP_TURBO=1`, Default On in `PC-Optimized`):** Enabled by default under `PC-Optimized` (opt-out via the Launcher toggle or `LARP_TURBO=0`) — applies imperceptible RAGE visual cuts (`tree_tessellation_enabled = off`, `shadow_grass_shadows = off`, `draw_scale = 85%`, low volumetrics/hair/deepsurface/imposter/decal/particles) and automatically stacks **Hybrid RT Lite** + **Dynamic VRS++** for maximum FPS while keeping authentic hardware RTGI **ON** (zero indoor bloom bugs). Explicit `settings.ini` or `LARP_*` overrides always win.
@@ -19,7 +24,7 @@
 - **Display & Visuals:** Borderless Fullscreen default, HDR10, built-in **VI-Ultrawide** (21:9, 32:9, and 16:10 presets), and optional post-processing toggles (Motion Blur, Depth of Field, Vignette, Aim/Speed Vignette, Dark Screen Edges, Heat Haze).
 - **GUI Launcher (`cekcokgg-launcher.exe`):** Tauri + WebView2 launcher with 1-click SHA-256-verified runtime downloads, **Turbo / Max-FPS**, **VRS / VRS++**, & **Hybrid RT Lite** controls, **PC Setup** diagnostics (pagefile, NVIDIA profile, GPU preference, LarpCity save import), 12-language UI, theme sync to in-game overlays, and `.dll`/`.asi` mod loading (`mods\`).
 
-See [`CHANGELOG.md`](CHANGELOG.md) for the full v0.2.2 release notes and upstream VODKA history.
+See [`CHANGELOG.md`](CHANGELOG.md) for the full v0.3.0 release notes and upstream VODKA history.
 
 ## Console Profiles & PC-Optimized Mode
 

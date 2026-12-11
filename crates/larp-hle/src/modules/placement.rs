@@ -268,16 +268,45 @@ pub fn start() {
     }
 }
 
+/// Selects the complement mask (`allowed & !better`) for background workers
+/// (E-cores on Intel 12th–15th gen or the non-V-Cache frequency CCD on Ryzen 9
+/// X3D) when at least two logical CPUs are available there; otherwise returns
+/// `None` so background workers stay on the process's `allowed` mask.
+fn background_mask(allowed: u64, better: u64) -> Option<usize> {
+    let wanted = better & allowed;
+    if wanted == 0 || wanted == allowed {
+        return None;
+    }
+    let complement = allowed & !wanted;
+    (complement.count_ones() >= 2).then_some(complement as usize)
+}
+
+#[derive(Clone, Copy)]
+struct Masks {
+    title: usize,
+    background: Option<usize>,
+}
+
+fn masks() -> Option<Masks> {
+    static MASKS: OnceLock<Option<Masks>> = OnceLock::new();
+    *MASKS.get_or_init(|| if mode() == Mode::Fast { chosen() } else { None })
+}
+
 /// The processors the title's threads and the layer's frame threads are
 /// bound to (the module's text): in [`Mode::Fast`] the host's better cores
 /// within the process's processors, where they are fewer than those;
 /// otherwise none, and nothing is bound.
 fn bound_to() -> Option<usize> {
-    static BOUND: OnceLock<Option<usize>> = OnceLock::new();
-    *BOUND.get_or_init(|| if mode() == Mode::Fast { chosen() } else { None })
+    masks().map(|m| m.title)
 }
 
-fn chosen() -> Option<usize> {
+/// The complement processors for background workers in [`Mode::Fast`], when at
+/// least two logical CPUs lie outside [`bound_to`].
+fn background_bound_to() -> Option<usize> {
+    masks().and_then(|m| m.background)
+}
+
+fn chosen() -> Option<Masks> {
     let process = host!("kernel32.dll", "GetCurrentProcess": extern "system" fn() -> *mut c_void)();
     let get = host!("kernel32.dll", "GetProcessAffinityMask": extern "system" fn(*mut c_void, *mut usize, *mut usize) -> i32);
     let (mut allowed, mut system) = (0usize, 0usize);
@@ -298,14 +327,25 @@ fn chosen() -> Option<usize> {
         );
         return None;
     }
-    tracing::info!(
-        bound = listed(wanted),
-        free = listed(allowed as u64),
-        "thread placement: the title's threads and the layer's frame threads are bound to the host's better cores \
-         as each starts; every other thread (pipeline compiles, the layer's writers, storage and XMA, the host \
-         libraries' threads) runs on all of the process's processors"
-    );
-    Some(wanted as usize)
+    let background = background_mask(allowed as u64, better);
+    if let Some(bg) = background {
+        tracing::info!(
+            bound = listed(wanted),
+            background = listed(bg as u64),
+            free = listed(allowed as u64),
+            "thread placement: the title's threads and the layer's frame threads are bound to the host's better cores \
+             as each starts; background workers (DirectStorage decompression) are isolated to the remaining cores"
+        );
+    } else {
+        tracing::info!(
+            bound = listed(wanted),
+            free = listed(allowed as u64),
+            "thread placement: the title's threads and the layer's frame threads are bound to the host's better cores \
+             as each starts; every other thread (pipeline compiles, the layer's writers, storage and XMA, the host \
+             libraries' threads) runs on all of the process's processors"
+        );
+    }
+    Some(Masks { title: wanted as usize, background })
 }
 
 /// Whose a bound thread is.
@@ -313,18 +353,18 @@ fn chosen() -> Option<usize> {
 enum Side {
     Title,
     Layer,
+    Background,
 }
 
-/// Threads bound so far: the title's, the layer's frame threads; and binds
-/// the host refused.
-static BOUND_THREADS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+/// Threads bound so far: the title's, the layer's frame threads, background
+/// workers; and binds the host refused.
+static BOUND_THREADS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
-/// Binds `thread` to [`bound_to`]'s processors, if any.
-fn bind(thread: *mut c_void, side: Side) {
-    let Some(mask) = bound_to() else { return };
+/// Binds `thread` to `mask`.
+fn bind_mask(thread: *mut c_void, mask: usize, side: Side) {
     let set = host!("kernel32.dll", "SetThreadAffinityMask": extern "system" fn(*mut c_void, usize) -> usize);
     if set(thread, mask) == 0 {
-        if BOUND_THREADS[2].fetch_add(1, Relaxed) == 0 {
+        if BOUND_THREADS[3].fetch_add(1, Relaxed) == 0 {
             tracing::warn!(
                 error = %std::io::Error::last_os_error(),
                 "thread placement: the host refused to bind a thread; it runs on all of the process's processors"
@@ -333,6 +373,12 @@ fn bind(thread: *mut c_void, side: Side) {
         return;
     }
     BOUND_THREADS[side as usize].fetch_add(1, Relaxed);
+}
+
+/// Binds `thread` to [`bound_to`]'s processors, if any.
+fn bind(thread: *mut c_void, side: Side) {
+    let Some(mask) = bound_to() else { return };
+    bind_mask(thread, mask, side);
 }
 
 fn current_thread() -> *mut c_void {
@@ -344,6 +390,15 @@ fn current_thread() -> *mut c_void {
 pub fn title_thread() {
     console_float_mode();
     bind(current_thread(), Side::Title);
+}
+
+/// Binds the calling background worker thread to the host's complement cores
+/// (E-cores on hybrid Intel CPUs or the non-V-Cache frequency CCD on Ryzen 9
+/// X3D) when at least two logical CPUs are available there; otherwise leaves it
+/// on the process's allowed processors.
+pub fn background_thread() {
+    let Some(mask) = background_bound_to() else { return };
+    bind_mask(current_thread(), mask, Side::Background);
 }
 
 /// MXCSR's flush-to-zero (results) and denormals-are-zero (inputs) bits.
@@ -406,19 +461,20 @@ fn frame_thread() {
 /// The report's line, when threads were bound since the last one.
 #[cfg(feature = "diagnostics")]
 fn report() {
-    static SAID: Mutex<[u64; 3]> = Mutex::new([0; 3]);
-    let now: [u64; 3] = std::array::from_fn(|i| BOUND_THREADS[i].load(Relaxed));
+    static SAID: Mutex<[u64; 4]> = Mutex::new([0; 4]);
+    let now: [u64; 4] = std::array::from_fn(|i| BOUND_THREADS[i].load(Relaxed));
     let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
     if *said == now {
         return;
     }
     *said = now;
     tracing::debug!(
-        "thread placement: bound to the better cores so far: {} title threads, {} of the layer's frame threads; \
-         {} binds refused",
+        "thread placement: bound so far: {} title threads, {} of the layer's frame threads (better cores), \
+         {} background threads (complement cores); {} binds refused",
         now[0],
         now[1],
-        now[2]
+        now[2],
+        now[3]
     );
 }
 
@@ -676,7 +732,7 @@ pub(crate) fn module() -> HleModule {
 
 #[cfg(test)]
 mod tests {
-    use super::{CONSOLE_PROCESSORS, largest_cache_mask};
+    use super::{CONSOLE_PROCESSORS, background_mask, largest_cache_mask};
 
     #[test]
     fn symmetric_l3_domains_choose_one_console_sized_domain() {
@@ -754,5 +810,36 @@ mod tests {
     #[test]
     fn no_l3_cache_data_returns_an_empty_mask() {
         assert_eq!(largest_cache_mask(&[], u64::MAX), 0);
+    }
+
+    #[test]
+    fn background_mask_selects_complement_when_at_least_two_cpus() {
+        // Intel hybrid: 8P/16T (0..15) + 8E/8T (16..23)
+        let p_cores = 0x0000_ffffu64;
+        let e_cores = 0x00ff_0000u64;
+        assert_eq!(
+            background_mask(p_cores | e_cores, p_cores),
+            Some(e_cores as usize)
+        );
+
+        // Ryzen 9 X3D: V-Cache CCD0 (0..15) + frequency CCD1 (16..31)
+        let ccd0 = 0x0000_ffffu64;
+        let ccd1 = 0xffff_0000u64;
+        assert_eq!(background_mask(ccd0 | ccd1, ccd0), Some(ccd1 as usize));
+
+        // Exact threshold: 2 logical CPUs in complement -> selected.
+        let two_bg = 0x0003_0000u64;
+        assert_eq!(
+            background_mask(p_cores | two_bg, p_cores),
+            Some(two_bg as usize)
+        );
+
+        // Below threshold: 1 logical CPU in complement -> None (keep allowed).
+        let one_bg = 0x0001_0000u64;
+        assert_eq!(background_mask(p_cores | one_bg, p_cores), None);
+
+        // Uniform CPU (complement empty) or disjoint better mask -> None.
+        assert_eq!(background_mask(p_cores, p_cores), None);
+        assert_eq!(background_mask(p_cores, e_cores), None);
     }
 }

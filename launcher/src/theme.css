@@ -1,28 +1,58 @@
 /* ============================================================================
- * LARP Launcher — Monochrome Design Token System
+ * cekcokGG Launcher — Signature Design Token System
  * ----------------------------------------------------------------------------
  * Edit any block below (or use the in-app Palette Studio) to re-skin the
  * entire desktop launcher. Every surface, border, ink, control, and status
- * indicator inherits directly from these 14 tokens.
+ * indicator inherits directly from these tokens.
  *
- * Tokens:
- *   --bg             Primary window canvas
- *   --bg-elevated    Cards, side rail, top bar, slide-over panels
- *   --surface        Inputs, buttons, segmented tracks, badges
- *   --surface-hover  Hover state for interactive surfaces
- *   --border         Hairline 1px structural dividers
- *   --border-strong  Emphasized borders, active outlines, focus frames
- *   --fg             Primary typography & high-emphasis icons
- *   --fg-muted       Secondary labels, descriptions, metadata
- *   --fg-subtle      Tertiary captions, placeholders, inactive glyphs
- *   --accent         Primary interactive fill (Play button, active ticks)
- *   --accent-fg      Foreground ink on top of --accent
- *   --ok             Configured / verified readiness indicator
- *   --warn           Missing / caution / stderr indicator
- *   --danger         Error / destructive indicator
+ * Signature Default ("cekcok"):
+ *   - Deep volcanic obsidian dark (#0A0A0E / #121218)
+ *   - Molten volcanic ember orange primary (#FF6B2B)
+ *   - Electric vice cyan secondary accent (#00E5FF)
+ *   - Vice magenta gradient flourish (#FF2E93)
  * ============================================================================ */
 
 :root,
+:root[data-theme="cekcok"] {
+  color-scheme: dark;
+  --bg: #0a0a0e;
+  --bg-elevated: #121218;
+  --surface: #191a24;
+  --surface-hover: #242635;
+  --border: #252838;
+  --border-strong: #3d425c;
+  --fg: #f6f7fb;
+  --fg-muted: #9ea5ba;
+  --fg-subtle: #666d85;
+  --accent: #ff6b2b;
+  --accent-fg: #140800;
+  --accent-2: #00e5ff;
+  --accent-3: #ff2e93;
+  --ok: #2ee6a6;
+  --warn: #ffb830;
+  --danger: #ff4d6d;
+}
+
+:root[data-theme="vice"] {
+  color-scheme: dark;
+  --bg: #0b0914;
+  --bg-elevated: #141022;
+  --surface: #1d1830;
+  --surface-hover: #292242;
+  --border: #2f274a;
+  --border-strong: #4c3f73;
+  --fg: #f8f6ff;
+  --fg-muted: #b1a7cc;
+  --fg-subtle: #756b94;
+  --accent: #ff2e93;
+  --accent-fg: #ffffff;
+  --accent-2: #00e5ff;
+  --accent-3: #ff6b2b;
+  --ok: #2ee6a6;
+  --warn: #ffc857;
+  --danger: #ff5c8a;
+}
+
 :root[data-theme="ember"] {
   color-scheme: dark;
   --bg: #0c0b0a;
@@ -36,6 +66,8 @@
   --fg-subtle: #736a62;
   --accent: #f97316;
   --accent-fg: #140900;
+  --accent-2: #fbbf24;
+  --accent-3: #ea580c;
   --ok: #4ade80;
   --warn: #fbbf24;
   --danger: #f87171;
@@ -54,6 +86,8 @@
   --fg-subtle: #6e6e6e;
   --accent: #f5f5f5;
   --accent-fg: #0c0c0c;
+  --accent-2: #d4d4d4;
+  --accent-3: #a3a3a3;
   --ok: #7fa68a;
   --warn: #bfa06c;
   --danger: #bf7575;
@@ -72,6 +106,8 @@
   --fg-subtle: #827f78;
   --accent: #141413;
   --accent-fg: #fdfdfc;
+  --accent-2: #3d3b38;
+  --accent-3: #6e6b65;
   --ok: #3f6b4b;
   --warn: #8f6c2e;
   --danger: #943d3d;
@@ -90,6 +126,8 @@
   --fg-subtle: #71717a;
   --accent: #f4f4f6;
   --accent-fg: #18181b;
+  --accent-2: #d4d4d8;
+  --accent-3: #a1a1aa;
   --ok: #7ea68d;
   --warn: #c2a46e;
   --danger: #c2787c;
@@ -108,6 +146,8 @@
   --fg-subtle: #72726f;
   --accent: #1a1a1a;
   --accent-fg: #f5f5f3;
+  --accent-2: #3b3b39;
+  --accent-3: #666663;
   --ok: #386144;
   --warn: #876428;
   --danger: #8c3838;
@@ -126,6 +166,8 @@
   --fg-subtle: #808080;
   --accent: #ffffff;
   --accent-fg: #000000;
+  --accent-2: #e0e0e0;
+  --accent-3: #a8a8a8;
   --ok: #ffffff;
   --warn: #b8b8b8;
   --danger: #ffffff;

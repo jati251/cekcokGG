@@ -61,7 +61,7 @@
 
 use std::collections::VecDeque;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
@@ -141,11 +141,70 @@ static API: OnceLock<Result<Api, String>> = OnceLock::new();
 static WANTED: AtomicU8 = AtomicU8::new(Mode::On as u8);
 static GIVEN: AtomicU8 = AtomicU8::new(NONE);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+/// Target minimum frame interval in microseconds (`0` = uncapped), mirrored
+/// from [`crate::frame`] so `NvAPI_D3D_SetSleepMode` paces at simulation start.
+static WANTED_INTERVAL_US: AtomicU32 = AtomicU32::new(0);
+/// The `minimum_interval_us` last attempted in [`give`] (prevents retrying on
+/// every frame when NVAPI is absent or refused).
+static GIVEN_INTERVAL_US: AtomicU32 = AtomicU32::new(0);
+/// The `minimum_interval_us` actually accepted by NVAPI's `SetSleepMode` (`0`
+/// when uncapped, off, refused, or routed through Streamline).
+static ACTIVE_INTERVAL_US: AtomicU32 = AtomicU32::new(0);
 const NONE: u8 = u8::MAX;
 
 /// Asks for `mode`, from any thread at any time.
 pub fn set(mode: Mode) {
     WANTED.store(mode as u8, Relaxed);
+}
+
+/// Sets the minimum frame interval (in microseconds, `0` when uncapped) passed
+/// to `NvAPI_D3D_SetSleepMode`. Applied cleanly on the next Reflex call.
+pub(crate) fn set_minimum_interval_us(interval_us: u32) {
+    WANTED_INTERVAL_US.store(interval_us, Relaxed);
+}
+
+fn wanted_interval_for(wanted_mode: u8, interval_us: u32, streamline_active: bool) -> u32 {
+    if wanted_mode == Mode::Off as u8 || streamline_active {
+        0
+    } else {
+        interval_us
+    }
+}
+
+fn should_give(
+    given_mode: u8,
+    wanted_mode: u8,
+    given_interval_us: u32,
+    wanted_interval_us: u32,
+) -> bool {
+    given_mode != wanted_mode || given_interval_us != wanted_interval_us
+}
+
+fn is_pacing_cap(
+    active: bool,
+    active_interval_us: u32,
+    wanted_mode: u8,
+    wanted_interval_us: u32,
+    streamline_active: bool,
+) -> bool {
+    active
+        && !streamline_active
+        && wanted_mode != Mode::Off as u8
+        && wanted_interval_us > 0
+        && active_interval_us == wanted_interval_us
+}
+
+/// True when NVAPI Reflex is actively enforcing the requested FPS cap via
+/// `SleepMode::minimum_interval_us` at simulation start, so [`crate::frame`]
+/// can skip its CPU sleep/spin loop without losing pacing.
+pub fn pacing_cap() -> bool {
+    is_pacing_cap(
+        ACTIVE.load(Relaxed),
+        ACTIVE_INTERVAL_US.load(Relaxed),
+        wanted_now(),
+        WANTED_INTERVAL_US.load(Relaxed),
+        crate::streamline::active(),
+    )
 }
 
 /// For the settings menu: how the mode stands now.
@@ -215,13 +274,24 @@ fn wanted_now() -> u8 {
 /// to the driver first.
 fn api() -> Option<Backend> {
     let wanted = wanted_now();
-    if GIVEN.load(Relaxed) != wanted {
-        give(wanted);
+    let streamline_active = crate::streamline::active();
+    let wanted_interval = wanted_interval_for(
+        wanted,
+        WANTED_INTERVAL_US.load(Relaxed),
+        streamline_active,
+    );
+    if should_give(
+        GIVEN.load(Relaxed),
+        wanted,
+        GIVEN_INTERVAL_US.load(Relaxed),
+        wanted_interval,
+    ) {
+        give(wanted, wanted_interval);
     }
     if !ACTIVE.load(Relaxed) {
         return None;
     }
-    if crate::streamline::active() {
+    if streamline_active {
         return Some(Backend::Streamline);
     }
     API.get()?.as_ref().ok().map(Backend::Nvapi)
@@ -237,46 +307,54 @@ pub(crate) fn presenting_frame() -> u64 {
 
 /// Gives the mode asked for to the driver: one thread at a time.
 #[cold]
-fn give(wanted: u8) {
+fn give(wanted: u8, interval_us: u32) {
     static GIVING: Mutex<()> = Mutex::new(());
     let _one = GIVING.lock().unwrap_or_else(PoisonError::into_inner);
-    if GIVEN.load(Relaxed) == wanted {
+    let prev_mode = GIVEN.load(Relaxed);
+    let prev_interval = GIVEN_INTERVAL_US.load(Relaxed);
+    if !should_give(prev_mode, wanted, prev_interval, interval_us) {
         return;
     }
+    let mode_changed = prev_mode != wanted;
     let on = wanted != Mode::Off as u8;
     if crate::streamline::active() {
         // Through Streamline, whose markers DLSS-G needs whatever the mode:
         // they are given with the mode off too.
-        let given = crate::streamline::reflex_mode(u32::from(wanted));
-        if given {
-            tracing::info!(
-                mode = ?[Mode::Off, Mode::On, Mode::Boost][usize::from(wanted.min(2))],
-                "Reflex: through Streamline; the update thread sleeps before each game tick as it says"
-            );
-        } else {
-            tracing::warn!("Reflex: Streamline refused the mode; no sleep and no markers");
+        if mode_changed {
+            let given = crate::streamline::reflex_mode(u32::from(wanted));
+            if given {
+                tracing::info!(
+                    mode = ?[Mode::Off, Mode::On, Mode::Boost][usize::from(wanted.min(2))],
+                    "Reflex: through Streamline; the update thread sleeps before each game tick as it says"
+                );
+            } else {
+                tracing::warn!("Reflex: Streamline refused the mode; no sleep and no markers");
+            }
+            ACTIVE.store(given, Relaxed);
         }
-        ACTIVE.store(given, Relaxed);
+        ACTIVE_INTERVAL_US.store(0, Relaxed);
+        GIVEN_INTERVAL_US.store(interval_us, Relaxed);
         GIVEN.store(wanted, Relaxed);
         return;
     }
     // Off with NVAPI never loaded: nothing to tell the driver.
     let api = if on { Some(API.get_or_init(load)) } else { API.get() };
-    let active = match api {
-        None => false,
+    let (active, active_interval) = match api {
+        None => (false, 0),
         Some(Err(why)) => {
-            if on {
+            if on && mode_changed {
                 tracing::info!("Reflex: not available: {why}");
             }
-            false
+            (false, 0)
         }
         Some(Ok(api)) => {
             let boost = wanted == Mode::Boost as u8;
+            let min_interval = if on { interval_us } else { 0 };
             let mut mode = SleepMode {
                 version: version::<SleepMode>(),
                 low_latency: u8::from(on),
                 boost: u8::from(boost),
-                minimum_interval_us: 0,
+                minimum_interval_us: min_interval,
                 use_markers: 1,
                 use_min_queue_time: 0,
                 reserved: [0; 30],
@@ -286,21 +364,28 @@ fn give(wanted: u8) {
             // takes it.
             let status = unsafe { (api.set_sleep_mode)(api.device as *mut c_void, &mut mode) };
             if status != 0 {
-                tracing::warn!(status, "Reflex: NvAPI_D3D_SetSleepMode refused the low latency mode (status -3: the driver has none)");
-                false
+                tracing::warn!(
+                    status,
+                    minimum_interval_us = min_interval,
+                    "Reflex: NvAPI_D3D_SetSleepMode refused the low latency mode (status -3: the driver has none)"
+                );
+                (false, 0)
             } else if on {
                 tracing::info!(
                     boost,
+                    minimum_interval_us = min_interval,
                     "Reflex: low latency mode on; the update thread sleeps before each game tick for as long as the driver says"
                 );
-                true
+                (true, min_interval)
             } else {
                 tracing::info!("Reflex: low latency mode off");
-                false
+                (false, 0)
             }
         }
     };
     ACTIVE.store(active, Relaxed);
+    ACTIVE_INTERVAL_US.store(active_interval, Relaxed);
+    GIVEN_INTERVAL_US.store(interval_us, Relaxed);
     GIVEN.store(wanted, Relaxed);
 }
 
@@ -553,4 +638,45 @@ pub(crate) fn line() {
         NOT_RUN.swap(0, Relaxed),
         REFUSED.swap(0, Relaxed),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wanted_interval_clears_when_off_or_streamline() {
+        assert_eq!(wanted_interval_for(Mode::On as u8, 16_667, false), 16_667);
+        assert_eq!(wanted_interval_for(Mode::Boost as u8, 33_333, false), 33_333);
+        assert_eq!(wanted_interval_for(Mode::On as u8, 0, false), 0);
+        assert_eq!(wanted_interval_for(Mode::Off as u8, 16_667, false), 0);
+        assert_eq!(wanted_interval_for(Mode::On as u8, 16_667, true), 0);
+    }
+
+    #[test]
+    fn should_give_triggers_on_mode_or_live_interval_change() {
+        let on = Mode::On as u8;
+        let boost = Mode::Boost as u8;
+        assert!(should_give(NONE, on, 0, 0));
+        assert!(!should_give(on, on, 16_667, 16_667));
+        assert!(should_give(on, on, 33_333, 16_667));
+        assert!(should_give(on, on, 16_667, 0));
+        assert!(should_give(on, boost, 16_667, 16_667));
+    }
+
+    #[test]
+    fn pacing_cap_requires_active_nvapi_matching_nonzero_interval() {
+        let off = Mode::Off as u8;
+        let on = Mode::On as u8;
+        let boost = Mode::Boost as u8;
+
+        assert!(is_pacing_cap(true, 16_667, on, 16_667, false));
+        assert!(is_pacing_cap(true, 33_333, boost, 33_333, false));
+        // Falls back when uncapped, off, inactive, Streamline-routed, or mid-change.
+        assert!(!is_pacing_cap(true, 0, on, 0, false));
+        assert!(!is_pacing_cap(false, 16_667, on, 16_667, false));
+        assert!(!is_pacing_cap(true, 16_667, off, 16_667, false));
+        assert!(!is_pacing_cap(true, 16_667, on, 16_667, true));
+        assert!(!is_pacing_cap(true, 33_333, on, 16_667, false));
+    }
 }

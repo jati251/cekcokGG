@@ -66,7 +66,7 @@ export function renderAppearanceSection(config: Config, paletteOpen: boolean): s
             <div class="setting-label-row">
               <span class="setting-label">${esc(t('Color Theme'))}</span>
             </div>
-            <p class="setting-desc">${esc(t('Applies to the cekcokGG launcher and all in-game overlays (F9 performance HUD, F10 menu, pipeline progress). Default: Ember.'))}</p>
+            <p class="setting-desc">${esc(t('Applies to the cekcokGG launcher and all in-game overlays (F9 performance HUD, F10 menu, pipeline progress). Default: cekcokGG.'))}</p>
           </div>
           <div class="setting-control-cell">
             <div class="theme-presets-inline">${chips}</div>
@@ -163,6 +163,6 @@ export function drawPaletteDrawer(theme: Theme, tokensOpen: boolean): void {
 
   if (resetBtn) {
     resetBtn.textContent = custom ? 'Reset Overrides' : 'Reset Default'
-    resetBtn.disabled = !custom && activePreset === 'ember'
+    resetBtn.disabled = !custom && activePreset === 'cekcok'
   }
 }

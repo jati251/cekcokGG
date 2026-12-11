@@ -50,8 +50,8 @@ struct Opt {
     /// the title for one that takes effect at once.
     running: Pick,
     /// A soft default supplied by an active profile/preset (`pc-optimized`,
-    /// Hybrid `RT Lite`, or `Turbo`). Always yields to `env` and explicit
-    /// `running`/`wanted`.
+    /// Hybrid `RT Lite`, `Turbo`, or `Handheld`). Always yields to `env` and
+    /// explicit `running`/`wanted`.
     soft_default: Pick,
     /// A change of an option that takes effect at once, waiting for the
     /// manager's next update.
@@ -369,12 +369,35 @@ const TURBO_SOFT_DEFAULTS: &[(&str, &str)] = &[
     ("particle_quality", "low"),
 ];
 
+/// Layer 4: Extreme Handheld 1080p / 16 GB UMA soft defaults active when
+/// `Console::Handheld` (`--console handheld` or `LARP_HANDHELD=1`) is enabled.
+/// Layered above Layer 3 Turbo and Layer 2 Hybrid RT Lite (keeping
+/// `global_illumination_quality = low` ON so interiors never blow out) while
+/// strictly yielding to any explicit `settings.ini` or `LARP_*` override.
+const HANDHELD_SOFT_DEFAULTS: &[(&str, &str)] = &[
+    ("resolution", "1920x1080"),
+    ("upscaler", "xess"),
+    ("upscaler_mode", "performance"),
+    ("frame_generator", "xess"),
+    ("frame_generation", "2x"),
+    ("texture_detail", "2 levels down"),
+    ("draw_scale", "50%"),
+    ("crowd_density", "40%"),
+    ("traffic_density", "40%"),
+    ("water_reflection_res_x", "256"),
+    ("water_reflection_res_y", "128"),
+    ("vehicle_hd_count", "1"),
+    ("ssro_sample_count", "1"),
+    ("shadow_long_shadows", "off"),
+];
+
 /// Keys actively taking effect from each soft-default layer (not overridden by
 /// an explicit `settings.ini` choice or `LARP_*` environment variable).
 struct SoftDefaultsApplied {
     pc_opt: Vec<&'static str>,
     rt_lite: Vec<&'static str>,
     turbo: Vec<&'static str>,
+    handheld: Vec<&'static str>,
 }
 
 /// Whether `LARP_PC_OPT_RAGE_TUNING` permits Layer 1 soft defaults (enabled by
@@ -385,20 +408,23 @@ fn pc_opt_rage_tuning_enabled(env_val: Option<&str>) -> bool {
     })
 }
 
-/// Applies Layer 1 (`pc-optimized`), Layer 2 (Hybrid `RT Lite`), and Layer 3
-/// (`Turbo`) soft defaults to `opts` in strict precedence order:
-/// `LARP_*` env > explicit `settings.ini`/F10 > Layer 3 Turbo > Layer 2 RT Lite
-/// > Layer 1 pc-optimized > stock title.
+/// Applies Layer 1 (`pc-optimized`), Layer 2 (Hybrid `RT Lite`), Layer 3
+/// (`Turbo`), and Layer 4 (`Handheld`) soft defaults to `opts` in strict
+/// precedence order:
+/// `LARP_*` env > explicit `settings.ini`/F10 > Layer 4 Handheld > Layer 3 Turbo
+/// > Layer 2 RT Lite > Layer 1 pc-optimized > stock title.
 fn apply_soft_defaults(
     opts: &mut [Opt],
     pc_optimized: bool,
     rage_tuning: bool,
     rt_lite: bool,
     turbo: bool,
+    handheld: bool,
 ) -> SoftDefaultsApplied {
     let mut pc_opt_applied = Vec::new();
     let mut rt_lite_applied = Vec::new();
     let mut turbo_applied = Vec::new();
+    let mut handheld_applied = Vec::new();
     let mut apply_layer = |entries: &[(&'static str, &'static str)], applied: &mut Vec<&'static str>| {
         for &(key, value) in entries {
             let Some(opt) = opts.iter_mut().find(|o| o.def.key == key) else {
@@ -415,7 +441,7 @@ fn apply_soft_defaults(
             }
         }
     };
-    if (pc_optimized || turbo) && rage_tuning {
+    if (pc_optimized || turbo || handheld) && rage_tuning {
         apply_layer(PC_OPT_SOFT_DEFAULTS, &mut pc_opt_applied);
     }
     if rt_lite {
@@ -424,15 +450,20 @@ fn apply_soft_defaults(
     if turbo {
         apply_layer(TURBO_SOFT_DEFAULTS, &mut turbo_applied);
     }
+    if handheld {
+        apply_layer(HANDHELD_SOFT_DEFAULTS, &mut handheld_applied);
+    }
     SoftDefaultsApplied {
         pc_opt: pc_opt_applied,
         rt_lite: rt_lite_applied,
         turbo: turbo_applied,
+        handheld: handheld_applied,
     }
 }
 
 /// Builds the full option table from a parsed `settings.ini`, an environment
 /// lookup, and the active soft-default flags.
+#[allow(clippy::too_many_arguments)]
 fn build_opts(
     file: &file::File,
     path: &Path,
@@ -441,6 +472,7 @@ fn build_opts(
     rage_tuning: bool,
     rt_lite: bool,
     turbo: bool,
+    handheld: bool,
 ) -> (Vec<Opt>, SoftDefaultsApplied) {
     let mut opts: Vec<Opt> = SETTINGS
         .iter()
@@ -495,7 +527,7 @@ fn build_opts(
             ),
         }
     }
-    let applied = apply_soft_defaults(&mut opts, pc_optimized, rage_tuning, rt_lite, turbo);
+    let applied = apply_soft_defaults(&mut opts, pc_optimized, rage_tuning, rt_lite, turbo, handheld);
     for o in &mut opts {
         o.running = o.wanted;
     }
@@ -531,13 +563,32 @@ pub fn load(path: PathBuf) {
         }
     };
     let file = file::File::parse(&text);
-    let pc_opt = larp_gpu::console::is_pc_optimized();
+    let handheld = larp_gpu::console::is_handheld();
+    let pc_opt = larp_gpu::console::is_pc_optimized() || handheld;
     let rage_tuning_env = std::env::var("LARP_PC_OPT_RAGE_TUNING").ok();
     let rage_tuning = pc_opt_rage_tuning_enabled(rage_tuning_env.as_deref());
-    let turbo = larp_gpu::console::is_turbo();
-    let rt_lite = larp_gpu::rt::is_rt_lite();
-    let (opts, applied) = build_opts(&file, &path, env, pc_opt, rage_tuning, rt_lite, turbo);
-    if (pc_opt || turbo) && !rage_tuning {
+    let turbo = larp_gpu::console::is_turbo()
+        || (handheld
+            && larp_gpu::console::parse_turbo_env(
+                std::env::var("LARP_TURBO").ok().as_deref(),
+            ) != Some(false));
+    let rt_lite = larp_gpu::rt::is_rt_lite()
+        || (handheld
+            && larp_gpu::rt::resolve_rt_lite(
+                std::env::var("LARP_RT_LITE").ok().as_deref(),
+                turbo,
+            ));
+    let (opts, applied) = build_opts(
+        &file,
+        &path,
+        env,
+        pc_opt,
+        rage_tuning,
+        rt_lite,
+        turbo,
+        handheld,
+    );
+    if (pc_opt || turbo || handheld) && !rage_tuning {
         tracing::info!(
             "settings: pc-optimized RAGE soft defaults disabled by LARP_PC_OPT_RAGE_TUNING"
         );
@@ -564,6 +615,13 @@ pub fn load(path: PathBuf) {
     } else if pc_opt {
         tracing::info!(
             "settings: Turbo / Max-FPS soft defaults disabled by LARP_TURBO (keeping Layer 1 pc-optimized)"
+        );
+    }
+    if handheld {
+        tracing::info!(
+            count = applied.handheld.len(),
+            keys = %applied.handheld.join(", "),
+            "settings: Handheld 1080p UMA soft defaults active (1920x1080 + XeSS Performance + XeSS-FG 2x + 2 levels down + RAGE potato cuts; RTGI low preserved)"
         );
     }
     for o in &opts {
@@ -602,9 +660,11 @@ pub fn load(path: PathBuf) {
         }
     );
     for o in opts.iter().filter(|o| matches!(o.def.target, Target::OutputSize { .. })) {
-        let given = match &o.env {
-            Some((_, v)) => format!("{} from {}", o.number(*v), o.def.env.unwrap_or_default()),
-            None => "the title's own, its saved setting".to_owned(),
+        let given = match (&o.env, o.running, o.soft_default) {
+            (Some((_, v)), _, _) => format!("{} from {}", o.number(*v), o.def.env.unwrap_or_default()),
+            (None, Some(i), _) => format!("{} from {}", o.def.choices[i].text, path.display()),
+            (None, None, Some(i)) => format!("{} (profile default)", o.def.choices[i].text),
+            (None, None, None) => "the title's own, its saved setting".to_owned(),
         };
         println!("resolution     the title's output size this run: {given}");
     }
@@ -619,13 +679,13 @@ pub fn load(path: PathBuf) {
     });
 }
 
-/// The output size this run asks for (the environment's); `None` where the
-/// title keeps its own saved one. Known from [`load`] on.
+/// The output size this run asks for (`LARP_RESOLUTION` env, else `settings.ini`);
+/// `None` where the title keeps its own saved one. Known from [`load`] on.
 pub fn output_size() -> Option<(u32, u32)> {
     let guard = state();
     let s = guard.as_ref()?;
     let o = s.opts.iter().find(|o| matches!(o.def.target, Target::OutputSize { .. }))?;
-    o.env.as_ref().map(|(_, v)| size_of(*v))
+    o.written().map(size_of)
 }
 
 /// Whether this run keeps one of the title's screen effects (the variable's value, else the
@@ -1363,8 +1423,11 @@ mod tests {
         assert_eq!(listed_within(800, 600), (1280, 720));
     }
 
+    static MENU_TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn ray_reconstruction_changes_live_and_saves_from_picture_menu() {
+        let _guard = MENU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let def = SETTINGS.iter().find(|setting| setting.target == Target::RayReconstruction).unwrap();
         let path = std::env::temp_dir().join(format!("larp-rr-menu-{}.ini", std::process::id()));
         let contents = "[picture]\nray_reconstruction = off\n";
@@ -1414,6 +1477,79 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 
+    #[test]
+    fn resolution_loads_from_ini_and_saves_from_f10_for_next_start() {
+        let _guard = MENU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let ini = "[picture]\nresolution = 2560x1440\n";
+        let f = file::File::parse(ini);
+        let (opts, _) = build_opts(&f, Path::new("settings.ini"), |_| None, false, false, false, false, false);
+        let res = opt_by_key(&opts, "resolution");
+        assert_eq!(res.written().map(size_of), Some((2560, 1440)));
+
+        // LARP_RESOLUTION environment variable still overrides settings.ini.
+        let (opts_env, _) = build_opts(
+            &f,
+            Path::new("settings.ini"),
+            |def| (def.key == "resolution").then(|| ("1920x1080".to_owned(), size(1920, 1080))),
+            false,
+            false,
+            false,
+            false,
+            false,
+        );
+        assert_eq!(opt_by_key(&opts_env, "resolution").written().map(size_of), Some((1920, 1080)));
+
+        // Changing resolution in F10 saves to settings.ini without mutating running or queuing mid-run.
+        let def = SETTINGS.iter().find(|s| s.key == "resolution").unwrap();
+        let path = std::env::temp_dir().join(format!("larp-res-menu-{}.ini", std::process::id()));
+        let start = parse(def, "1920x1080").unwrap();
+        let next_pick = parse(def, "1600x900").unwrap();
+        *state() = Some(State {
+            path: path.clone(),
+            file: file::File::parse("[picture]\nresolution = 1920x1080\n"),
+            opts: vec![Opt {
+                def,
+                wanted: start,
+                running: start,
+                soft_default: None,
+                queued: None,
+                title: Some(size(1920, 1080)),
+                env: None,
+            }],
+            menu: menu::Menu::default(),
+            manager: None,
+            live: true,
+            applied: true,
+        });
+        assert_eq!(output_size(), Some((1920, 1080)));
+
+        let press = |action| {
+            assert!(input(action, true));
+            input(0, false);
+        };
+        press(TOGGLE);
+        press(CONFIRM);
+        // Step forward from 1920x1080 -> 1680x1050 -> 1664x936 -> 1600x900.
+        press(RIGHT);
+        press(RIGHT);
+        press(RIGHT);
+        press(CONFIRM);
+
+        {
+            let guard = state();
+            let s = guard.as_ref().unwrap();
+            assert_eq!(s.opts[0].wanted, next_pick);
+            // Mid-run output stays untouched (When::Start) to preserve backbuffer budget.
+            assert_eq!(s.opts[0].running, start);
+            assert_eq!(s.opts[0].queued, None);
+        }
+        assert!(std::fs::read_to_string(&path).unwrap().contains("resolution = 1600x900"));
+
+        press(TOGGLE);
+        *state() = None;
+        std::fs::remove_file(path).unwrap();
+    }
+
     fn opt_by_key<'a>(opts: &'a [Opt], key: &str) -> &'a Opt {
         opts.iter().find(|o| o.def.key == key).unwrap_or_else(|| panic!("missing setting {key}"))
     }
@@ -1424,6 +1560,7 @@ mod tests {
             .iter()
             .chain(RT_LITE_SOFT_DEFAULTS.iter())
             .chain(TURBO_SOFT_DEFAULTS.iter())
+            .chain(HANDHELD_SOFT_DEFAULTS.iter())
         {
             let def = SETTINGS
                 .iter()
@@ -1442,7 +1579,7 @@ mod tests {
         let f = file::File::parse(&file::default_text());
         // Simulates pc-optimized with LARP_TURBO=0 (Layer 1 only).
         let (mut opts, applied) =
-            build_opts(&f, Path::new("settings.ini"), |_| None, true, true, false, false);
+            build_opts(&f, Path::new("settings.ini"), |_| None, true, true, false, false, false);
         assert_eq!(applied.pc_opt.len(), PC_OPT_SOFT_DEFAULTS.len());
         assert!(applied.rt_lite.is_empty());
         assert!(applied.turbo.is_empty());
@@ -1529,6 +1666,7 @@ volumetrics_quality = high
             true,
             true,
             true,
+            false,
         );
 
         // User settings.ini overrides Layer 1, Layer 2, and Layer 3 soft defaults.
@@ -1577,7 +1715,7 @@ volumetrics_quality = high
         let f = file::File::parse("");
         // Layer 1 disabled by LARP_PC_OPT_RAGE_TUNING=0 (with RT Lite and Turbo off).
         let (opts, applied) =
-            build_opts(&f, Path::new("settings.ini"), |_| None, true, false, false, false);
+            build_opts(&f, Path::new("settings.ini"), |_| None, true, false, false, false, false);
         assert!(applied.pc_opt.is_empty());
         assert!(applied.rt_lite.is_empty());
         assert!(applied.turbo.is_empty());
@@ -1587,7 +1725,7 @@ volumetrics_quality = high
 
         // Non-pc-optimized profile (Series X/S, Turbo off) also leaves Layer 1 inactive.
         let (opts_xsx, applied_xsx) =
-            build_opts(&f, Path::new("settings.ini"), |_| None, false, true, false, false);
+            build_opts(&f, Path::new("settings.ini"), |_| None, false, true, false, false, false);
         assert!(applied_xsx.pc_opt.is_empty());
         assert!(applied_xsx.turbo.is_empty());
         for &(key, _) in PC_OPT_SOFT_DEFAULTS {
@@ -1599,7 +1737,7 @@ volumetrics_quality = high
     fn rt_lite_keeps_rtgi_low_and_applies_all_secondary_rt_fallbacks() {
         let f = file::File::parse(&file::default_text());
         let (mut opts, applied) =
-            build_opts(&f, Path::new("settings.ini"), |_| None, true, true, true, false);
+            build_opts(&f, Path::new("settings.ini"), |_| None, true, true, true, false, false);
         assert_eq!(applied.rt_lite.len(), RT_LITE_SOFT_DEFAULTS.len());
         assert!(applied.turbo.is_empty());
 
@@ -1655,7 +1793,7 @@ volumetrics_quality = high
         let f = file::File::parse(&file::default_text());
         // Simulates default pc-optimized run (Turbo ON -> Layers 1 + 2 + 3).
         let (mut opts, applied) =
-            build_opts(&f, Path::new("settings.ini"), |_| None, true, true, true, true);
+            build_opts(&f, Path::new("settings.ini"), |_| None, true, true, true, true, false);
         assert_eq!(applied.pc_opt.len(), PC_OPT_SOFT_DEFAULTS.len());
         assert_eq!(applied.rt_lite.len(), RT_LITE_SOFT_DEFAULTS.len());
         assert_eq!(applied.turbo.len(), TURBO_SOFT_DEFAULTS.len());
@@ -1737,8 +1875,136 @@ volumetrics_quality = high
             true,
             true,
             true,
+            false,
         );
         assert_eq!(draw_scale_value(&opts_env), Some(1.0));
         assert!(!applied_env.turbo.contains(&"draw_scale"));
+    }
+
+    #[test]
+    fn handheld_layer_4_applies_all_1080p_uma_defaults_inherits_rtgi_low_and_yields_to_overrides() {
+        let f = file::File::parse(&file::default_text());
+        // Simulates default `--console handheld` run (Layers 1 + 2 + 3 + 4).
+        let (mut opts, applied) =
+            build_opts(&f, Path::new("settings.ini"), |_| None, true, true, true, true, true);
+        assert_eq!(applied.pc_opt.len(), PC_OPT_SOFT_DEFAULTS.len());
+        assert_eq!(applied.rt_lite.len(), RT_LITE_SOFT_DEFAULTS.len());
+        assert_eq!(applied.turbo.len(), TURBO_SOFT_DEFAULTS.len());
+        assert_eq!(applied.handheld.len(), HANDHELD_SOFT_DEFAULTS.len());
+
+        // Every single Layer 4 Handheld soft-default key and resolved value.
+        assert_eq!(opt_by_key(&opts, "resolution").written().map(size_of), Some((1920, 1080)));
+        assert_eq!(opt_by_key(&opts, "resolution").text(None), "default (1920x1080)");
+        assert_eq!(opt_by_key(&opts, "upscaler").written(), Some(3.0));
+        assert_eq!(opt_by_key(&opts, "upscaler").text(None), "default (xess)");
+        assert_eq!(opt_by_key(&opts, "upscaler_mode").written(), Some(0.5));
+        assert_eq!(opt_by_key(&opts, "upscaler_mode").text(None), "default (performance)");
+        assert_eq!(opt_by_key(&opts, "frame_generator").written(), Some(3.0));
+        assert_eq!(opt_by_key(&opts, "frame_generator").text(None), "default (xess)");
+        assert_eq!(opt_by_key(&opts, "frame_generation").written(), Some(1.0));
+        assert_eq!(opt_by_key(&opts, "frame_generation").text(None), "default (2x)");
+        assert_eq!(opt_by_key(&opts, "texture_detail").written(), Some(2.0));
+        assert_eq!(opt_by_key(&opts, "texture_detail").text(None), "default (2 levels down)");
+        assert_eq!(opt_by_key(&opts, "draw_scale").written(), Some(0.50));
+        assert_eq!(opt_by_key(&opts, "draw_scale").text(None), "default (50%)");
+        assert_eq!(opt_by_key(&opts, "crowd_density").written(), Some(0.40));
+        assert_eq!(opt_by_key(&opts, "traffic_density").written(), Some(0.40));
+        assert_eq!(opt_by_key(&opts, "water_reflection_res_x").written(), Some(256.0));
+        assert_eq!(opt_by_key(&opts, "water_reflection_res_y").written(), Some(128.0));
+        assert_eq!(opt_by_key(&opts, "vehicle_hd_count").written(), Some(1.0));
+        assert_eq!(opt_by_key(&opts, "ssro_sample_count").written(), Some(1.0));
+        assert_eq!(opt_by_key(&opts, "shadow_long_shadows").written(), Some(0.0));
+
+        // Inherits Layer 2 Hybrid RT Lite (`global_illumination_quality = low` = 0.0 stays ON!)
+        // and Layer 3 Turbo (`tree_tessellation_enabled = off`, `volumetrics_quality = low`, ...).
+        assert_eq!(opt_by_key(&opts, "global_illumination_quality").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "bvh_quality").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "tree_tessellation_enabled").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "volumetrics_quality").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "vrs_enabled").written(), Some(1.0));
+
+        // Verify RAGE 0x6F8 settings block writes for Handheld Layer 4 overrides.
+        let mut block = vec![0u8; BLOCK_SIZE];
+        let b = block.as_mut_ptr();
+        unsafe {
+            write(b, 0x654, Kind::U32, 3840.0); // width
+            write(b, 0x658, Kind::U32, 2160.0); // height
+            write(b, 0x5f0, Kind::I32, 1024.0); // water_reflection_res_x
+            write(b, 0x5f4, Kind::I32, 512.0); // water_reflection_res_y
+            write(b, 0x5dc, Kind::I32, 8.0); // vehicle_hd_count
+            write(b, 0x5b8, Kind::I32, 8.0); // ssro_sample_count
+            write(b, 0x5a8, Kind::Bool, 1.0); // shadow_long_shadows
+            write(b, 0x4a8, Kind::I32, 2.0); // global_illumination_quality
+            write(b, 0x524, Kind::F32, 1.0); // lod_scale
+            write(b, 0x518, Kind::F32, 1.0); // grass_lod
+            let scale = draw_scale_value(&opts);
+            assert_eq!(scale, Some(0.50));
+            apply_opts_to_block(b, &mut opts, true, scale);
+            apply_draw_scale(b, &opts, scale);
+            assert_eq!(read(b, 0x654, Kind::U32), 1920.0);
+            assert_eq!(read(b, 0x658, Kind::U32), 1080.0);
+            assert_eq!(read(b, 0x5f0, Kind::I32), 256.0);
+            assert_eq!(read(b, 0x5f4, Kind::I32), 128.0);
+            assert_eq!(read(b, 0x5dc, Kind::I32), 1.0);
+            assert_eq!(read(b, 0x5b8, Kind::I32), 1.0);
+            assert_eq!(read(b, 0x5a8, Kind::Bool), 0.0);
+            assert_eq!(read(b, 0x4a8, Kind::I32), 0.0);
+            assert!((read(b, 0x524, Kind::F32) - 0.50).abs() < 1e-4);
+            assert!((read(b, 0x518, Kind::F32) - 0.50).abs() < 1e-4);
+        }
+
+        // Explicit user `settings.ini` and `LARP_*` env overrides strictly win over Layer 4 Handheld.
+        let custom_ini = "\
+[picture]
+resolution = 1600x900
+upscaler = fsr
+upscaler_mode = balanced
+frame_generator = fsr
+frame_generation = off
+texture_detail = 1 level down
+draw_scale = 80%
+crowd_density = 75%
+
+[untested]
+water_reflection_res_x = 1024
+vehicle_hd_count = 4
+shadow_long_shadows = on
+";
+        let custom_file = file::File::parse(custom_ini);
+        let (opts_overridden, applied_overridden) = build_opts(
+            &custom_file,
+            Path::new("settings.ini"),
+            |def| match def.key {
+                "upscaler" => Some(("dlss".to_owned(), 1.0)),
+                "traffic_density" => Some(("100%".to_owned(), 1.0)),
+                _ => None,
+            },
+            true,
+            true,
+            true,
+            true,
+            true,
+        );
+        // Env wins over both settings.ini and Layer 4 Handheld.
+        assert_eq!(opt_by_key(&opts_overridden, "upscaler").written(), Some(1.0));
+        assert_eq!(opt_by_key(&opts_overridden, "traffic_density").written(), Some(1.0));
+        // settings.ini wins over Layer 4 Handheld.
+        assert_eq!(opt_by_key(&opts_overridden, "resolution").written().map(size_of), Some((1600, 900)));
+        assert_eq!(opt_by_key(&opts_overridden, "upscaler_mode").written(), Some(0.58));
+        assert_eq!(opt_by_key(&opts_overridden, "frame_generator").written(), Some(2.0));
+        assert_eq!(opt_by_key(&opts_overridden, "frame_generation").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts_overridden, "texture_detail").written(), Some(1.0));
+        assert_eq!(opt_by_key(&opts_overridden, "draw_scale").written(), Some(0.80));
+        assert_eq!(opt_by_key(&opts_overridden, "crowd_density").written(), Some(0.75));
+        assert_eq!(opt_by_key(&opts_overridden, "water_reflection_res_x").written(), Some(1024.0));
+        assert_eq!(opt_by_key(&opts_overridden, "vehicle_hd_count").written(), Some(4.0));
+        assert_eq!(opt_by_key(&opts_overridden, "shadow_long_shadows").written(), Some(1.0));
+        // Un-overridden Layer 4 keys still apply.
+        assert_eq!(opt_by_key(&opts_overridden, "water_reflection_res_y").written(), Some(128.0));
+        assert_eq!(opt_by_key(&opts_overridden, "ssro_sample_count").written(), Some(1.0));
+        assert_eq!(
+            applied_overridden.handheld,
+            vec!["water_reflection_res_y", "ssro_sample_count"]
+        );
     }
 }

@@ -282,33 +282,33 @@ mod tests {
     }
 
     #[test]
-    fn pc_optimized_auto_selects_workers_by_logical_cpus() {
-        // <= 8 and 12 logical CPUs keep the compiled-in 5 workers (async compute ON).
-        assert_eq!(select_workers(8, None, true, 4), None);
-        assert_eq!(select_workers(8, None, true, 8), None);
-        assert_eq!(select_workers(8, None, true, 12), None);
-        // >= 13 logical CPUs (e.g. 16 on 8C/16T) use 8 workers.
-        assert_eq!(select_workers(8, None, true, 13), Some(8));
-        assert_eq!(select_workers(8, None, true, 16), Some(8));
+    fn pc_optimized_defaults_to_five_workers_preserving_async_compute() {
+        // pc-optimized keeps the compiled-in 5 workers (async compute ON) across all
+        // CPU counts because LARP_DEFER_LISTS offloads host command recording.
+        assert_eq!(select_workers(8, None, true), None);
+        assert_eq!(select_workers(6, None, true), None);
+        assert_eq!(select_workers(5, None, true), None);
         // Non-pc-optimized profiles keep previous default behavior.
-        assert_eq!(select_workers(8, None, false, 8), Some(8));
-        assert_eq!(select_workers(8, None, false, 12), Some(8));
+        assert_eq!(select_workers(8, None, false), Some(8));
+        assert_eq!(select_workers(6, None, false), Some(6));
+        assert_eq!(select_workers(5, None, false), None);
     }
 
     #[test]
     fn explicit_env_override_always_wins_in_pc_optimized() {
-        // Explicit override on <= 12 CPU host still enables requested workers.
-        assert_eq!(select_workers(8, Some("8"), true, 8), Some(8));
-        assert_eq!(select_workers(8, Some("7"), true, 12), Some(7));
-        assert_eq!(select_workers(8, Some("6"), true, 8), Some(6));
-        // Explicit 5 on high-core-count host keeps 5 workers.
-        assert_eq!(select_workers(8, Some("5"), true, 16), None);
+        // Explicit override in pc-optimized still enables requested 6..=8 workers.
+        assert_eq!(select_workers(8, Some("8"), true), Some(8));
+        assert_eq!(select_workers(8, Some("7"), true), Some(7));
+        assert_eq!(select_workers(8, Some("6"), true), Some(6));
+        // Explicit 5 keeps 5 workers (native async compute ON).
+        assert_eq!(select_workers(8, Some("5"), true), None);
+        assert_eq!(select_workers(8, Some("5"), false), None);
         // Out-of-range clamping behaves identically.
-        assert_eq!(select_workers(8, Some("3"), true, 16), None);
-        assert_eq!(select_workers(8, Some("12"), true, 8), Some(8));
+        assert_eq!(select_workers(8, Some("3"), true), None);
+        assert_eq!(select_workers(8, Some("12"), true), Some(8));
         // Invalid value falls back to profile default.
-        assert_eq!(select_workers(8, Some("bogus"), true, 12), None);
-        assert_eq!(select_workers(8, Some("bogus"), true, 16), Some(8));
+        assert_eq!(select_workers(8, Some("bogus"), true), None);
+        assert_eq!(select_workers(8, Some("bogus"), false), Some(8));
     }
 }
 
@@ -772,22 +772,21 @@ fn tag_stub(s: &Subrender) -> Vec<u8> {
     stub
 }
 
-/// Minimum logical CPU count at which `pc-optimized` enables extra recording
-/// threads (which turns off RAGE's native async compute). At `<= 12` logical
-/// CPUs (4C/8T, 6C/12T), keeping the compiled-in 5 workers avoids CPU
-/// oversubscription and preserves native async compute.
-const PC_OPT_MIN_LOGICAL_CPUS_FOR_EXTRA_WORKERS: usize = 13;
-
 /// Pure selection logic for recording thread count (`None` keeps the build's 5
 /// threads and leaves RAGE's native async compute intact).
+///
+/// Under `pc-optimized`, auto-selection defaults to 5 workers across all CPU
+/// counts because `LARP_DEFER_LISTS` already offloads host D3D12 command
+/// recording to worker threads, while enabling extra subrender workers patches
+/// RAGE's native async compute switch off. Explicit
+/// `LARP_SUBRENDER_WORKERS=5..8` overrides are still honored.
 fn select_workers(
     most: usize,
     env_override: Option<&str>,
     pc_optimized: bool,
-    logical_cpus: usize,
 ) -> Option<usize> {
     let default_workers = || {
-        if pc_optimized && logical_cpus < PC_OPT_MIN_LOGICAL_CPUS_FOR_EXTRA_WORKERS {
+        if pc_optimized {
             None
         } else {
             (most > BUILT).then_some(most)
@@ -818,29 +817,21 @@ fn select_workers(
 }
 
 /// The recording threads to run, if more than the build's: what
-/// `LARP_SUBRENDER_WORKERS` asks for, else hardware-adaptive for
-/// `pc-optimized` (`5` at `<= 12` logical CPUs to preserve async compute,
-/// `most` at `>= 13`), else `most`.
+/// `LARP_SUBRENDER_WORKERS` asks for, else `5` (`None`) for `pc-optimized`
+/// across all CPU counts (preserving RAGE's native async compute), else `most`.
 fn asked(most: usize) -> Option<usize> {
     let env_val = std::env::var("LARP_SUBRENDER_WORKERS").ok();
     let pc_optimized = larp_gpu::console::is_pc_optimized();
-    let logical_cpus = std::thread::available_parallelism()
-        .map(std::num::NonZeroUsize::get)
-        .unwrap_or(BUILT);
-    let selected = select_workers(most, env_val.as_deref(), pc_optimized, logical_cpus);
-    if env_val.is_none() && pc_optimized {
-        match selected {
-            None => tracing::info!(
-                logical_cpus,
-                workers = BUILT,
-                "recording threads: pc-optimized chose {BUILT} workers (preserving title async compute)"
-            ),
-            Some(workers) => tracing::info!(
-                logical_cpus,
-                workers,
-                "recording threads: pc-optimized chose {workers} workers for high-core-count CPU"
-            ),
-        }
+    let selected = select_workers(most, env_val.as_deref(), pc_optimized);
+    if env_val.is_none() && pc_optimized && selected.is_none() {
+        let logical_cpus = std::thread::available_parallelism()
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(BUILT);
+        tracing::info!(
+            logical_cpus,
+            workers = BUILT,
+            "recording threads: pc-optimized chose {BUILT} workers (preserving title async compute)"
+        );
     }
     selected
 }

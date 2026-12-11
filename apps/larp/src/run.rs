@@ -94,6 +94,7 @@ pub fn run(opts: RunOptions<'_>) -> Result<()> {
         Console::SeriesX => larp_hle::console::Console::SeriesX,
         Console::SeriesS => larp_hle::console::Console::SeriesS,
         Console::PcOptimized => larp_hle::console::Console::PcOptimized,
+        Console::Handheld => larp_hle::console::Console::Handheld,
     };
     larp_hle::console::set(console);
     println!("console        {}", console.name());
@@ -150,7 +151,11 @@ pub fn run(opts: RunOptions<'_>) -> Result<()> {
     // Which processors title threads run on, before anything starts one.
     larp_hle::modules::placement::start();
     // The settings file before the hooks that read it.
-    larp_hle::settings::load(larp_hle::runtime::title().settings_file());
+    let settings_file = larp_hle::runtime::title().settings_file();
+    larp_hle::settings::load(settings_file.clone());
+    // Ensure required D3D12/SDL3/upscaler/frame-gen runtimes exist before
+    // host D3D12, DLSS, Streamline, MFG-Unlocker, FSR, or XeSS initialization.
+    crate::runtimes::ensure_before_run(&settings_file);
     larp_loader::report_crashes();
     larp_loader::log_crashes_to(temp.with_file_name("crashes.log"));
     larp_hle::modules::kernel::report_host_aborts();

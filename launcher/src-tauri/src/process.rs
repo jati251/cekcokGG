@@ -249,9 +249,11 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_DLSS_INT8",
     "LARP_DLSS_INT8_DIR",
     "LARP_OWNED",
+    "LARP_HANDHELD",
     "LARP_RT",
     "LARP_VRS",
     "LARP_RT_LITE",
+    "LARP_CHRONO_RT",
     "LARP_TURBO",
     "LARP_SUBRENDER_WORKERS",
     "LARP_LAZY_PIPELINES",
@@ -408,8 +410,10 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     };
     if let Some(mult) = xess_fg_mult {
         child.env("LARP_XESS_FG", mult);
-    } else if let Some(mfg) =
-        resolve_mfg_unlocker(root, &paths.game_dir, launch, streamline_dir.is_some())?
+    } else if (launch.console != "handheld"
+        || saved_settings.get("frame_generator").map(String::as_str) == Some("dlss"))
+        && let Some(mfg) =
+            resolve_mfg_unlocker(root, &paths.game_dir, launch, streamline_dir.is_some())?
     {
         child.env("LARP_MFG_UNLOCKER", mfg);
         // VODKA already configures the unlocker: keep its first-launch menu closed.
@@ -462,6 +466,9 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     }
     if launch.rt_lite {
         child.env("LARP_RT_LITE", "1");
+    }
+    if launch.chrono_rt {
+        child.env("LARP_CHRONO_RT", "1");
     }
     child.env("LARP_TURBO", if launch.turbo { "1" } else { "0" });
     if launch.subrender_workers > 0 {
@@ -639,15 +646,16 @@ impl Runner {
         config: Config,
         kind: Kind,
         changes: Values,
+        preflight_notes: Vec<String>,
     ) -> Result<()> {
         let mut active = self.active.lock().unwrap();
         ensure!(active.kind.is_none(), "An operation is already running");
         config.validate()?;
         let root = runtime_dir(&config.paths.larp_exe)?;
-        let first = prepare_command(&config, &root, kind)?;
         if kind == Kind::Play {
             settings::save(&config.paths.data_dir, &changes)?;
         }
+        let first = prepare_command(&config, &root, kind)?;
         let logs = base.join("logs");
         fs::create_dir_all(&logs)?;
         let log = OpenOptions::new()
@@ -680,6 +688,9 @@ impl Runner {
                 kind.label(),
                 config.paths.larp_exe.display()
             ));
+            for note in preflight_notes {
+                output.note(note);
+            }
             let result = runner.run(first, &config, &root, &mut output);
             if kind == Kind::Play
                 && config.launch.auto_minimize
@@ -1242,6 +1253,7 @@ mod tests {
         launch.dlss_int8 = "m-int8".into();
         launch.vrs = "foveated-aggressive".into();
         launch.rt_lite = true;
+        launch.chrono_rt = true;
         launch.turbo = true;
         launch.ultimate_edition = true;
         launch.allow_tearing = false;
@@ -1259,7 +1271,7 @@ mod tests {
             .map(|(key, _)| key.to_string_lossy().to_ascii_uppercase())
             .filter(|key| key.starts_with("LARP_"))
             .collect();
-        for key in ["LARP_RESOLUTION", "LARP_VRS", "LARP_RT_LITE", "LARP_TURBO", "LARP_NO_TEARING", "LARP_MIP_BIAS", "LARP_KEPT_MIPS_MB", "LARP_DSTORAGE_CACHE_GB"] {
+        for key in ["LARP_RESOLUTION", "LARP_VRS", "LARP_RT_LITE", "LARP_CHRONO_RT", "LARP_TURBO", "LARP_NO_TEARING", "LARP_MIP_BIAS", "LARP_KEPT_MIPS_MB", "LARP_DSTORAGE_CACHE_GB"] {
             assert!(set.iter().any(|k| k == key), "{key} not set by the test launch");
         }
         for key in &set {
@@ -1419,6 +1431,54 @@ mod tests {
         assert_eq!(
             env[std::ffi::OsStr::new("LARP_VRS")],
             Some(std::ffi::OsStr::new("foveated-aggressive"))
+        );
+    }
+
+    #[test]
+    fn play_passes_handheld_console_and_chrono_rt_env() {
+        assert!(is_managed_larp_env("LARP_HANDHELD"));
+        assert!(is_managed_larp_env("LARP_CHRONO_RT"));
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("launcher");
+        let game = temp.path().join("game");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&game).unwrap();
+        fs::write(game.join(GAME_EXE), b"exe").unwrap();
+
+        let mut config = Config {
+            paths: config::Paths {
+                game_dir: game,
+                larp_exe: root.join("cekcokgg.exe"),
+                data_dir: temp.path().join("data"),
+                cache_dir: temp.path().join("cache"),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        config.launch.console = "handheld".into();
+        assert!(!config.launch.chrono_rt);
+
+        // When chrono_rt is false, omit LARP_CHRONO_RT so Handheld's engine default (ON) applies cleanly.
+        let child = prepare_command(&config, &root, Kind::Play).unwrap();
+        let args: Vec<_> = child
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let console_pos = args.iter().position(|a| a == "--console").unwrap();
+        assert_eq!(args[console_pos + 1], "handheld");
+        assert!(child.get_envs().all(|(key, value)| {
+            !key.eq_ignore_ascii_case("LARP_CHRONO_RT") || value.is_none()
+        }));
+
+        // When chrono_rt is true, pass LARP_CHRONO_RT=1 explicitly on any profile.
+        config.launch.console = "pc-optimized".into();
+        config.launch.chrono_rt = true;
+        let child = prepare_command(&config, &root, Kind::Play).unwrap();
+        let env: std::collections::HashMap<_, _> = child.get_envs().collect();
+        assert_eq!(
+            env[std::ffi::OsStr::new("LARP_CHRONO_RT")],
+            Some(std::ffi::OsStr::new("1"))
         );
     }
 }

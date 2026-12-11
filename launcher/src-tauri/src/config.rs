@@ -53,6 +53,7 @@ pub struct LaunchOptions {
     pub rt: String,
     pub vrs: String,
     pub rt_lite: bool,
+    pub chrono_rt: bool,
     pub turbo: bool,
     pub mip_bias: Option<f32>,
     pub subrender_workers: u8,
@@ -91,6 +92,7 @@ impl Default for LaunchOptions {
             rt: "hardware".into(),
             vrs: "auto".into(),
             rt_lite: false,
+            chrono_rt: false,
             turbo: true,
             mip_bias: None,
             subrender_workers: 0,
@@ -125,7 +127,7 @@ pub struct Theme {
 impl Default for Theme {
     fn default() -> Self {
         Self {
-            preset: "ember".into(),
+            preset: "cekcok".into(),
             colors: Default::default(),
         }
     }
@@ -278,7 +280,7 @@ impl Config {
         ensure!(
             matches!(
                 options.console.as_str(),
-                "pc-optimized" | "series-x" | "series-s"
+                "pc-optimized" | "handheld" | "series-s" | "series-x"
             ),
             "Choose a console"
         );
@@ -358,7 +360,7 @@ impl Config {
         ensure!(
             matches!(
                 self.theme.preset.as_str(),
-                "ember" | "obsidian" | "paper" | "zinc" | "chalk"
+                "cekcok" | "vice" | "ember" | "obsidian" | "paper" | "zinc" | "chalk"
             ),
             "Unknown theme"
         );
@@ -597,9 +599,10 @@ mod tests {
         let mut config = Config::default();
         assert_eq!(config.launch.console, "pc-optimized");
         assert_eq!(config.launch.subrender_workers, 0);
+        assert!(!config.launch.chrono_rt);
         config.validate().unwrap();
 
-        for profile in ["pc-optimized", "series-s", "series-x"] {
+        for profile in ["pc-optimized", "handheld", "series-s", "series-x"] {
             config.launch.console = profile.into();
             config.validate().unwrap();
         }
@@ -673,6 +676,7 @@ mod tests {
     fn turbo_and_aggressive_vrs_round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let mut config = Config::initial(dir.path());
+        assert_eq!(config.theme.preset, "cekcok");
         assert!(config.launch.turbo);
         config.launch.turbo = false;
         config.launch.vrs = "foveated-aggressive".into();
@@ -680,5 +684,32 @@ mod tests {
         let loaded = Config::load(dir.path()).unwrap();
         assert!(!loaded.launch.turbo);
         assert_eq!(loaded.launch.vrs, "foveated-aggressive");
+        assert_eq!(loaded.theme.preset, "cekcok");
+
+        for preset in ["cekcok", "vice", "ember", "obsidian", "paper", "zinc", "chalk"] {
+            let mut themed = loaded.clone();
+            themed.theme.preset = preset.into();
+            themed.validate().unwrap();
+        }
+    }
+
+    #[test]
+    fn handheld_profile_and_chrono_rt_default_and_round_trip() {
+        let parsed: Config = serde_json::from_str(r#"{"launch": {}}"#).unwrap();
+        assert!(!parsed.launch.chrono_rt);
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::initial(dir.path());
+        config.launch.console = "handheld".into();
+        config.launch.chrono_rt = true;
+        config.save(dir.path()).unwrap();
+
+        let raw = fs::read_to_string(dir.path().join("launcher-config.json")).unwrap();
+        assert!(raw.contains(r#""chronoRt": true"#), "{raw}");
+        assert!(raw.contains(r#""console": "handheld""#), "{raw}");
+
+        let loaded = Config::load(dir.path()).unwrap();
+        assert_eq!(loaded.launch.console, "handheld");
+        assert!(loaded.launch.chrono_rt);
     }
 }

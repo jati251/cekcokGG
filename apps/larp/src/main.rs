@@ -13,6 +13,7 @@ mod mips;
 mod mods;
 mod pieces;
 mod run;
+mod runtimes;
 mod shader;
 mod subrender;
 mod translate;
@@ -137,7 +138,7 @@ enum Command {
         /// Actually start the title. Without it, stop after binding.
         #[arg(long)]
         execute: bool,
-        /// The console model or profile the title sees (pc-optimized, series-s, series-x).
+        /// The console model or profile the title sees (pc-optimized, handheld, series-s, series-x).
         #[arg(long, value_enum, default_value_t = Console::PcOptimized)]
         console: Console,
         /// Target in MB for lowering texture and geometry category budgets,
@@ -176,6 +177,7 @@ enum Console {
     SeriesX,
     SeriesS,
     PcOptimized,
+    Handheld,
 }
 
 fn main() -> Result<()> {
@@ -292,5 +294,15 @@ mod tests {
             panic!("expected Run subcommand");
         };
         assert_eq!(console, Console::PcOptimized);
+    }
+
+    #[test]
+    fn cli_parses_handheld_console_flag() {
+        let cli = Cli::try_parse_from(["cekcokgg", "run", "game.exe", "--console", "handheld"])
+            .expect("handheld should be accepted by --console");
+        let Command::Run { console, .. } = cli.command else {
+            panic!("expected Run subcommand");
+        };
+        assert_eq!(console, Console::Handheld);
     }
 }

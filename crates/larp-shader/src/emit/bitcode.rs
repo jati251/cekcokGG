@@ -634,6 +634,478 @@ impl Module {
         strict
     }
 
+    /// Computes exact per-input-scalar output dependency bitmasks for
+    /// `dx.viewIdState` and `PSV0`'s `InputToOutputTable`.
+    ///
+    /// Returns a `Vec<u128>` of length `ni` (allocated input scalar count),
+    /// where bit `out_idx` (`0..no`) of `result[in_idx]` is set iff output
+    /// scalar `out_idx` depends on input scalar `in_idx` via SSA dataflow,
+    /// control dependence, or writable memory / LDS round-trips.
+    pub(crate) fn view_id_deps(
+        &self,
+        inputs: &[super::container::SigElement],
+        outputs: &[super::container::SigElement],
+        ni: u32,
+        no: u32,
+    ) -> Vec<u128> {
+        if ni == 0 {
+            return Vec::new();
+        }
+        if no == 0 {
+            return vec![0; ni as usize];
+        }
+        let n = self.blocks.len();
+        if ni > 128 || no > 128 || n == 0 {
+            let full_out = if no >= 128 {
+                u128::MAX
+            } else {
+                (1u128 << no) - 1
+            };
+            return vec![full_out; ni as usize];
+        }
+        let all_inputs = if ni == 128 {
+            u128::MAX
+        } else {
+            (1u128 << ni) - 1
+        };
+
+        // 1. Reachable blocks in forward RPO from entry (block 0).
+        let mut reachable = vec![false; n];
+        let mut post = Vec::with_capacity(n);
+        let mut stack = vec![(0usize, 0usize)];
+        reachable[0] = true;
+        while let Some(top) = stack.last_mut() {
+            let (b, k) = *top;
+            top.1 += 1;
+            match successors(self.blocks[b].term).get(k) {
+                Some(&s) if !reachable[s] => {
+                    reachable[s] = true;
+                    stack.push((s, 0));
+                }
+                Some(_) => {}
+                None => {
+                    post.push(b);
+                    stack.pop();
+                }
+            }
+        }
+        post.reverse();
+        let rpo = post;
+
+        // 2. Post-dominator tree rooted at virtual `exit = n`, and direct
+        //    control-dependence lists `ctrl_deps[b]`.
+        let exit = n;
+        let mut rev_succs = vec![Vec::<usize>::new(); n + 1];
+        for &b in &rpo {
+            match self.blocks[b].term {
+                Some(Term::Br(t)) => rev_succs[t].push(b),
+                Some(Term::CondBr(_, t, f)) => {
+                    rev_succs[t].push(b);
+                    if f != t {
+                        rev_succs[f].push(b);
+                    }
+                }
+                Some(Term::Ret) | None => rev_succs[exit].push(b),
+            }
+        }
+        // Reverse-CFG RPO from `exit`; attach any reachable block inside a loop
+        // without a path to `Ret` as an auxiliary exit root so every reachable
+        // block participates in post-dominance.
+        let rev_rpo;
+        loop {
+            let mut seen = vec![false; n + 1];
+            let mut rpost = Vec::with_capacity(rpo.len() + 1);
+            let mut rstack = vec![(exit, 0usize)];
+            seen[exit] = true;
+            while let Some(top) = rstack.last_mut() {
+                let (u, k) = *top;
+                top.1 += 1;
+                match rev_succs[u].get(k) {
+                    Some(&s) if !seen[s] => {
+                        seen[s] = true;
+                        rstack.push((s, 0));
+                    }
+                    Some(_) => {}
+                    None => {
+                        rpost.push(u);
+                        rstack.pop();
+                    }
+                }
+            }
+            if let Some(&orphan) = rpo.iter().rev().find(|&&b| !seen[b]) {
+                rev_succs[exit].push(orphan);
+                continue;
+            }
+            rpost.reverse();
+            rev_rpo = rpost;
+            break;
+        }
+        let mut rev_order = vec![usize::MAX; n + 1];
+        for (i, &u) in rev_rpo.iter().enumerate() {
+            rev_order[u] = i;
+        }
+        let mut rev_preds = vec![Vec::<usize>::new(); n + 1];
+        for &u in &rev_rpo {
+            for &s in &rev_succs[u] {
+                rev_preds[s].push(u);
+            }
+        }
+        let mut ipdom = vec![usize::MAX; n + 1];
+        ipdom[exit] = exit;
+        let mut pdom_changed = true;
+        while pdom_changed {
+            pdom_changed = false;
+            for &u in rev_rpo.iter().skip(1) {
+                let mut new = usize::MAX;
+                for &p in &rev_preds[u] {
+                    if ipdom[p] == usize::MAX {
+                        continue;
+                    }
+                    new = if new == usize::MAX {
+                        p
+                    } else {
+                        let (mut x, mut y) = (p, new);
+                        while x != y {
+                            while rev_order[x] > rev_order[y] {
+                                x = ipdom[x];
+                            }
+                            while rev_order[y] > rev_order[x] {
+                                y = ipdom[y];
+                            }
+                        }
+                        x
+                    };
+                }
+                if new != ipdom[u] {
+                    ipdom[u] = new;
+                    pdom_changed = true;
+                }
+            }
+        }
+
+        // Direct control dependence (Ferrante-Ottenstein-Warren).
+        let mut ctrl_deps = vec![Vec::<usize>::new(); n];
+        for &x in &rpo {
+            if let Some(Term::CondBr(_, t, f)) = self.blocks[x].term
+                && t != f
+            {
+                let stop = ipdom[x];
+                for s in [t, f] {
+                    let mut cur = s;
+                    while cur != exit && cur != stop && cur != usize::MAX {
+                        if !ctrl_deps[cur].contains(&x) {
+                            ctrl_deps[cur].push(x);
+                        }
+                        let next = ipdom[cur];
+                        if next == cur {
+                            break;
+                        }
+                        cur = next;
+                    }
+                }
+            }
+        }
+
+        let is_const_global_ptr = |mut v: V| -> bool {
+            let mut hops = 0u8;
+            while hops < 16 {
+                hops += 1;
+                match v {
+                    V::Global(g) => return self.globals[g as usize].init.is_some(),
+                    V::Inst(idx) => match self.insts[idx as usize].op {
+                        Op::Gep(_, base, _) => v = base,
+                        Op::Cast(Cast::Bitcast, inner) => v = inner,
+                        _ => return false,
+                    },
+                    _ => return false,
+                }
+            }
+            false
+        };
+
+        let dx_op_code = |f: u32, args: &[V]| -> Option<i64> {
+            if self.funcs[f as usize].name.starts_with("dx.op.") {
+                args.first().and_then(|&op| self.int_value(op))
+            } else {
+                None
+            }
+        };
+
+        let input_read_mask = |args: &[V]| -> u128 {
+            let Some(&sig_v) = args.get(1) else {
+                return all_inputs;
+            };
+            let Some(sig_id) = self
+                .int_value(sig_v)
+                .and_then(|x| usize::try_from(x).ok())
+            else {
+                return all_inputs;
+            };
+            let Some(el) = inputs.get(sig_id) else {
+                return all_inputs;
+            };
+            let Some(start_row) = el.row else {
+                return 0;
+            };
+            let Some(row_off) = args
+                .get(2)
+                .and_then(|&v| self.int_value(v))
+                .and_then(|x| u32::try_from(x).ok())
+            else {
+                // Dynamic row index: conservatively tag all input bits.
+                return all_inputs;
+            };
+            let Some(packed_row) = start_row.checked_add(row_off) else {
+                return all_inputs;
+            };
+            if let Some(col_off) = args
+                .get(3)
+                .and_then(|&v| self.int_value(v))
+                .and_then(|x| u32::try_from(x).ok())
+            {
+                let scalar = packed_row
+                    .saturating_mul(4)
+                    .saturating_add(u32::from(el.col))
+                    .saturating_add(col_off);
+                if scalar < ni {
+                    1u128 << scalar
+                } else {
+                    all_inputs
+                }
+            } else {
+                let mut m = 0u128;
+                for c in 0..u32::from(el.cols) {
+                    let scalar = packed_row
+                        .saturating_mul(4)
+                        .saturating_add(u32::from(el.col))
+                        .saturating_add(c);
+                    if scalar < ni {
+                        m |= 1u128 << scalar;
+                    }
+                }
+                if m != 0 { m } else { all_inputs }
+            }
+        };
+
+        // 3. Monotone fixed-point forward propagation over SSA values,
+        //    transitive control dependences, and writable memory / LDS taint.
+        let mut inst_mask = vec![0u128; self.insts.len()];
+        let mut block_ctrl_mask = vec![0u128; n];
+        let mut mem_taint = 0u128;
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for &b in &rpo {
+                let mut cm = block_ctrl_mask[b];
+                for &x in &ctrl_deps[b] {
+                    cm |= block_ctrl_mask[x];
+                    if let Some(Term::CondBr(V::Inst(ci), _, _)) = self.blocks[x].term {
+                        cm |= inst_mask[ci as usize];
+                    }
+                }
+                if cm != block_ctrl_mask[b] {
+                    block_ctrl_mask[b] = cm;
+                    changed = true;
+                }
+            }
+            for &b in &rpo {
+                let bctrl = block_ctrl_mask[b];
+                for &i in &self.blocks[b].phis {
+                    let mut m = inst_mask[i as usize];
+                    if let Op::Phi(arms) = &self.insts[i as usize].op {
+                        let mut first_val: Option<V> = None;
+                        let mut all_same = true;
+                        for &(val, pred) in arms {
+                            if !reachable[pred] {
+                                continue;
+                            }
+                            if let V::Inst(vi) = val {
+                                m |= inst_mask[vi as usize];
+                            }
+                            match first_val {
+                                None => first_val = Some(val),
+                                Some(fv) if fv != val => all_same = false,
+                                _ => {}
+                            }
+                        }
+                        if !all_same {
+                            for &(_, pred) in arms {
+                                if !reachable[pred] {
+                                    continue;
+                                }
+                                m |= block_ctrl_mask[pred];
+                                if let Some(Term::CondBr(V::Inst(ci), t, f)) =
+                                    self.blocks[pred].term
+                                    && t != f
+                                {
+                                    m |= inst_mask[ci as usize];
+                                }
+                            }
+                        }
+                    }
+                    if m != inst_mask[i as usize] {
+                        inst_mask[i as usize] = m;
+                        changed = true;
+                    }
+                }
+                for &i in &self.blocks[b].body {
+                    let inst = &self.insts[i as usize];
+                    let mut m = inst_mask[i as usize];
+                    for_each_operand(&inst.op, |v| {
+                        if let V::Inst(vi) = v {
+                            m |= inst_mask[vi as usize];
+                        }
+                    });
+                    match &inst.op {
+                        Op::Call(f, args) => match dx_op_code(*f, args) {
+                            // loadInput, evalSnapped, evalSampleIndex,
+                            // evalCentroid, attributeAtVertex
+                            Some(4 | 87 | 88 | 89 | 137) => m |= input_read_mask(args),
+                            // Wave & quad ops observe the active lane mask of
+                            // enclosing conditional branches.
+                            Some(110..=123 | 135..=136) => m |= bctrl,
+                            _ => {}
+                        },
+                        Op::Load(ptr) => {
+                            if !is_const_global_ptr(*ptr) {
+                                m |= mem_taint;
+                            }
+                        }
+                        Op::Store(_, _) => {
+                            let store_taint = m | bctrl;
+                            if (mem_taint | store_taint) != mem_taint {
+                                mem_taint |= store_taint;
+                                changed = true;
+                            }
+                        }
+                        Op::AtomicRmw(_, _, _) | Op::CmpXchg(_, _, _) => {
+                            let store_taint = m | bctrl;
+                            if (mem_taint | store_taint) != mem_taint {
+                                mem_taint |= store_taint;
+                                changed = true;
+                            }
+                            m |= mem_taint;
+                        }
+                        _ => {}
+                    }
+                    if m != inst_mask[i as usize] {
+                        inst_mask[i as usize] = m;
+                        changed = true;
+                    }
+                }
+            }
+        }
+
+        // 4. Collect output scalar dependencies at every `storeOutput`
+        //    (and conditional `emitStream` / `emitThenCutStream`).
+        let val_mask = |v: V| -> u128 {
+            match v {
+                V::Inst(vi) => inst_mask[vi as usize],
+                _ => 0,
+            }
+        };
+        let mut out_deps = vec![0u128; no as usize];
+        for &b in &rpo {
+            let bctrl = block_ctrl_mask[b];
+            for &i in &self.blocks[b].body {
+                if let Op::Call(f, args) = &self.insts[i as usize].op {
+                    match dx_op_code(*f, args) {
+                        // dx.op.storeOutput
+                        Some(5) => {
+                            let dep = args.get(4).map_or(0, |&v| val_mask(v))
+                                | args.get(2).map_or(0, |&v| val_mask(v))
+                                | args.get(3).map_or(0, |&v| val_mask(v))
+                                | bctrl;
+                            if dep == 0 {
+                                continue;
+                            }
+                            let sig_el = args
+                                .get(1)
+                                .and_then(|&v| self.int_value(v))
+                                .and_then(|x| usize::try_from(x).ok())
+                                .and_then(|id| outputs.get(id));
+                            let Some(el) = sig_el else {
+                                for d in &mut out_deps {
+                                    *d |= dep;
+                                }
+                                continue;
+                            };
+                            let Some(start_row) = el.row else {
+                                continue;
+                            };
+                            let row_off = args
+                                .get(2)
+                                .and_then(|&v| self.int_value(v))
+                                .and_then(|x| u32::try_from(x).ok());
+                            let Some(packed_row) =
+                                row_off.and_then(|r| start_row.checked_add(r))
+                            else {
+                                for d in &mut out_deps {
+                                    *d |= dep;
+                                }
+                                continue;
+                            };
+                            if let Some(col_off) = args
+                                .get(3)
+                                .and_then(|&v| self.int_value(v))
+                                .and_then(|x| u32::try_from(x).ok())
+                            {
+                                let out_idx = packed_row
+                                    .saturating_mul(4)
+                                    .saturating_add(u32::from(el.col))
+                                    .saturating_add(col_off);
+                                if out_idx < no {
+                                    out_deps[out_idx as usize] |= dep;
+                                } else {
+                                    for d in &mut out_deps {
+                                        *d |= dep;
+                                    }
+                                }
+                            } else {
+                                let mut any = false;
+                                for c in 0..u32::from(el.cols) {
+                                    let out_idx = packed_row
+                                        .saturating_mul(4)
+                                        .saturating_add(u32::from(el.col))
+                                        .saturating_add(c);
+                                    if out_idx < no {
+                                        out_deps[out_idx as usize] |= dep;
+                                        any = true;
+                                    }
+                                }
+                                if !any {
+                                    for d in &mut out_deps {
+                                        *d |= dep;
+                                    }
+                                }
+                            }
+                        }
+                        // dx.op.emitStream / dx.op.emitThenCutStream
+                        Some(97 | 99) if bctrl != 0 => {
+                            for d in &mut out_deps {
+                                *d |= bctrl;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        // 5. Transpose output->input bitmasks into DXIL's input->output layout.
+        let mut in_to_out = vec![0u128; ni as usize];
+        for (out_idx, &in_mask) in out_deps.iter().enumerate() {
+            let mut rem = in_mask;
+            let out_bit = 1u128 << out_idx;
+            while rem != 0 {
+                let in_idx = rem.trailing_zeros() as usize;
+                in_to_out[in_idx] |= out_bit;
+                rem &= rem - 1;
+            }
+        }
+        in_to_out
+    }
+
     pub fn mark_whole_quad(&mut self, block: usize) {
         self.whole_quad.insert(block);
     }

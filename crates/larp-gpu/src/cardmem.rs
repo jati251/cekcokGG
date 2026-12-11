@@ -170,6 +170,37 @@ fn look() -> (Option<Figures>, u64) {
     (l.figures, l.heaps)
 }
 
+/// Physical RAM threshold (18 GiB) at or below which UMA adapters automatically
+/// cap their card budget to [`HANDHELD_UMA_BUDGET_CAP`] when `--card-budget` is
+/// unset, preventing Windows + CPU + GPU combined OOM on 16 GB LPDDR5 systems.
+const UMA_16GB_MAX_PHYS_BYTES: u64 = 18 << 30;
+/// Effective card-memory ceiling (4,800 MiB) for `Console::Handheld` and
+/// `<= 18 GiB` UMA systems when `--card-budget` is unset.
+const HANDHELD_UMA_BUDGET_CAP: u64 = 4_800 << 20;
+
+fn cached_total_physical_ram() -> Option<u64> {
+    static RAM: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *RAM.get_or_init(crate::host::total_physical_ram)
+}
+
+fn effective_card_budget(
+    system: u64,
+    asked: u64,
+    handheld: bool,
+    uma: bool,
+    total_phys: Option<u64>,
+) -> u64 {
+    if asked != 0 {
+        return system.min(asked);
+    }
+    let uma_16gb = uma && total_phys.is_some_and(|ram| ram <= UMA_16GB_MAX_PHYS_BYTES);
+    if handheld || uma_16gb {
+        system.min(HANDHELD_UMA_BUDGET_CAP)
+    } else {
+        system
+    }
+}
+
 fn refresh_look(l: &mut Look) {
     let frame = crate::frame::current();
     if l.at.is_some_and(|at| l.frame == frame && at.elapsed() < HELD) {
@@ -177,10 +208,29 @@ fn refresh_look(l: &mut Look) {
     }
     let new_frame = l.at.is_none() || l.frame != frame;
     let asked = ASKED.load(Relaxed);
-    l.figures = crate::host::host().and_then(|h| h.video_memory()).map(|[system, used, ..]| Figures {
-        budget: if asked == 0 { system } else { system.min(asked) },
-        system,
-        used,
+    let handheld = crate::console::is_handheld();
+    let total_phys = cached_total_physical_ram();
+    l.figures = crate::host::host().and_then(|h| h.video_memory()).map(|[system, used, ..]| {
+        let uma = crate::host::is_uma();
+        let budget = effective_card_budget(system, asked, handheld, uma, total_phys);
+        if asked == 0 && budget < system {
+            static LOGGED_UMA_CAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !LOGGED_UMA_CAP.swap(true, Relaxed) {
+                tracing::info!(
+                    system_mb = system >> 20,
+                    budget_mb = budget >> 20,
+                    handheld,
+                    uma,
+                    total_ram_mb = total_phys.map_or(0, |b| b >> 20),
+                    "card memory: 16 GB UMA / Handheld budget cap active (override with --card-budget)"
+                );
+            }
+        }
+        Figures {
+            budget,
+            system,
+            used,
+        }
     });
     l.heaps = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps);
     l.placed = 0;
@@ -417,13 +467,15 @@ fn placement_room_since(f: Figures, placed: u64, upscaler: bool) -> u64 {
 const UPSCALER_ROOM: u64 = 512 << 20;
 
 /// The use the copies placed on the card may bring the card's to: four
-/// fifths of the budget (or 72% under `PcOptimized` when budget < 7 GiB),
-/// less [`UPSCALER_ROOM`] on a card under [`SHARE_UNDER`] with Ray
-/// Reconstruction or frame generation on. A copy past it is placed in the
+/// fifths of the budget (65% under `Handheld`, or 72% under `PcOptimized` when
+/// budget < 7 GiB), less [`UPSCALER_ROOM`] on a card under [`SHARE_UNDER`] with
+/// Ray Reconstruction or frame generation on. A copy past it is placed in the
 /// PC's memory, which costs reads over the bus; past the budget the system
 /// pages and the device is removed.
-fn placement_cap_for(budget: u64, upscaler: bool, pc_optimized: bool) -> u64 {
-    let cap = if pc_optimized && budget < ULTRA_TIGHT_UNDER {
+fn placement_cap_for(budget: u64, upscaler: bool, pc_optimized: bool, handheld: bool) -> u64 {
+    let cap = if handheld {
+        (u128::from(budget) * 65 / 100) as u64
+    } else if pc_optimized && budget < ULTRA_TIGHT_UNDER {
         (u128::from(budget) * 72 / 100) as u64
     } else {
         budget / 10 * 8
@@ -432,13 +484,18 @@ fn placement_cap_for(budget: u64, upscaler: bool, pc_optimized: bool) -> u64 {
 }
 
 fn placement_cap(budget: u64, upscaler: bool) -> u64 {
-    placement_cap_for(budget, upscaler, crate::console::is_pc_optimized())
+    placement_cap_for(
+        budget,
+        upscaler,
+        crate::console::is_pc_optimized(),
+        crate::console::is_handheld(),
+    )
 }
 
 /// Whether Ray Reconstruction or frame generation is on, so takes card
 /// memory of its own ([`placement_cap`]).
 fn upscaler_on() -> bool {
-    crate::rr::ready() || crate::dlssfg::generated_each() > 0
+    crate::rr::ready() || crate::dlssfg::generated_each() > 0 || crate::xefg::presents()
 }
 
 fn placement_room() -> u64 {
@@ -560,7 +617,11 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
          placed {} on 4 KiB, {} MB less than at 64 KiB",
         mb(f.target()),
         mb(f.budget),
-        if f.budget < f.system { " (--card-budget)" } else { "" },
+        if f.budget < f.system {
+            if ASKED.load(Relaxed) != 0 { " (--card-budget)" } else { " (UMA/handheld cap)" }
+        } else {
+            ""
+        },
         if f.used > f.target() { "over" } else { "under" },
         mb(f.used.abs_diff(f.target())),
         c[LOOKS_OVER],
@@ -615,18 +676,58 @@ mod tests {
     #[test]
     fn pc_optimized_tightens_placement_cap_under_seven_gib() {
         let six_gb = 6 * GIB;
-        assert_eq!(placement_cap_for(six_gb, false, false), six_gb / 10 * 8);
-        assert_eq!(placement_cap_for(six_gb, false, true), (u128::from(six_gb) * 72 / 100) as u64);
+        assert_eq!(placement_cap_for(six_gb, false, false, false), six_gb / 10 * 8);
+        assert_eq!(placement_cap_for(six_gb, false, true, false), (u128::from(six_gb) * 72 / 100) as u64);
         assert_eq!(
-            placement_cap_for(six_gb, true, true),
+            placement_cap_for(six_gb, true, true, false),
             ((u128::from(six_gb) * 72 / 100) as u64).saturating_sub(UPSCALER_ROOM)
         );
         // At >= 7 GiB, PcOptimized keeps the standard 80% cap.
-        assert_eq!(placement_cap_for(EIGHT_GB_BUDGET, false, true), EIGHT_GB_BUDGET / 10 * 8);
+        assert_eq!(placement_cap_for(EIGHT_GB_BUDGET, false, true, false), EIGHT_GB_BUDGET / 10 * 8);
         assert_eq!(
-            placement_cap_for(EIGHT_GB_BUDGET, true, true),
+            placement_cap_for(EIGHT_GB_BUDGET, true, true, false),
             (EIGHT_GB_BUDGET / 10 * 8).saturating_sub(UPSCALER_ROOM)
         );
+        // Handheld tightens placement cap to 65% regardless of budget size.
+        let handheld_budget = HANDHELD_UMA_BUDGET_CAP;
+        assert_eq!(
+            placement_cap_for(handheld_budget, false, true, true),
+            (u128::from(handheld_budget) * 65 / 100) as u64
+        );
+        assert_eq!(
+            placement_cap_for(handheld_budget, true, true, true),
+            ((u128::from(handheld_budget) * 65 / 100) as u64).saturating_sub(UPSCALER_ROOM)
+        );
+    }
+
+    #[test]
+    fn handheld_and_16gb_uma_cap_effective_card_budget_when_unset() {
+        let system_8gb = 8 * GIB;
+        let system_4gb = 4 * GIB;
+        // Handheld caps system budget to 4,800 MiB when --card-budget is unset.
+        assert_eq!(
+            effective_card_budget(system_8gb, 0, true, false, Some(32 * GIB)),
+            HANDHELD_UMA_BUDGET_CAP
+        );
+        assert_eq!(
+            effective_card_budget(system_4gb, 0, true, true, Some(16 * GIB)),
+            system_4gb
+        );
+        // Non-handheld 16 GB UMA (<= 18 GiB RAM) also caps to 4,800 MiB.
+        assert_eq!(
+            effective_card_budget(system_8gb, 0, false, true, Some(16 * GIB)),
+            HANDHELD_UMA_BUDGET_CAP
+        );
+        assert_eq!(
+            effective_card_budget(system_8gb, 0, false, true, Some(18 * GIB)),
+            HANDHELD_UMA_BUDGET_CAP
+        );
+        // 24 GB / 32 GB UMA or discrete GPUs keep the system budget.
+        assert_eq!(effective_card_budget(system_8gb, 0, false, true, Some(24 * GIB)), system_8gb);
+        assert_eq!(effective_card_budget(system_8gb, 0, false, false, Some(16 * GIB)), system_8gb);
+        // Explicit --card-budget always wins over the UMA/handheld cap.
+        let explicit = 6 * GIB;
+        assert_eq!(effective_card_budget(system_8gb, explicit, true, true, Some(16 * GIB)), explicit);
     }
 
     #[test]

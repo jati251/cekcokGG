@@ -38,7 +38,9 @@ use windows::Win32::Graphics::Direct3D12::{
 const HEAP: u64 = 16 << 20;
 /// Smaller heap under `PcOptimized` when card budget is under 7 GiB.
 const HEAP_COMPACT: u64 = 8 << 20;
-/// The largest copy placed: one heap holds 16 of them at least (8 in compact mode).
+/// Leanest heap under `Handheld` (16 GB UMA).
+const HEAP_HANDHELD: u64 = 4 << 20;
+/// The largest copy placed: one heap holds 16 of them at least (8 in compact mode, 4 in handheld).
 const LARGEST: u64 = 1 << 20;
 /// A buffer's placement alignment.
 const ALIGN: u64 = 1 << 16;
@@ -46,9 +48,13 @@ const ALIGN: u64 = 1 << 16;
 const SLACK: u64 = 64 << 20;
 /// Tighter slack under `PcOptimized` when card budget is under 7 GiB.
 const SLACK_COMPACT: u64 = 32 << 20;
+/// Leanest slack under `Handheld` (16 GB UMA).
+const SLACK_HANDHELD: u64 = 16 << 20;
 
-const fn slab_limits(ultra_tight: bool, pc_optimized: bool) -> (u64, u64) {
-    if pc_optimized && ultra_tight {
+const fn slab_limits(ultra_tight: bool, pc_optimized: bool, handheld: bool) -> (u64, u64) {
+    if handheld {
+        (HEAP_HANDHELD, SLACK_HANDHELD)
+    } else if pc_optimized && ultra_tight {
         (HEAP_COMPACT, SLACK_COMPACT)
     } else {
         (HEAP, SLACK)
@@ -201,6 +207,7 @@ pub(crate) fn place(size: u64) -> Option<(ID3D12Heap, u64, Placed)> {
     let (heap_size, slack) = slab_limits(
         crate::cardmem::ultra_tight_budget(),
         crate::console::is_pc_optimized(),
+        crate::console::is_handheld(),
     );
     SLABS
         .lock()
@@ -364,20 +371,33 @@ mod tests {
 
     #[test]
     fn pc_optimized_ultra_tight_tier_uses_eight_mib_heap_and_thirty_two_mib_slack() {
-        assert_eq!(slab_limits(false, false), (HEAP, SLACK));
-        assert_eq!(slab_limits(true, false), (HEAP, SLACK));
-        assert_eq!(slab_limits(false, true), (HEAP, SLACK));
-        assert_eq!(slab_limits(true, true), (HEAP_COMPACT, SLACK_COMPACT));
+        assert_eq!(slab_limits(false, false, false), (HEAP, SLACK));
+        assert_eq!(slab_limits(true, false, false), (HEAP, SLACK));
+        assert_eq!(slab_limits(false, true, false), (HEAP, SLACK));
+        assert_eq!(slab_limits(true, true, false), (HEAP_COMPACT, SLACK_COMPACT));
+        assert_eq!(slab_limits(false, true, true), (HEAP_HANDHELD, SLACK_HANDHELD));
+        assert_eq!(slab_limits(true, true, true), (HEAP_HANDHELD, SLACK_HANDHELD));
 
         let c = counts();
         let mut slabs = Slabs::<u32> { counts: c, now: None };
-        let (heap_size, slack) = slab_limits(true, true);
+        let (heap_size, slack) = slab_limits(true, true, false);
         let p = slabs.place_with_limits(ALIGN, heap_size, slack, |sz| {
             assert_eq!(sz, HEAP_COMPACT);
             Some(1)
         });
         assert!(p.is_some());
         assert_eq!(c.kept.load(Relaxed), HEAP_COMPACT);
+        drop(p);
+        slabs.now = None;
+        assert_eq!(c.kept.load(Relaxed), 0);
+
+        let (handheld_heap, handheld_slack) = slab_limits(true, true, true);
+        let p = slabs.place_with_limits(LARGEST, handheld_heap, handheld_slack, |sz| {
+            assert_eq!(sz, HEAP_HANDHELD);
+            Some(2)
+        });
+        assert!(p.is_some());
+        assert_eq!(c.kept.load(Relaxed), HEAP_HANDHELD);
         drop(p);
         slabs.now = None;
         assert_eq!(c.kept.load(Relaxed), 0);

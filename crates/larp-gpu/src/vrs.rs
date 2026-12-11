@@ -13,7 +13,7 @@
 //! - `auto` / unset: `foveated-aggressive` when `console::is_turbo()`, else
 //!   `foveated` when `console::is_pc_optimized()`, else `on`.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use windows::Win32::Graphics::Direct3D12::*;
@@ -38,16 +38,146 @@ pub const COMBINER_MIN: u32 = 2;
 pub const COMBINER_MAX: u32 = 3;
 pub const COMBINER_SUM: u32 = 4;
 
-/// Inner foveated radius (normalized ellipse radius, `0.0..=1.0` to edge):
-/// 100% native `1x1` pixel sharpness across the central focus area.
+/// Tier 0 (`Still`) inner foveated radius (`VRS+`): 100% native `1x1` center sharpness.
 const FOVEA_INNER_RADIUS: f32 = 0.68;
-/// Mid-periphery ring outer radius: `2x1` horizontally on left/right edges,
-/// `1x2` vertically on top/bottom edges. Beyond this radius uses `2x2`.
+/// Tier 0 (`Still`) mid-periphery ring outer radius (`VRS+`): `2x1` left/right, `1x2` top/bottom; `> 0.86` uses `2x2`.
 const FOVEA_MID_RADIUS: f32 = 0.86;
-/// Aggressive Turbo (`VRS++`) inner sharp `1x1` focus ellipse radius.
+/// Tier 0 (`Still`) aggressive Turbo (`VRS++`) inner sharp `1x1` focus ellipse radius.
 const FOVEA_AGGRESSIVE_INNER_RADIUS: f32 = 0.55;
-/// Aggressive Turbo (`VRS++`) mid-periphery ring outer radius (`2x1`/`1x2`; `> 0.76` uses `2x2`).
+/// Tier 0 (`Still`) aggressive Turbo (`VRS++`) mid-periphery ring outer radius (`2x1`/`1x2`; `> 0.76` uses `2x2`).
 const FOVEA_AGGRESSIVE_MID_RADIUS: f32 = 0.76;
+
+/// Tier 1 (`Moving`) tighter ellipse radii for `VRS+` and `VRS++`.
+const FOVEA_MOVING_INNER_RADIUS: f32 = 0.55;
+const FOVEA_MOVING_MID_RADIUS: f32 = 0.76;
+const FOVEA_AGGRESSIVE_MOVING_INNER_RADIUS: f32 = 0.48;
+const FOVEA_AGGRESSIVE_MOVING_MID_RADIUS: f32 = 0.68;
+
+/// Tier 2 (`FastPan`) tightest crisp focus center (`0.42 / 0.64`) with `2x2` outer periphery
+/// and optional `2x4`/`4x2` beyond `0.86` when `AdditionalShadingRatesSupported` is true.
+const FOVEA_FAST_INNER_RADIUS: f32 = 0.42;
+const FOVEA_FAST_MID_RADIUS: f32 = 0.64;
+const FOVEA_FAST_EXTREME_RADIUS: f32 = 0.86;
+
+/// VelocityVRS camera-motion hysteresis thresholds (per frame).
+const ANGULAR_TIER1_ENTER: f32 = 0.015;
+const ANGULAR_TIER2_ENTER: f32 = 0.045;
+const LINEAR_TIER1_ENTER: f32 = 0.20;
+const LINEAR_TIER2_ENTER: f32 = 0.55;
+const ANGULAR_TIER1_EXIT: f32 = 0.008;
+const ANGULAR_TIER2_EXIT: f32 = 0.028;
+const LINEAR_TIER1_EXIT: f32 = 0.12;
+const LINEAR_TIER2_EXIT: f32 = 0.35;
+/// Consecutive calm frames held before stepping down one VelocityVRS tier
+/// (~15 frames prevents per-frame SRI flickering).
+const HOLD_FRAMES_STEP_DOWN: u8 = 15;
+
+/// Motion-velocity adaptive VRS tier selecting which pre-uploaded SRI in the
+/// 3-tier immutable bank is bound on eligible full-resolution color targets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u8)]
+pub enum MotionTier {
+    /// Camera still or slow movement: widest `1x1` center ellipse.
+    Still = 0,
+    /// Moderate camera turning or driving speed: tighter ellipse.
+    Moving = 1,
+    /// Fast camera pan or high-speed motion: tightest crisp center (`0.42 / 0.64`)
+    /// with `2x2` outer periphery and optional `2x4`/`4x2` extreme corners.
+    FastPan = 2,
+}
+
+impl MotionTier {
+    pub const ALL: [MotionTier; 3] = [MotionTier::Still, MotionTier::Moving, MotionTier::FastPan];
+
+    #[inline]
+    pub const fn from_u8(raw: u8) -> Self {
+        match raw {
+            1 => MotionTier::Moving,
+            2 => MotionTier::FastPan,
+            _ => MotionTier::Still,
+        }
+    }
+
+    #[inline]
+    pub const fn as_usize(self) -> usize {
+        self as usize
+    }
+}
+
+/// Fast-escalate / slow-decay hysteresis state machine for VelocityVRS.
+#[derive(Debug, Clone, Copy)]
+struct VelocityTracker {
+    tier: MotionTier,
+    calm_frames: u8,
+}
+
+impl VelocityTracker {
+    const fn new() -> Self {
+        Self {
+            tier: MotionTier::Still,
+            calm_frames: 0,
+        }
+    }
+
+    /// Advances the tracker by one frame of `(angular_rad, linear_units)` camera
+    /// motion and returns `Some(new_tier)` only when the active tier changes.
+    fn update(&mut self, angular_rad: f32, linear_units: f32) -> Option<MotionTier> {
+        let ang = if angular_rad.is_finite() && angular_rad > 0.0 {
+            angular_rad
+        } else {
+            0.0
+        };
+        let lin = if linear_units.is_finite() && linear_units > 0.0 {
+            linear_units
+        } else {
+            0.0
+        };
+
+        let wants_tier2 = ang >= ANGULAR_TIER2_ENTER || lin >= LINEAR_TIER2_ENTER;
+        let sustains_tier2 = ang >= ANGULAR_TIER2_EXIT || lin >= LINEAR_TIER2_EXIT;
+        let wants_tier1 = ang >= ANGULAR_TIER1_ENTER || lin >= LINEAR_TIER1_ENTER;
+        let sustains_tier1 = ang >= ANGULAR_TIER1_EXIT || lin >= LINEAR_TIER1_EXIT;
+
+        let prev = self.tier;
+        match self.tier {
+            MotionTier::Still => {
+                if wants_tier2 {
+                    self.tier = MotionTier::FastPan;
+                    self.calm_frames = 0;
+                } else if wants_tier1 {
+                    self.tier = MotionTier::Moving;
+                    self.calm_frames = 0;
+                }
+            }
+            MotionTier::Moving => {
+                if wants_tier2 {
+                    self.tier = MotionTier::FastPan;
+                    self.calm_frames = 0;
+                } else if sustains_tier1 {
+                    self.calm_frames = 0;
+                } else {
+                    self.calm_frames = self.calm_frames.saturating_add(1);
+                    if self.calm_frames >= HOLD_FRAMES_STEP_DOWN {
+                        self.tier = MotionTier::Still;
+                        self.calm_frames = 0;
+                    }
+                }
+            }
+            MotionTier::FastPan => {
+                if sustains_tier2 {
+                    self.calm_frames = 0;
+                } else {
+                    self.calm_frames = self.calm_frames.saturating_add(1);
+                    if self.calm_frames >= HOLD_FRAMES_STEP_DOWN {
+                        self.tier = MotionTier::Moving;
+                        self.calm_frames = 0;
+                    }
+                }
+            }
+        }
+        (self.tier != prev).then_some(self.tier)
+    }
+}
 
 /// Resolved VRS mode for the current run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,7 +233,6 @@ pub(crate) struct FoveatedImage {
     pub(crate) tiles_x: u32,
     pub(crate) tiles_y: u32,
     pub(crate) tile_size: u32,
-    pub(crate) mode: Mode,
 }
 
 // SAFETY: `ID3D12Resource` and `IUnknown` are free-threaded COM interfaces; the
@@ -113,10 +242,65 @@ unsafe impl Send for FoveatedImage {}
 // SAFETY: as above.
 unsafe impl Sync for FoveatedImage {}
 
+/// Pre-uploaded 3-tier immutable Shading Rate Image bank (`Still`, `Moving`,
+/// `FastPan`) for a specific `(width, height, tile_size, mode, additional_rates)`.
+struct FoveatedBank {
+    tiers: [Arc<FoveatedImage>; 3],
+    width: u32,
+    height: u32,
+    tile_size: u32,
+    mode: Mode,
+    additional_rates: bool,
+}
+
+impl FoveatedBank {
+    #[inline]
+    fn matches(&self, width: u32, height: u32, tile_size: u32, mode: Mode, additional_rates: bool) -> bool {
+        self.width == width
+            && self.height == height
+            && self.tile_size == tile_size
+            && self.mode == mode
+            && self.additional_rates == additional_rates
+    }
+}
+
 static CAPS: OnceLock<Caps> = OnceLock::new();
-static FOVEATED_CACHE: RwLock<Option<Arc<FoveatedImage>>> = RwLock::new(None);
+static FOVEATED_CACHE: RwLock<Option<FoveatedBank>> = RwLock::new(None);
 static FOVEATED_BUILD_LOCK: Mutex<()> = Mutex::new(());
 static FOVEATED_WARNED: AtomicBool = AtomicBool::new(false);
+static ACTIVE_TIER: AtomicU8 = AtomicU8::new(MotionTier::Still as u8);
+/// Monotonic epoch bumped ONLY when the active VelocityVRS tier changes or a
+/// new SRI bank is uploaded (starts at 1 so `0` in `draw::State::default()`
+/// always triggers initial synchronization).
+static SRI_EPOCH: AtomicU64 = AtomicU64::new(1);
+static VELOCITY_TRACKER: Mutex<VelocityTracker> = Mutex::new(VelocityTracker::new());
+
+/// Current monotonic SRI epoch for zero-lock fast-path checking in `draw.rs`.
+#[inline]
+pub fn sri_epoch() -> u64 {
+    SRI_EPOCH.load(Ordering::Acquire)
+}
+
+/// Active VelocityVRS motion tier (`Still`, `Moving`, or `FastPan`).
+#[inline]
+pub fn active_tier() -> MotionTier {
+    MotionTier::from_u8(ACTIVE_TIER.load(Ordering::Acquire))
+}
+
+/// Updates VelocityVRS camera-motion hysteresis once per frame from the
+/// camera's per-frame angular delta (`angular_rad`) and linear displacement
+/// (`linear_units`). Updates `ACTIVE_TIER` and bumps `SRI_EPOCH` ONLY when
+/// the active tier actually changes.
+pub fn update_camera_motion(angular_rad: f32, linear_units: f32) {
+    let changed = {
+        let mut tracker = VELOCITY_TRACKER.lock().unwrap_or_else(|e| e.into_inner());
+        tracker.update(angular_rad, linear_units)
+    };
+    if let Some(tier) = changed {
+        ACTIVE_TIER.store(tier as u8, Ordering::Release);
+        SRI_EPOCH.fetch_add(1, Ordering::Release);
+    }
+}
 
 fn parse_asked(raw: Option<&str>) -> Asked {
     let Some(raw) = raw else {
@@ -400,13 +584,15 @@ pub fn is_foveated_eligible(
 }
 
 /// Pure foveated Tier-2 Shading Rate Image generator with configurable inner
-/// (`1x1`) and mid (`2x1`/`1x2`) normalized ellipse radii.
+/// (`1x1`), mid (`2x1`/`1x2`), and optional extreme (`2x4`/`4x2` when
+/// `additional_rates` is supported) normalized ellipse radii.
 fn build_foveated_tiles_with_radii(
     width: u32,
     height: u32,
     tile_size: u32,
     inner_radius: f32,
     mid_radius: f32,
+    extreme_radius: Option<f32>,
 ) -> (u32, u32, Vec<u8>) {
     if width == 0 || height == 0 || tile_size == 0 {
         return (0, 0, Vec::new());
@@ -419,6 +605,7 @@ fn build_foveated_tiles_with_radii(
     let tile_f = tile_size as f32;
     let inner_r2 = inner_radius * inner_radius;
     let mid_r2 = mid_radius * mid_radius;
+    let extreme_r2 = extreme_radius.map(|r| r * r);
 
     for ty in 0..tiles_y {
         let py = ((ty as f32 + 0.5) * tile_f).min(h_f);
@@ -437,6 +624,14 @@ fn build_foveated_tiles_with_radii(
                 } else {
                     RATE_1X2
                 }
+            } else if let Some(ext_r2) = extreme_r2
+                && r2 > ext_r2
+            {
+                if nx.abs() >= ny.abs() {
+                    RATE_2X4
+                } else {
+                    RATE_4X2
+                }
             } else {
                 RATE_2X2
             };
@@ -446,7 +641,30 @@ fn build_foveated_tiles_with_radii(
     (tiles_x, tiles_y, data)
 }
 
-/// Pure foveated Tier-2 Shading Rate Image generator (`Mode::Foveated`):
+/// Returns `(inner_radius, mid_radius, extreme_radius_opt)` for a `(mode, tier, additional_rates)` tuple.
+const fn radii_for(mode: Mode, tier: MotionTier, additional_rates: bool) -> (f32, f32, Option<f32>) {
+    match (mode, tier) {
+        (Mode::FoveatedAggressive, MotionTier::Still) => {
+            (FOVEA_AGGRESSIVE_INNER_RADIUS, FOVEA_AGGRESSIVE_MID_RADIUS, None)
+        }
+        (_, MotionTier::Still) => (FOVEA_INNER_RADIUS, FOVEA_MID_RADIUS, None),
+        (Mode::FoveatedAggressive, MotionTier::Moving) => {
+            (FOVEA_AGGRESSIVE_MOVING_INNER_RADIUS, FOVEA_AGGRESSIVE_MOVING_MID_RADIUS, None)
+        }
+        (_, MotionTier::Moving) => (FOVEA_MOVING_INNER_RADIUS, FOVEA_MOVING_MID_RADIUS, None),
+        (_, MotionTier::FastPan) => (
+            FOVEA_FAST_INNER_RADIUS,
+            FOVEA_FAST_MID_RADIUS,
+            if additional_rates {
+                Some(FOVEA_FAST_EXTREME_RADIUS)
+            } else {
+                None
+            },
+        ),
+    }
+}
+
+/// Pure foveated Tier-2 Shading Rate Image generator (`Mode::Foveated`, `MotionTier::Still`):
 ///
 /// Produces `(tiles_x, tiles_y, data)` as an `R8_UINT` row-major tile grid where:
 /// - Inner `~68%` radius ellipse (screen center): `0x0` (`1x1` native pixel sharpness)
@@ -454,10 +672,17 @@ fn build_foveated_tiles_with_radii(
 ///   `0x1` (`1x2`) on top/bottom edges
 /// - Far outer borders/corners (`> 86%` radius): `0x5` (`2x2`, 1/4 pixel-shader cost)
 pub fn build_foveated_tiles(width: u32, height: u32, tile_size: u32) -> (u32, u32, Vec<u8>) {
-    build_foveated_tiles_with_radii(width, height, tile_size, FOVEA_INNER_RADIUS, FOVEA_MID_RADIUS)
+    build_foveated_tiles_with_radii(
+        width,
+        height,
+        tile_size,
+        FOVEA_INNER_RADIUS,
+        FOVEA_MID_RADIUS,
+        None,
+    )
 }
 
-/// Pure foveated Tier-2 Shading Rate Image generator for a specific [`Mode`]:
+/// Pure foveated Tier-2 Shading Rate Image generator for a specific [`Mode`] at `MotionTier::Still`:
 /// - `Mode::FoveatedAggressive` (`VRS++`): `0.55` inner `1x1`, `0.55..=0.76` mid `2x1`/`1x2`, `> 0.76` outer `2x2`
 /// - Otherwise (`Mode::Foveated`): `0.68` inner `1x1`, `0.68..=0.86` mid `2x1`/`1x2`, `> 0.86` outer `2x2`
 pub fn build_foveated_tiles_for_mode(
@@ -466,22 +691,28 @@ pub fn build_foveated_tiles_for_mode(
     height: u32,
     tile_size: u32,
 ) -> (u32, u32, Vec<u8>) {
-    match mode {
-        Mode::FoveatedAggressive => build_foveated_tiles_with_radii(
-            width,
-            height,
-            tile_size,
-            FOVEA_AGGRESSIVE_INNER_RADIUS,
-            FOVEA_AGGRESSIVE_MID_RADIUS,
-        ),
-        _ => build_foveated_tiles(width, height, tile_size),
-    }
+    build_foveated_tiles_for_tier(mode, MotionTier::Still, width, height, tile_size, false)
 }
 
-/// Ensures the cached Tier-2 foveated Shading Rate Image matches `(width, height)`
-/// and the active foveated mode, uploading it once into a
-/// `D3D12_RESOURCE_STATE_SHADING_RATE_SOURCE` `R8_UINT` `Texture2D` when first
-/// needed or after a swapchain resize.
+/// Pure VelocityVRS Tier-2 Shading Rate Image generator for a specific `(mode, tier, additional_rates)`.
+/// Emits `RATE_2X4` (`0x6`) / `RATE_4X2` (`0x9`) beyond `0.86` radius ONLY on
+/// `MotionTier::FastPan` when `additional_rates` is `true`.
+pub fn build_foveated_tiles_for_tier(
+    mode: Mode,
+    tier: MotionTier,
+    width: u32,
+    height: u32,
+    tile_size: u32,
+    additional_rates: bool,
+) -> (u32, u32, Vec<u8>) {
+    let (inner, mid, extreme) = radii_for(mode, tier, additional_rates);
+    build_foveated_tiles_with_radii(width, height, tile_size, inner, mid, extreme)
+}
+
+/// Ensures the cached 3-tier VelocityVRS Shading Rate Image bank matches
+/// `(width, height)` and the active foveated mode, uploading all 3 immutable
+/// `D3D12_RESOURCE_STATE_SHADING_RATE_SOURCE` `R8_UINT` `Texture2D`s once when
+/// first needed or after a swapchain resize.
 pub(crate) fn ensure_foveated_image(host: &Host, width: u32, height: u32) {
     if width == 0 || height == 0 || !foveated_active(host) {
         return;
@@ -490,39 +721,39 @@ pub(crate) fn ensure_foveated_image(host: &Host, width: u32, height: u32) {
     let c = caps(host);
     // Fast path: read lock check.
     if let Ok(guard) = FOVEATED_CACHE.read()
-        && let Some(img) = guard.as_ref()
-        && img.width == width
-        && img.height == height
-        && img.tile_size == c.tile_size
-        && img.mode == m
+        && let Some(bank) = guard.as_ref()
+        && bank.matches(width, height, c.tile_size, m, c.additional_rates)
     {
         return;
     }
     let _build = FOVEATED_BUILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     // Double-check after acquiring build lock.
     if let Ok(guard) = FOVEATED_CACHE.read()
-        && let Some(img) = guard.as_ref()
-        && img.width == width
-        && img.height == height
-        && img.tile_size == c.tile_size
-        && img.mode == m
+        && let Some(bank) = guard.as_ref()
+        && bank.matches(width, height, c.tile_size, m, c.additional_rates)
     {
         return;
     }
-    match upload_foveated_image(host, width, height, c.tile_size, m) {
-        Ok(img) => {
+    match upload_foveated_bank(host, width, height, c.tile_size, m, c.additional_rates) {
+        Ok(bank) => {
             let tag = label_for(m, c).unwrap_or("VRS+");
+            let tiles_x = bank.tiers[0].tiles_x;
+            let tiles_y = bank.tiers[0].tiles_y;
             tracing::info!(
                 width,
                 height,
                 tile_size = c.tile_size,
-                tiles_x = img.tiles_x,
-                tiles_y = img.tiles_y,
+                tiles_x,
+                tiles_y,
+                additional_rates = c.additional_rates,
                 mode = ?m,
-                "{tag}: uploaded Tier-2 foveated shading rate image"
+                "{tag}: uploaded 3-tier VelocityVRS shading rate image bank"
             );
-            let mut guard = FOVEATED_CACHE.write().unwrap_or_else(|e| e.into_inner());
-            *guard = Some(Arc::new(img));
+            {
+                let mut guard = FOVEATED_CACHE.write().unwrap_or_else(|e| e.into_inner());
+                *guard = Some(bank);
+            }
+            SRI_EPOCH.fetch_add(1, Ordering::Release);
         }
         Err(error) => {
             if !FOVEATED_WARNED.swap(true, Ordering::Relaxed) {
@@ -532,7 +763,7 @@ pub(crate) fn ensure_foveated_image(host: &Host, width: u32, height: u32) {
                     tile_size = c.tile_size,
                     mode = ?m,
                     %error,
-                    "VRS+: failed to upload Tier-2 foveated shading rate image; falling back to native VRS"
+                    "VRS+: failed to upload 3-tier VelocityVRS shading rate image bank; falling back to native VRS"
                 );
             }
         }
@@ -540,7 +771,8 @@ pub(crate) fn ensure_foveated_image(host: &Host, width: u32, height: u32) {
 }
 
 /// Returns the cached Tier-2 foveated Shading Rate Image for the current output
-/// resolution, lazily building/rebuilding it if the swapchain size changed.
+/// resolution and active VelocityVRS motion tier, lazily building/rebuilding
+/// the 3-tier bank if the swapchain size changed.
 pub(crate) fn foveated_image(host: &Host) -> Option<Arc<FoveatedImage>> {
     if !foveated_active(host) {
         return None;
@@ -548,33 +780,36 @@ pub(crate) fn foveated_image(host: &Host) -> Option<Arc<FoveatedImage>> {
     let (out_w, out_h) = crate::host::swapchain_size()?;
     let m = mode();
     let c = caps(host);
+    let tier = active_tier().as_usize();
     {
         let guard = FOVEATED_CACHE.read().unwrap_or_else(|e| e.into_inner());
-        if let Some(img) = guard.as_ref()
-            && img.width == out_w
-            && img.height == out_h
-            && img.tile_size == c.tile_size
-            && img.mode == m
+        if let Some(bank) = guard.as_ref()
+            && bank.matches(out_w, out_h, c.tile_size, m, c.additional_rates)
         {
-            return Some(Arc::clone(img));
+            return Some(Arc::clone(&bank.tiers[tier]));
         }
     }
     ensure_foveated_image(host, out_w, out_h);
     let guard = FOVEATED_CACHE.read().unwrap_or_else(|e| e.into_inner());
     guard
         .as_ref()
-        .filter(|img| img.width == out_w && img.height == out_h && img.tile_size == c.tile_size && img.mode == m)
-        .cloned()
+        .filter(|bank| bank.matches(out_w, out_h, c.tile_size, m, c.additional_rates))
+        .map(|bank| Arc::clone(&bank.tiers[tier]))
 }
 
-fn upload_foveated_image(
+fn upload_foveated_bank(
     host: &Host,
     width: u32,
     height: u32,
     tile_size: u32,
     mode: Mode,
-) -> windows::core::Result<FoveatedImage> {
-    let (tiles_x, tiles_y, tiles) = build_foveated_tiles_for_mode(mode, width, height, tile_size);
+    additional_rates: bool,
+) -> windows::core::Result<FoveatedBank> {
+    let grids = MotionTier::ALL.map(|tier| {
+        build_foveated_tiles_for_tier(mode, tier, width, height, tile_size, additional_rates)
+    });
+    let (tiles_x, tiles_y, _) = &grids[0];
+    let (tiles_x, tiles_y) = (*tiles_x, *tiles_y);
     if tiles_x == 0 || tiles_y == 0 {
         return Err(windows::core::Error::empty());
     }
@@ -592,24 +827,6 @@ fn upload_foveated_image(
         Flags: D3D12_RESOURCE_FLAG_NONE,
     };
 
-    let default_heap = D3D12_HEAP_PROPERTIES {
-        Type: D3D12_HEAP_TYPE_DEFAULT,
-        ..Default::default()
-    };
-    let mut resource: Option<ID3D12Resource> = None;
-    // SAFETY: valid device, heap props, texture desc, and initial COPY_DEST state.
-    unsafe {
-        host.device.CreateCommittedResource(
-            &default_heap,
-            D3D12_HEAP_FLAG_NONE,
-            &tex_desc,
-            D3D12_RESOURCE_STATE_COPY_DEST,
-            None,
-            &mut resource,
-        )?;
-    }
-    let resource = resource.ok_or_else(windows::core::Error::empty)?;
-
     let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
     let mut total_bytes = 0u64;
     // SAFETY: queries footprint for subresource 0 of `tex_desc`.
@@ -626,6 +843,10 @@ fn upload_foveated_image(
         );
     }
 
+    let default_heap = D3D12_HEAP_PROPERTIES {
+        Type: D3D12_HEAP_TYPE_DEFAULT,
+        ..Default::default()
+    };
     let upload_desc = D3D12_RESOURCE_DESC {
         Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
         Alignment: 0,
@@ -642,40 +863,64 @@ fn upload_foveated_image(
         Type: D3D12_HEAP_TYPE_UPLOAD,
         ..Default::default()
     };
-    let mut upload: Option<ID3D12Resource> = None;
-    // SAFETY: valid upload buffer allocation.
-    unsafe {
-        host.device.CreateCommittedResource(
-            &upload_heap,
-            D3D12_HEAP_FLAG_NONE,
-            &upload_desc,
-            D3D12_RESOURCE_STATE_GENERIC_READ,
-            None,
-            &mut upload,
-        )?;
-    }
-    let upload = upload.ok_or_else(windows::core::Error::empty)?;
 
     let row_pitch = footprint.Footprint.RowPitch as usize;
     let row_bytes = tiles_x as usize;
-    let mut mapped: *mut std::ffi::c_void = std::ptr::null_mut();
-    // SAFETY: mapping upload buffer to write row-aligned R8_UINT shading rate tiles.
-    unsafe {
-        upload.Map(0, None, Some(&mut mapped))?;
-        let dst_base = mapped.cast::<u8>().add(footprint.Offset as usize);
-        for y in 0..tiles_y as usize {
-            std::ptr::copy_nonoverlapping(
-                tiles.as_ptr().add(y * row_bytes),
-                dst_base.add(y * row_pitch),
-                row_bytes,
-            );
+
+    let mut resources: Vec<ID3D12Resource> = Vec::with_capacity(3);
+    let mut uploads: Vec<ID3D12Resource> = Vec::with_capacity(3);
+
+    for (_, _, tiles) in &grids {
+        let mut resource: Option<ID3D12Resource> = None;
+        // SAFETY: valid device, heap props, texture desc, and initial COPY_DEST state.
+        unsafe {
+            host.device.CreateCommittedResource(
+                &default_heap,
+                D3D12_HEAP_FLAG_NONE,
+                &tex_desc,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+                None,
+                &mut resource,
+            )?;
         }
-        upload.Unmap(0, None);
+        let resource = resource.ok_or_else(windows::core::Error::empty)?;
+
+        let mut upload: Option<ID3D12Resource> = None;
+        // SAFETY: valid upload buffer allocation.
+        unsafe {
+            host.device.CreateCommittedResource(
+                &upload_heap,
+                D3D12_HEAP_FLAG_NONE,
+                &upload_desc,
+                D3D12_RESOURCE_STATE_GENERIC_READ,
+                None,
+                &mut upload,
+            )?;
+        }
+        let upload = upload.ok_or_else(windows::core::Error::empty)?;
+
+        let mut mapped: *mut std::ffi::c_void = std::ptr::null_mut();
+        // SAFETY: mapping upload buffer to write row-aligned R8_UINT shading rate tiles.
+        unsafe {
+            upload.Map(0, None, Some(&mut mapped))?;
+            let dst_base = mapped.cast::<u8>().add(footprint.Offset as usize);
+            for y in 0..tiles_y as usize {
+                std::ptr::copy_nonoverlapping(
+                    tiles.as_ptr().add(y * row_bytes),
+                    dst_base.add(y * row_pitch),
+                    row_bytes,
+                );
+            }
+            upload.Unmap(0, None);
+        }
+
+        resources.push(resource);
+        uploads.push(upload);
     }
 
-    // One-shot direct command list: CopyTextureRegion + explicit transition COPY_DEST -> SHADING_RATE_SOURCE.
-    // Because `resource` is a non-simultaneous Texture2D explicitly transitioned on a DIRECT queue,
-    // D3D12 guarantees it remains in `D3D12_RESOURCE_STATE_SHADING_RATE_SOURCE` permanently (no decay).
+    // One-shot direct command list: upload all 3 tiers and transition each
+    // COPY_DEST -> SHADING_RATE_SOURCE once permanently (zero per-frame uploads
+    // or barriers).
     // SAFETY: valid device creating temporary allocator and direct command list.
     let (allocator, list): (ID3D12CommandAllocator, ID3D12GraphicsCommandList) = unsafe {
         let allocator: ID3D12CommandAllocator =
@@ -685,57 +930,83 @@ fn upload_foveated_image(
         (allocator, list)
     };
 
-    let dst_loc = D3D12_TEXTURE_COPY_LOCATION {
-        pResource: std::mem::ManuallyDrop::new(Some(resource.clone())),
-        Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
-    };
-    let src_loc = D3D12_TEXTURE_COPY_LOCATION {
-        pResource: std::mem::ManuallyDrop::new(Some(upload.clone())),
-        Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
-    };
-    let barrier = crate::host::transition(
-        &resource,
-        D3D12_RESOURCE_STATE_COPY_DEST,
-        D3D12_RESOURCE_STATE_SHADING_RATE_SOURCE,
-    );
+    for i in 0..3 {
+        let mut dst_loc = D3D12_TEXTURE_COPY_LOCATION {
+            pResource: std::mem::ManuallyDrop::new(Some(resources[i].clone())),
+            Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+        };
+        let mut src_loc = D3D12_TEXTURE_COPY_LOCATION {
+            pResource: std::mem::ManuallyDrop::new(Some(uploads[i].clone())),
+            Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
+        };
+        // SAFETY: open direct list, valid source/dest locations; drop cloned COM refs after copy.
+        unsafe {
+            list.CopyTextureRegion(&dst_loc, 0, 0, 0, &src_loc, None);
+            std::mem::ManuallyDrop::drop(&mut dst_loc.pResource);
+            std::mem::ManuallyDrop::drop(&mut src_loc.pResource);
+        }
+    }
 
-    // SAFETY: open direct list, valid source/dest locations, explicit transition barrier.
+    let barriers = [
+        crate::host::transition(
+            &resources[0],
+            D3D12_RESOURCE_STATE_COPY_DEST,
+            D3D12_RESOURCE_STATE_SHADING_RATE_SOURCE,
+        ),
+        crate::host::transition(
+            &resources[1],
+            D3D12_RESOURCE_STATE_COPY_DEST,
+            D3D12_RESOURCE_STATE_SHADING_RATE_SOURCE,
+        ),
+        crate::host::transition(
+            &resources[2],
+            D3D12_RESOURCE_STATE_COPY_DEST,
+            D3D12_RESOURCE_STATE_SHADING_RATE_SOURCE,
+        ),
+    ];
+
+    // SAFETY: open direct list with valid transition barriers for all 3 textures.
     let record_res = unsafe {
-        list.CopyTextureRegion(&dst_loc, 0, 0, 0, &src_loc, None);
-        list.ResourceBarrier(&[barrier]);
+        list.ResourceBarrier(&barriers);
         list.Close()
     };
-    // Drop cloned COM refs inside `ManuallyDrop` wrappers (and barrier's borrowed ptr is ManuallyDrop).
-    // SAFETY: `dst_loc.pResource` and `src_loc.pResource` hold owned clones created above.
-    unsafe {
-        let mut dst_loc = dst_loc;
-        let mut src_loc = src_loc;
-        std::mem::ManuallyDrop::drop(&mut dst_loc.pResource);
-        std::mem::ManuallyDrop::drop(&mut src_loc.pResource);
-    }
     record_res?;
 
-    // Execute on graphics queue and wait synchronously so `upload`, `list`, and `allocator`
-    // can be dropped immediately and `resource` is guaranteed ready in SHADING_RATE_SOURCE.
+    // Execute on graphics queue and wait synchronously so `uploads`, `list`, and `allocator`
+    // can be dropped immediately and all 3 textures are guaranteed ready in SHADING_RATE_SOURCE.
     host.run_one_shot(&list)?;
     drop(list);
     drop(allocator);
-    drop(upload);
+    drop(uploads);
 
-    let unknown = resource.cast::<IUnknown>()?;
-    let raw = resource.as_raw() as usize;
-    Ok(FoveatedImage {
-        resource,
-        unknown,
-        raw,
+    let mut tiers_vec: Vec<Arc<FoveatedImage>> = Vec::with_capacity(3);
+    for resource in resources {
+        let unknown = resource.cast::<IUnknown>()?;
+        let raw = resource.as_raw() as usize;
+        tiers_vec.push(Arc::new(FoveatedImage {
+            resource,
+            unknown,
+            raw,
+            width,
+            height,
+            tiles_x,
+            tiles_y,
+            tile_size,
+        }));
+    }
+    let tiers: [Arc<FoveatedImage>; 3] = tiers_vec
+        .try_into()
+        .map_err(|_| windows::core::Error::empty())?;
+
+    Ok(FoveatedBank {
+        tiers,
         width,
         height,
-        tiles_x,
-        tiles_y,
         tile_size,
         mode,
+        additional_rates,
     })
 }
 
@@ -980,5 +1251,187 @@ mod tests {
         assert!(!is_foveated_eligible(1, 1920, 1080, 1920, 1080, 1920, 1080, 4, None, tx, ty, 16));
         // Sub-viewport draw (e.g. 256x256 corner) -> NOT eligible.
         assert!(!is_foveated_eligible(1, 1920, 1080, 1920, 1080, 1920, 1080, 1, Some((256.0, 256.0)), tx, ty, 16));
+    }
+
+    #[test]
+    fn velocity_vrs_hysteresis_fast_escalate_slow_decay() {
+        let mut t = VelocityTracker::new();
+        assert_eq!(t.tier, MotionTier::Still);
+
+        // Staying still never changes tier; NaN/Inf/negative inputs are safely sanitized.
+        for &(ang, lin) in &[(0.0, 0.0), (0.004, 0.05), (-1.0, -5.0), (f32::NAN, f32::INFINITY)] {
+            assert_eq!(t.update(ang, lin), None);
+            assert_eq!(t.tier, MotionTier::Still);
+        }
+
+        // Fast escalate Still -> Moving on moderate turn.
+        assert_eq!(t.update(ANGULAR_TIER1_ENTER, 0.0), Some(MotionTier::Moving));
+        assert_eq!(t.tier, MotionTier::Moving);
+
+        // Hovering inside the Schmitt-trigger deadband sustains Moving without flicker.
+        for _ in 0..30 {
+            assert_eq!(t.update(ANGULAR_TIER1_EXIT + 0.001, 0.0), None);
+            assert_eq!(t.tier, MotionTier::Moving);
+        }
+
+        // Fast escalate Moving -> FastPan on high linear driving speed.
+        assert_eq!(t.update(0.0, LINEAR_TIER2_ENTER + 0.05), Some(MotionTier::FastPan));
+        assert_eq!(t.tier, MotionTier::FastPan);
+
+        // Brief calm pause shorter than HOLD_FRAMES_STEP_DOWN does not step down.
+        for _ in 0..(HOLD_FRAMES_STEP_DOWN - 1) {
+            assert_eq!(t.update(0.0, 0.0), None);
+            assert_eq!(t.tier, MotionTier::FastPan);
+        }
+        // Renewed motion resets calm hold counter.
+        assert_eq!(t.update(ANGULAR_TIER2_EXIT + 0.002, 0.0), None);
+        assert_eq!(t.tier, MotionTier::FastPan);
+
+        // Full stop: holds HOLD_FRAMES_STEP_DOWN frames before FastPan -> Moving.
+        for _ in 0..(HOLD_FRAMES_STEP_DOWN - 1) {
+            assert_eq!(t.update(0.0, 0.0), None);
+            assert_eq!(t.tier, MotionTier::FastPan);
+        }
+        assert_eq!(t.update(0.0, 0.0), Some(MotionTier::Moving));
+        assert_eq!(t.tier, MotionTier::Moving);
+
+        // Continues calm: holds another HOLD_FRAMES_STEP_DOWN frames before Moving -> Still.
+        for _ in 0..(HOLD_FRAMES_STEP_DOWN - 1) {
+            assert_eq!(t.update(0.0, 0.0), None);
+            assert_eq!(t.tier, MotionTier::Moving);
+        }
+        assert_eq!(t.update(0.0, 0.0), Some(MotionTier::Still));
+        assert_eq!(t.tier, MotionTier::Still);
+
+        // Direct jump Still -> FastPan on sudden whip pan.
+        assert_eq!(t.update(ANGULAR_TIER2_ENTER + 0.02, 0.0), Some(MotionTier::FastPan));
+    }
+
+    #[test]
+    fn velocity_vrs_tier2_additional_rates_gating() {
+        for mode in [Mode::Foveated, Mode::FoveatedAggressive] {
+            for &(w, h, tile) in &[(1920, 1080, 16), (2560, 1440, 16), (3840, 2160, 8)] {
+                let (tx0, ty0, t0) = build_foveated_tiles_for_tier(mode, MotionTier::Still, w, h, tile, true);
+                let (tx1, ty1, t1) = build_foveated_tiles_for_tier(mode, MotionTier::Moving, w, h, tile, true);
+                let (tx2_no, ty2_no, t2_no) =
+                    build_foveated_tiles_for_tier(mode, MotionTier::FastPan, w, h, tile, false);
+                let (tx2_yes, ty2_yes, t2_yes) =
+                    build_foveated_tiles_for_tier(mode, MotionTier::FastPan, w, h, tile, true);
+
+                assert_eq!((tx0, ty0), (tx1, ty1));
+                assert_eq!((tx0, ty0), (tx2_no, ty2_no));
+                assert_eq!((tx0, ty0), (tx2_yes, ty2_yes));
+
+                // Center pixel tile stays strictly 1x1 across all tiers.
+                let center = (ty0 / 2) as usize * tx0 as usize + (tx0 / 2) as usize;
+                assert_eq!(t0[center], RATE_1X1);
+                assert_eq!(t1[center], RATE_1X1);
+                assert_eq!(t2_no[center], RATE_1X1);
+                assert_eq!(t2_yes[center], RATE_1X1);
+
+                // Tier 0, Tier 1, and Tier 2 (additional_rates=false) MUST NEVER emit 2x4/4x2/4x4.
+                for grid in [&t0, &t1, &t2_no] {
+                    for &b in grid {
+                        assert!(
+                            matches!(b, RATE_1X1 | RATE_1X2 | RATE_2X1 | RATE_2X2),
+                            "unexpected additional rate {b:#x} without gating"
+                        );
+                    }
+                }
+
+                // Tier 2 with additional_rates=true uses only valid D3D12 rates including 2x4 (0x6) & 4x2 (0x9).
+                let mut saw_2x4 = false;
+                let mut saw_4x2 = false;
+                for &b in &t2_yes {
+                    assert!(
+                        matches!(b, RATE_1X1 | RATE_1X2 | RATE_2X1 | RATE_2X2 | RATE_2X4 | RATE_4X2),
+                        "invalid shading rate byte {b:#x}"
+                    );
+                    if b == RATE_2X4 {
+                        saw_2x4 = true;
+                    }
+                    if b == RATE_4X2 {
+                        saw_4x2 = true;
+                    }
+                }
+                assert!(saw_2x4, "FastPan with additional_rates=true must emit RATE_2X4 (0x6)");
+                assert!(saw_4x2, "FastPan with additional_rates=true must emit RATE_4X2 (0x9)");
+
+                // Verify directional extreme periphery placement:
+                // Far left/right midline -> RATE_2X4 (0x6); far top/bottom midline -> RATE_4X2 (0x9).
+                let mid_y = (ty0 / 2) as usize;
+                let mid_x = (tx0 / 2) as usize;
+                assert_eq!(t2_yes[mid_y * tx0 as usize], RATE_2X4);
+                assert_eq!(t2_yes[mid_y * tx0 as usize + (tx0 - 1) as usize], RATE_2X4);
+                assert_eq!(t2_yes[mid_x], RATE_4X2);
+                assert_eq!(t2_yes[(ty0 - 1) as usize * tx0 as usize + mid_x], RATE_4X2);
+
+                // Strict monotonic shrinkage of 1x1 focus region as motion tier increases.
+                let c0 = t0.iter().filter(|&&r| r == RATE_1X1).count();
+                let c1 = t1.iter().filter(|&&r| r == RATE_1X1).count();
+                let c2 = t2_no.iter().filter(|&&r| r == RATE_1X1).count();
+                assert!(c0 > c1 && c1 > c2, "expected 1x1 tiles Still({c0}) > Moving({c1}) > FastPan({c2})");
+            }
+        }
+    }
+
+    #[test]
+    fn velocity_vrs_sri_epoch_stability() {
+        // Reset to Still deterministically via calm frames.
+        for _ in 0..(HOLD_FRAMES_STEP_DOWN as usize * 3) {
+            update_camera_motion(0.0, 0.0);
+        }
+        assert_eq!(active_tier(), MotionTier::Still);
+        let e0 = sri_epoch();
+        assert!(e0 >= 1, "sri_epoch must never be 0 (0 is uninitialized sentinel)");
+
+        // Repeated calm frames MUST NOT bump sri_epoch.
+        for _ in 0..20 {
+            update_camera_motion(0.0, 0.0);
+        }
+        assert_eq!(sri_epoch(), e0);
+
+        // Escalate Still -> Moving: epoch bumps by exactly 1.
+        update_camera_motion(ANGULAR_TIER1_ENTER + 0.005, 0.0);
+        assert_eq!(active_tier(), MotionTier::Moving);
+        let e1 = sri_epoch();
+        assert_eq!(e1, e0 + 1);
+
+        // Sustained Moving frames MUST NOT bump sri_epoch.
+        for _ in 0..20 {
+            update_camera_motion(ANGULAR_TIER1_ENTER, 0.0);
+        }
+        assert_eq!(sri_epoch(), e1);
+
+        // Escalate Moving -> FastPan: epoch bumps by exactly 1.
+        update_camera_motion(ANGULAR_TIER2_ENTER + 0.01, 0.0);
+        assert_eq!(active_tier(), MotionTier::FastPan);
+        let e2 = sri_epoch();
+        assert_eq!(e2, e1 + 1);
+
+        // Calm decay FastPan -> Moving -> Still bumps epoch exactly twice total.
+        for _ in 0..(HOLD_FRAMES_STEP_DOWN as usize - 1) {
+            update_camera_motion(0.0, 0.0);
+            assert_eq!(sri_epoch(), e2);
+        }
+        update_camera_motion(0.0, 0.0);
+        assert_eq!(active_tier(), MotionTier::Moving);
+        let e3 = sri_epoch();
+        assert_eq!(e3, e2 + 1);
+
+        for _ in 0..(HOLD_FRAMES_STEP_DOWN as usize - 1) {
+            update_camera_motion(0.0, 0.0);
+            assert_eq!(sri_epoch(), e3);
+        }
+        update_camera_motion(0.0, 0.0);
+        assert_eq!(active_tier(), MotionTier::Still);
+        let e4 = sri_epoch();
+        assert_eq!(e4, e3 + 1);
+
+        // Settled back at Still: epoch stays completely stable.
+        for _ in 0..20 {
+            update_camera_motion(0.0, 0.0);
+        }
+        assert_eq!(sri_epoch(), e4);
     }
 }

@@ -1013,16 +1013,26 @@ extern "system" fn ingame_ticking(state: usize) -> usize {
 /// `frame_post_frame_token` as it was.
 static POST_FRAME_TOKEN: AtomicUsize = AtomicUsize::new(0);
 
+/// Monotonic render-frame counter incremented on `frame_token_posting` so
+/// VelocityVRS camera motion sampling deduplicates once per frame even when
+/// both `frame_token_posting` and `dlssfg::dispatched` call `camera()`.
+static RENDER_FRAME_SEQ: AtomicU64 = AtomicU64::new(0);
+
 /// In place of `frame_post_frame_token(token)`, which the render thread
 /// calls as it begins a frame: the frame takes its number
 /// (`larp_gpu::reflex`), a change of upscaler not yet taken asks for the
-/// title's frame reset (`larp_gpu::dlss` `render_frame_begins`), then
-/// the function, which posts the item the submit thread runs.
+/// title's frame reset (`larp_gpu::dlss` `render_frame_begins`), VelocityVRS
+/// samples camera motion once per frame (even when Frame Generation is off),
+/// then the function, which posts the item the submit thread runs.
 extern "system" fn frame_token_posting(token: u64) -> u64 {
     // SAFETY: the function as it was.
     let original: extern "system" fn(u64) -> u64 = unsafe { std::mem::transmute(POST_FRAME_TOKEN.load(Ordering::Acquire)) };
+    RENDER_FRAME_SEQ.fetch_add(1, Ordering::Relaxed);
     larp_hle::reflex::frame_posted(token);
     larp_hle::dlss::render_frame_begins();
+    if larp_gpu::vrs::mode().is_foveated() {
+        let _ = camera();
+    }
     original(token)
 }
 
@@ -1034,6 +1044,9 @@ extern "system" fn frame_token_posting(token: u64) -> u64 {
 /// (the third place, the frame heaps' flip, is a heap event's hook). Call
 /// before the title runs.
 pub fn reflex(blake3_hex: &str, base: usize) {
+    // Populate viewport table early so VelocityVRS can sample camera motion on
+    // `frame_token_posting` even when upscaler/frame-generation hooks are off.
+    let _ = init_viewports(blake3_hex, base);
     let hooks = larp_game::hooks::hooks(blake3_hex);
     const NO_TICK: &str = "Reflex's markers have no simulation and its sleep is not called";
     const NO_POST: &str = "no present carries its tick's frame number, and a change of upscaler waits for the next start";
@@ -1592,11 +1605,104 @@ pub(crate) fn title_tls_block() -> usize {
     unsafe { ((array + index * 8) as *const usize).read() }
 }
 
+/// Previous frame's normalized forward vector and world position for
+/// zero-allocation VelocityVRS camera-motion tracking.
+struct PrevCameraMotion {
+    frame_key: u64,
+    fwd: [f32; 3],
+    pos: [f32; 3],
+}
+
+static PREV_CAMERA_MOTION: std::sync::Mutex<Option<PrevCameraMotion>> = std::sync::Mutex::new(None);
+
+/// Extracts `(unit_forward, world_position)` from RAGE's 4x4 camera-to-world
+/// matrix (`rows: right, up, back, position`), rejecting non-finite or
+/// degenerate matrices (e.g. during loading screens).
+fn extract_camera_pose(matrix: &[[f32; 4]; 4]) -> Option<([f32; 3], [f32; 3])> {
+    let fwd = [-matrix[2][0], -matrix[2][1], -matrix[2][2]];
+    let pos = [matrix[3][0], matrix[3][1], matrix[3][2]];
+    if !fwd.iter().chain(pos.iter()).all(|v| v.is_finite()) {
+        return None;
+    }
+    let len_sq = fwd[0] * fwd[0] + fwd[1] * fwd[1] + fwd[2] * fwd[2];
+    if !(0.95..=1.05).contains(&len_sq) {
+        return None;
+    }
+    let inv_len = len_sq.sqrt().recip();
+    Some(([fwd[0] * inv_len, fwd[1] * inv_len, fwd[2] * inv_len], pos))
+}
+
+/// Computes `(angular_rad, linear_units)` between two consecutive camera poses,
+/// filtering out single-frame teleports / cutscene camera cuts.
+fn camera_motion_delta(
+    prev_fwd: [f32; 3],
+    prev_pos: [f32; 3],
+    cur_fwd: [f32; 3],
+    cur_pos: [f32; 3],
+) -> (f32, f32) {
+    let dot = (prev_fwd[0] * cur_fwd[0] + prev_fwd[1] * cur_fwd[1] + prev_fwd[2] * cur_fwd[2]).clamp(-1.0, 1.0);
+    let angular_rad = dot.acos();
+    let dx = cur_pos[0] - prev_pos[0];
+    let dy = cur_pos[1] - prev_pos[1];
+    let dz = cur_pos[2] - prev_pos[2];
+    let linear_units = (dx * dx + dy * dy + dz * dz).sqrt();
+    if linear_units > 25.0 || angular_rad > 1.5 {
+        return (0.0, 0.0);
+    }
+    (angular_rad, linear_units)
+}
+
+/// Feeds per-frame camera forward-vector angular delta and world-position delta
+/// into VelocityVRS (`larp_gpu::vrs::update_camera_motion`) with zero heap
+/// allocations and once-per-frame deduplication.
+fn record_vrs_camera_motion(matrix: &[[f32; 4]; 4]) {
+    if !larp_gpu::vrs::mode().is_foveated() {
+        return;
+    }
+    let Some((fwd, pos)) = extract_camera_pose(matrix) else {
+        return;
+    };
+    let seq = RENDER_FRAME_SEQ.load(Ordering::Relaxed);
+    let frame_key = if seq != 0 { seq } else { larp_gpu::frame::current() };
+    let delta = {
+        let mut prev = PREV_CAMERA_MOTION.lock().unwrap_or_else(|e| e.into_inner());
+        match prev.as_mut() {
+            Some(p) if p.frame_key == frame_key => return,
+            Some(p) => {
+                let d = camera_motion_delta(p.fwd, p.pos, fwd, pos);
+                p.frame_key = frame_key;
+                p.fwd = fwd;
+                p.pos = pos;
+                d
+            }
+            None => {
+                *prev = Some(PrevCameraMotion { frame_key, fwd, pos });
+                (0.0, 0.0)
+            }
+        }
+    };
+    larp_gpu::vrs::update_camera_motion(delta.0, delta.1);
+}
+
+fn init_viewports(blake3_hex: &str, base: usize) -> bool {
+    if VIEWPORTS.get().is_some() {
+        return true;
+    }
+    let Some(viewports) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.viewports) else {
+        return false;
+    };
+    let Some(tls_index) = larp_loader::title_tls_index() else {
+        return false;
+    };
+    let _ = VIEWPORTS.set((viewports, base, tls_index));
+    true
+}
+
 /// The camera of the frame the calling thread draws, from the title's
 /// viewport record: the one `pass_postfx_chain_q` takes its upscaler's
 /// planes and field of view from, picked as it picks it (by the thread's
 /// flags). For frame generation (`larp_gpu::dlssfg`), which checks it
-/// against the dispatch.
+/// against the dispatch, and VelocityVRS camera-motion tracking (`larp_gpu::vrs`).
 fn camera() -> Option<larp_hle::dlssfg::Camera> {
     let (v, base, tls_index) = VIEWPORTS.get()?;
     let array: usize;
@@ -1622,6 +1728,7 @@ fn camera() -> Option<larp_hle::dlssfg::Camera> {
         let record = base + v.table + index as usize * v.record;
         let matrix = ((record + v.camera) as *const [[f32; 4]; 4]).read_volatile();
         let [near, far, fov_degrees, aspect] = ((record + v.perspective) as *const [f32; 4]).read_volatile();
+        record_vrs_camera_motion(&matrix);
         Some(larp_hle::dlssfg::Camera { matrix, near, far, fov_degrees, aspect })
     }
 }
@@ -1629,13 +1736,9 @@ fn camera() -> Option<larp_hle::dlssfg::Camera> {
 /// Gives frame generation the title's camera, if this build's viewport
 /// records are known; false if not. Call before the title runs.
 pub fn camera_source(blake3_hex: &str, base: usize) -> bool {
-    let Some(viewports) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.viewports) else {
+    if !init_viewports(blake3_hex, base) {
         return false;
-    };
-    let Some(tls_index) = larp_loader::title_tls_index() else {
-        return false;
-    };
-    let _ = VIEWPORTS.set((viewports, base, tls_index));
+    }
     larp_hle::dlssfg::set_camera_source(camera);
     true
 }
@@ -2785,5 +2888,43 @@ mod backbuffer_budget_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn camera_motion_pose_and_delta() {
+        use super::{camera_motion_delta, extract_camera_pose};
+
+        let m_still = [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [10.0, 20.0, 30.0, 1.0],
+        ];
+        let (fwd0, pos0) = extract_camera_pose(&m_still).expect("valid pose");
+        assert_eq!(fwd0, [0.0, 0.0, -1.0]);
+        assert_eq!(pos0, [10.0, 20.0, 30.0]);
+        assert_eq!(camera_motion_delta(fwd0, pos0, fwd0, pos0), (0.0, 0.0));
+
+        // 0.1 rad yaw + 0.5 unit translation.
+        let angle = 0.1_f32;
+        let m_moved = [
+            [angle.cos(), 0.0, -angle.sin(), 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [angle.sin(), 0.0, angle.cos(), 0.0],
+            [10.3, 20.4, 30.0, 1.0],
+        ];
+        let (fwd1, pos1) = extract_camera_pose(&m_moved).expect("valid rotated pose");
+        let (ang, lin) = camera_motion_delta(fwd0, pos0, fwd1, pos1);
+        assert!((ang - angle).abs() < 1e-4, "expected ang ~{angle}, got {ang}");
+        assert!((lin - 0.5).abs() < 1e-4, "expected lin ~0.5, got {lin}");
+
+        // Teleport / cutscene jump is filtered to (0.0, 0.0).
+        assert_eq!(camera_motion_delta(fwd0, pos0, fwd0, [500.0, 20.0, 30.0]), (0.0, 0.0));
+
+        // Zero / NaN camera matrices are rejected safely.
+        assert!(extract_camera_pose(&[[0.0; 4]; 4]).is_none());
+        let mut m_nan = m_still;
+        m_nan[3][0] = f32::NAN;
+        assert!(extract_camera_pose(&m_nan).is_none());
     }
 }

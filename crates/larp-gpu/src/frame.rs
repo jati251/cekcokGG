@@ -11,7 +11,7 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::object::{HRESULT, S_FALSE, S_OK, This};
@@ -60,6 +60,34 @@ fn sleep_then_spin(wait: Duration) {
     }
 }
 
+/// Converts an optional FPS cap into a frame interval in microseconds
+/// (`0` when uncapped / `None` / `Some(0)`).
+pub(crate) fn fps_to_interval_us(fps: Option<u32>) -> u32 {
+    let Some(fps) = fps.filter(|&f| f > 0) else {
+        return 0;
+    };
+    let us = (1_000_000u64 + u64::from(fps) / 2) / u64::from(fps);
+    u32::try_from(us).unwrap_or(u32::MAX)
+}
+
+/// Converts a frame interval [`Duration`] into microseconds for Reflex
+/// (`0` for [`Duration::ZERO`], saturating at [`u32::MAX`]).
+fn duration_to_interval_us(interval: Duration) -> u32 {
+    u32::try_from(interval.as_micros()).unwrap_or(u32::MAX)
+}
+
+/// Returns the wait duration for [`wait`]: `Duration::ZERO` while NVIDIA Reflex
+/// is actively pacing the requested FPS cap at simulation start (eliminating
+/// the 1.5 ms CPU busy-spin), falling back to `wait` whenever Reflex is off,
+/// unavailable, or not matching the active cap.
+fn effective_wait(wait: Duration, reflex_pacing_cap: bool) -> Duration {
+    if reflex_pacing_cap {
+        Duration::ZERO
+    } else {
+        wait
+    }
+}
+
 struct Clock {
     start: Instant,
     interval: Duration,
@@ -69,6 +97,11 @@ struct Clock {
 
 static CLOCK: Mutex<Option<Clock>> = Mutex::new(None);
 static FRAME: AtomicU64 = AtomicU64::new(0);
+/// Active target frame interval in microseconds (`0` when uncapped / unset).
+static TARGET_INTERVAL_US: AtomicU32 = AtomicU32::new(0);
+/// Tracks whether the previous [`wait`] was delegated to Reflex hardware pacing
+/// so falling back to the CPU clock re-anchors `CLOCK` without a stale catch-up.
+static WAS_REFLEX_PACED: AtomicBool = AtomicBool::new(false);
 /// Live `frame_rate` override from F10 (`larp_hle::settings::asking`, issue #219):
 /// `(interval_us, until_frame)`. When the title commits a live `frame_rate` change,
 /// its `frame_settings_apply_display_q` reads the previous value and calls
@@ -78,25 +111,32 @@ static FRAME: AtomicU64 = AtomicU64::new(0);
 static LIVE_OVERRIDE_US: AtomicU64 = AtomicU64::new(0);
 static LIVE_OVERRIDE_UNTIL: AtomicU64 = AtomicU64::new(0);
 
+/// Current target frame interval in microseconds (`0` when uncapped / unset).
+pub fn target_interval_us() -> u32 {
+    TARGET_INTERVAL_US.load(Ordering::Relaxed)
+}
+
 /// Applies a live `frame_rate` cap from the layer's F10 settings menu immediately
 /// and shields the clock against the title's stale `SetFrameIntervalX` calls
 /// emitted during the same settings commit (#219).
 pub fn apply_live_fps(fps: Option<u32>) {
-    let Some(fps) = fps.filter(|&f| f > 0) else {
+    let us = fps_to_interval_us(fps);
+    if us == 0 {
         LIVE_OVERRIDE_US.store(0, Ordering::Relaxed);
         LIVE_OVERRIDE_UNTIL.store(0, Ordering::Relaxed);
+        TARGET_INTERVAL_US.store(0, Ordering::Relaxed);
+        crate::reflex::set_minimum_interval_us(0);
         return;
-    };
-    let us = (1_000_000u64 + u64::from(fps) / 2) / u64::from(fps);
+    }
     let until = FRAME.load(Ordering::Relaxed).saturating_add(4);
-    LIVE_OVERRIDE_US.store(us, Ordering::Relaxed);
+    LIVE_OVERRIDE_US.store(u64::from(us), Ordering::Relaxed);
     LIVE_OVERRIDE_UNTIL.store(until, Ordering::Release);
-    let interval = Duration::from_micros(us);
+    let interval = Duration::from_micros(u64::from(us));
     tracing::info!(fps, ?interval, "frame interval: applied live frame_rate setting");
     set_clock_interval(interval);
 }
 
-fn set_clock_interval(interval: Duration) {
+fn anchor_clock_interval(interval: Duration) {
     // A new interval starts from now, after the last tick handed out.
     let first = LAST
         .iter()
@@ -108,6 +148,18 @@ fn set_clock_interval(interval: Duration) {
         interval,
         first,
     });
+}
+
+fn reanchor_clock() {
+    let interval = clock_interval();
+    anchor_clock_interval(interval);
+}
+
+fn set_clock_interval(interval: Duration) {
+    let us = duration_to_interval_us(interval);
+    TARGET_INTERVAL_US.store(us, Ordering::Relaxed);
+    crate::reflex::set_minimum_interval_us(us);
+    anchor_clock_interval(interval);
 }
 
 fn effective_interval_us(asked_us: u32) -> Duration {
@@ -209,7 +261,19 @@ pub(crate) extern "system" fn wait(
     larp_tracy::title_thread_name("title: waits for frame events");
     let _zones = crate::submitzones::enter(crate::submitzones::Place::FrameWait);
     let origin = kind == ORIGIN;
-    let (mut tick, mut wait) = next_tick(kind);
+    let reflex_paced = crate::reflex::pacing_cap();
+    let (mut tick, mut wait) = if reflex_paced {
+        WAS_REFLEX_PACED.store(true, Ordering::Relaxed);
+        (
+            last(kind).load(Ordering::Relaxed).saturating_add(1),
+            Duration::ZERO,
+        )
+    } else {
+        if WAS_REFLEX_PACED.swap(false, Ordering::Relaxed) {
+            reanchor_clock();
+        }
+        next_tick(kind)
+    };
     let limit = Duration::from_millis(u64::from(timeout_ms));
     // A poll: its time is up before the clock's next tick can come.
     let _timed = crate::framewaits::call(if limit < clock_interval() {
@@ -222,12 +286,14 @@ pub(crate) extern "system" fn wait(
     // tick that passed: sleeping on to the next one cost 17 ms of every
     // 730 ms frame (one run: "2.0 frame waits sleeping 16.8 ms"). Polls (a
     // time-out shorter than a tick) answer as before.
-    if limit >= wait
+    if !reflex_paced
+        && limit >= wait
         && tick > last(kind).load(Ordering::Relaxed) + 1
     {
         tick -= 1;
         wait = Duration::ZERO;
     }
+    wait = effective_wait(wait, reflex_paced);
     crate::framewaits::slept(wait.min(limit).as_micros() as u64);
     let hr = if wait > limit {
         sleep_then_spin(limit);
@@ -334,5 +400,27 @@ mod tests {
 
         apply_live_fps(None);
         FRAME.store(saved_frame, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn fps_and_duration_interval_conversion_handles_caps_and_uncapped() {
+        assert_eq!(fps_to_interval_us(None), 0);
+        assert_eq!(fps_to_interval_us(Some(0)), 0);
+        assert_eq!(fps_to_interval_us(Some(30)), 33_333);
+        assert_eq!(fps_to_interval_us(Some(40)), 25_000);
+        assert_eq!(fps_to_interval_us(Some(60)), 16_667);
+        assert_eq!(fps_to_interval_us(Some(120)), 8_333);
+
+        assert_eq!(duration_to_interval_us(Duration::ZERO), 0);
+        assert_eq!(duration_to_interval_us(SIXTIETH), 16_667);
+        assert_eq!(duration_to_interval_us(Duration::MAX), u32::MAX);
+    }
+
+    #[test]
+    fn effective_wait_skips_cpu_spin_when_reflex_paces_and_falls_back_otherwise() {
+        let wait = Duration::from_micros(8_000);
+        assert_eq!(effective_wait(wait, true), Duration::ZERO);
+        assert_eq!(effective_wait(wait, false), wait);
+        assert_eq!(effective_wait(Duration::ZERO, false), Duration::ZERO);
     }
 }

@@ -5,6 +5,10 @@ use serde::Serialize;
 pub struct Hardware {
     pub gpu: Option<String>,
     vram_bytes: Option<usize>,
+    shared_vram_bytes: Option<usize>,
+    ram_bytes: Option<u64>,
+    vendor_id: Option<u32>,
+    is_uma: bool,
     logical_cores: usize,
     os: String,
 }
@@ -18,7 +22,7 @@ pub fn detect() -> Hardware {
                 CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE,
                 DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IDXGIAdapter1, IDXGIFactory1, IDXGIFactory6,
             },
-            System::SystemInformation::OSVERSIONINFOW,
+            System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX, OSVERSIONINFOW},
         },
         core::Interface,
     };
@@ -49,9 +53,23 @@ pub fn detect() -> Hardware {
                             .ok()
                     })
                     .filter_map(|adapter| adapter.GetDesc1().ok())
-                    .find(|desc| desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0)
+                    .filter(|desc| desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0)
+                    .find(|desc| {
+                        desc.DedicatedVideoMemory > 0
+                            || matches!(desc.VendorId, 0x10de | 0x1002 | 0x8086)
+                    })
             })
     };
+    let mut mem = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    let ram_bytes = unsafe { GlobalMemoryStatusEx(&mut mem) }
+        .ok()
+        .map(|()| mem.ullTotalPhys);
+    let is_uma = adapter.as_ref().is_some_and(|desc| {
+        desc.DedicatedVideoMemory < (2usize << 30) && desc.SharedSystemMemory >= (2usize << 30)
+    });
     let os = if unsafe { RtlGetVersion(&mut version) }.is_ok() {
         let name = if version.dwBuildNumber >= 22000 {
             "Windows 11"
@@ -71,7 +89,11 @@ pub fn detect() -> Hardware {
                 .trim_end_matches('\0')
                 .to_owned()
         }),
-        vram_bytes: adapter.map(|desc| desc.DedicatedVideoMemory),
+        vram_bytes: adapter.as_ref().map(|desc| desc.DedicatedVideoMemory),
+        shared_vram_bytes: adapter.as_ref().map(|desc| desc.SharedSystemMemory),
+        ram_bytes,
+        vendor_id: adapter.as_ref().map(|desc| desc.VendorId),
+        is_uma,
         logical_cores: std::thread::available_parallelism().map_or(1, usize::from),
         os,
     }
@@ -82,6 +104,10 @@ pub fn detect() -> Hardware {
     Hardware {
         gpu: None,
         vram_bytes: None,
+        shared_vram_bytes: None,
+        ram_bytes: None,
+        vendor_id: None,
+        is_uma: false,
         logical_cores: std::thread::available_parallelism().map_or(1, usize::from),
         os: std::env::consts::OS.to_owned(),
     }

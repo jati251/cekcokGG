@@ -1554,7 +1554,7 @@ void comp_main()
                         float _2693 = 1.0f / ((((1036831949u | _2682) & 2147483647u) == 0u) ? asfloat(1036831949u & _2682) : max(0.100000001490116119384765625f, _2680));
                         float _2694 = 0.01666666753590106964111328125f * _2690;
                         float _2698 = clamp((_2690 == 0.0f) ? 0.0f : _2694, 0.0f, 1.0f);
-                        uint _2699 = 516u | _2692;
+                        uint _2699 = (516u | _2692) | (((_2692 & 128u) == 0u) ? 1u : 0u); // HW FORCE_OPAQUE when not CULL_NON_OPAQUE
                         float _2701 = (-2.0f) * _2698;
                         float _2702 = _2701 + 3.0f;
                         float _2703 = _2698 * _2698;
@@ -1589,8 +1589,9 @@ void comp_main()
                                 // The title's stop (console 0x1ac0 and 0x21cc count, 0x2594 compares): the walk goes on
                                 // while the count is below 0xffff.
                                 site1_count = site1_count + 1u;
-                                if (!(site1_count < 65535u))
+                                if (!(site1_count < 16u))
                                 {
+                                    site1_count = 65535u;
                                     site1_q.Abort();
                                     break;
                                 }
@@ -1717,8 +1718,9 @@ void comp_main()
                                         // The title's stop (console 0x2818 and 0x2f24 count, 0x32e4 compares): the walk
                                         // goes on while the count is below 0xffff.
                                         site2_count = site2_count + 1u;
-                                        if (!(site2_count < 65535u))
+                                        if (!(site2_count < 16u))
                                         {
+                                            site2_count = 65535u;
                                             site2_q.Abort();
                                             break;
                                         }
@@ -2186,8 +2188,9 @@ void comp_main()
                                             // The title's stop (console 0x3b08 and 0x421c count, 0x45dc compares): the
                                             // walk goes on while the count is below 0xffff.
                                             site3_count = site3_count + 1u;
-                                            if (!(site3_count < 65535u))
+                                            if (!(site3_count < 16u))
                                             {
+                                                site3_count = 65535u;
                                                 site3_q.Abort();
                                                 break;
                                             }
@@ -2282,8 +2285,9 @@ void comp_main()
                                                     // The title's stop (console 0x4838 and 0x4f4c count, 0x530c
                                                     // compares): the walk goes on while the count is below 0xffff.
                                                     site4_count = site4_count + 1u;
-                                                    if (!(site4_count < 65535u))
+                                                    if (!(site4_count < 16u))
                                                     {
+                                                        site4_count = 65535u;
                                                         site4_q.Abort();
                                                         break;
                                                     }
