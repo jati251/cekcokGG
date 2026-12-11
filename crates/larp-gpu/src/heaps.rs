@@ -294,20 +294,6 @@ pub(crate) fn trim_idle_card_spare() {
     release(Kind::Card, released);
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn trim_requires_a_continuously_empty_spare() {
-        assert!(!spare_idle(None, 20_000));
-        assert!(!spare_idle(Some(1_000), 999));
-        assert!(!spare_idle(Some(1_000), 1_000 + SPARE_IDLE_MS - 1));
-        assert!(spare_idle(Some(1_000), 1_000 + SPARE_IDLE_MS));
-        assert!(!spare_idle(Some(6_001), 6_001));
-    }
-}
-
 /// The piece a placed buffer lies in, given back when the host destroys the
 /// buffer: private data of the buffer, a minimal COM object (its first
 /// field the table of `IUnknown`'s three methods). Its bytes are counted in
@@ -506,4 +492,18 @@ pub(crate) fn counts() -> [u64; 5] {
         heaps,
         COUNT[3].load(Ordering::Relaxed),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trim_requires_a_continuously_empty_spare() {
+        assert!(!spare_idle(None, 20_000));
+        assert!(!spare_idle(Some(1_000), 999));
+        assert!(!spare_idle(Some(1_000), 1_000 + SPARE_IDLE_MS - 1));
+        assert!(spare_idle(Some(1_000), 1_000 + SPARE_IDLE_MS));
+        assert!(!spare_idle(Some(6_001), 6_001));
+    }
 }

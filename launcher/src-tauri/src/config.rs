@@ -75,7 +75,7 @@ pub struct LaunchOptions {
 impl Default for LaunchOptions {
     fn default() -> Self {
         Self {
-            console: "series-s".into(),
+            console: "pc-optimized".into(),
             resolution: DEFAULT.into(),
             skip_intro: true,
             stream_budget: None,
@@ -87,7 +87,7 @@ impl Default for LaunchOptions {
             dlss_int8: "off".into(),
             rt: "hardware".into(),
             mip_bias: None,
-            subrender_workers: 8,
+            subrender_workers: 0,
             lazy_pipelines: false,
             perf_overlay: false,
             hide_pipeline_banner: false,
@@ -184,6 +184,8 @@ impl Config {
             .filter(|dir| !dir.as_os_str().is_empty())
             .flat_map(|dir| {
                 [
+                    dir.join("cekcokgg.exe"),
+                    dir.join("bin").join("cekcokgg.exe"),
                     dir.join("vodka.exe"),
                     dir.join("bin").join("vodka.exe"),
                     dir.join("larp.exe"),
@@ -231,7 +233,7 @@ impl Config {
                     .ok()
                     .and_then(|exe| exe.parent().map(Path::to_owned));
                 let mut dirty = migrate_core_exe(&mut config.paths, beside.as_deref());
-                let clamped = config.launch.subrender_workers.clamp(5, 8);
+                let clamped = normalize_subrender_workers(config.launch.subrender_workers);
                 if clamped != config.launch.subrender_workers {
                     config.launch.subrender_workers = clamped;
                     dirty = true;
@@ -268,7 +270,10 @@ impl Config {
     pub fn validate(&self) -> Result<()> {
         let options = &self.launch;
         ensure!(
-            matches!(options.console.as_str(), "series-x" | "series-s"),
+            matches!(
+                options.console.as_str(),
+                "pc-optimized" | "series-x" | "series-s"
+            ),
             "Choose a console"
         );
         ensure!(
@@ -319,8 +324,8 @@ impl Config {
             "Mip bias must be a finite number"
         );
         ensure!(
-            (5..=8).contains(&options.subrender_workers),
-            "Subrender workers must be between 5 and 8"
+            options.subrender_workers == 0 || (5..=8).contains(&options.subrender_workers),
+            "Subrender workers must be Auto (0) or between 5 and 8"
         );
         for (label, value) in [
             ("Stream budget", options.stream_budget),
@@ -354,6 +359,14 @@ impl Config {
             );
         }
         Ok(())
+    }
+}
+
+fn normalize_subrender_workers(workers: u8) -> u8 {
+    if workers == 0 {
+        0
+    } else {
+        workers.clamp(5, 8)
     }
 }
 
@@ -393,7 +406,8 @@ pub fn is_launcher_exe(path: &Path) -> bool {
         .file_name()
         .and_then(|n| n.to_str())
         .is_some_and(|n| {
-            n.eq_ignore_ascii_case("vodka-launcher.exe")
+            n.eq_ignore_ascii_case("cekcokgg-launcher.exe")
+                || n.eq_ignore_ascii_case("vodka-launcher.exe")
                 || n.eq_ignore_ascii_case("larp-launcher.exe")
         });
     if by_name {
@@ -419,11 +433,11 @@ pub fn validate_path(key: &str, path: &Path) -> Result<()> {
                     && path
                         .extension()
                         .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")),
-                "Select the VODKA executable (vodka.exe)"
+                "Select the cekcokGG executable (cekcokgg.exe)"
             );
             ensure!(
                 !is_launcher_exe(path),
-                "That is the launcher itself (vodka-launcher.exe). Select vodka.exe instead."
+                "That is the launcher itself (cekcokgg-launcher.exe). Select cekcokgg.exe instead."
             );
         }
         "dataDir" => {
@@ -459,11 +473,11 @@ pub fn migrate_core_exe(paths: &mut Paths, beside: Option<&Path>) -> bool {
         .larp_exe
         .file_name()
         .and_then(|n| n.to_str())
-        .is_some_and(|n| n.eq_ignore_ascii_case("larp.exe"));
+        .is_some_and(|n| n.eq_ignore_ascii_case("larp.exe") || n.eq_ignore_ascii_case("vodka.exe"));
     if is_legacy_name
         && let Some(parent) = paths.larp_exe.parent()
     {
-        let sibling = parent.join("vodka.exe");
+        let sibling = parent.join("cekcokgg.exe");
         if sibling.is_file() {
             paths.larp_exe = sibling;
             return true;
@@ -472,9 +486,9 @@ pub fn migrate_core_exe(paths: &mut Paths, beside: Option<&Path>) -> bool {
     if (paths.larp_exe.as_os_str().is_empty() || !paths.larp_exe.is_file())
         && let Some(dir) = beside
     {
-        let beside_vodka = dir.join("vodka.exe");
-        if beside_vodka.is_file() {
-            paths.larp_exe = beside_vodka;
+        let beside_core = dir.join("cekcokgg.exe");
+        if beside_core.is_file() {
+            paths.larp_exe = beside_core;
             return true;
         }
     }
@@ -522,18 +536,23 @@ mod tests {
     }
 
     #[test]
-    fn migrates_legacy_larp_exe_to_vodka_exe() {
+    fn migrates_legacy_core_exes_to_cekcokgg_exe() {
         let dir = tempfile::tempdir().unwrap();
-        let legacy = dir.path().join("larp.exe");
-        let vodka = dir.path().join("vodka.exe");
-        fs::write(&legacy, b"old").unwrap();
-        fs::write(&vodka, b"new").unwrap();
-        let mut paths = Paths {
-            larp_exe: legacy,
-            ..Paths::default()
-        };
-        assert!(migrate_core_exe(&mut paths, None));
-        assert_eq!(paths.larp_exe, vodka);
+        let legacy_larp = dir.path().join("larp.exe");
+        let legacy_vodka = dir.path().join("vodka.exe");
+        let cekcok = dir.path().join("cekcokgg.exe");
+        fs::write(&legacy_larp, b"old-larp").unwrap();
+        fs::write(&legacy_vodka, b"old-vodka").unwrap();
+        fs::write(&cekcok, b"new").unwrap();
+
+        for legacy in [legacy_larp, legacy_vodka] {
+            let mut paths = Paths {
+                larp_exe: legacy,
+                ..Paths::default()
+            };
+            assert!(migrate_core_exe(&mut paths, None));
+            assert_eq!(paths.larp_exe, cekcok);
+        }
     }
 
     #[test]
@@ -558,5 +577,61 @@ mod tests {
             Config::load(dir.path()).unwrap().theme.colors["accent"],
             "#333333"
         );
+    }
+
+    #[test]
+    fn defaults_and_validates_pc_optimized_and_auto_workers() {
+        let mut config = Config::default();
+        assert_eq!(config.launch.console, "pc-optimized");
+        assert_eq!(config.launch.subrender_workers, 0);
+        config.validate().unwrap();
+
+        for profile in ["pc-optimized", "series-s", "series-x"] {
+            config.launch.console = profile.into();
+            config.validate().unwrap();
+        }
+        config.launch.console = "invalid".into();
+        assert_eq!(
+            config.validate().unwrap_err().to_string(),
+            "Choose a console"
+        );
+        config.launch.console = "pc-optimized".into();
+
+        for workers in [0, 5, 6, 7, 8] {
+            config.launch.subrender_workers = workers;
+            config.validate().unwrap();
+        }
+        for bad in [1, 4, 9] {
+            config.launch.subrender_workers = bad;
+            assert!(config.validate().is_err());
+        }
+    }
+
+    #[test]
+    fn load_preserves_auto_workers_and_clamps_nonzero_range() {
+        let dir = tempfile::tempdir().unwrap();
+
+        fs::write(
+            dir.path().join("launcher-config.json"),
+            r#"{"launch": {"console": "pc-optimized", "subrenderWorkers": 0}}"#,
+        )
+        .unwrap();
+        let loaded = Config::load(dir.path()).unwrap();
+        assert_eq!(loaded.launch.console, "pc-optimized");
+        assert_eq!(loaded.launch.subrender_workers, 0);
+
+        fs::write(
+            dir.path().join("launcher-config.json"),
+            r#"{"launch": {"subrenderWorkers": 3}}"#,
+        )
+        .unwrap();
+        assert_eq!(Config::load(dir.path()).unwrap().launch.subrender_workers, 5);
+
+        fs::write(
+            dir.path().join("launcher-config.json"),
+            r#"{"launch": {"subrenderWorkers": 16}}"#,
+        )
+        .unwrap();
+        assert_eq!(Config::load(dir.path()).unwrap().launch.subrender_workers, 8);
     }
 }

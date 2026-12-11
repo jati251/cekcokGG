@@ -1,0 +1,234 @@
+# cekcokGG — PC-Optimized Architecture & Engineering Roadmap
+
+> **Document Purpose:** Technical research baseline, design specification, safety guardrails, and phased engineering roadmap for **cekcokGG**'s 3rd console/profile mode (`--console pc-optimized`) and future low-end / high-FPS PC optimizations — with a strict **Visual Authenticity First** guarantee.
+
+---
+
+## 1. Executive Summary & Core Architecture
+
+### Why `Series X` vs `Series S` Exists Today
+The supplied game binary (`game_scarlett_master.exe`) is a retail **Xbox Series (Scarlett) GDK build**, not a native PC build. At boot, RAGE queries the emulated OS registry key:
+
+- `HKLM\Software\Microsoft\Windows NT\CurrentVersion\OEM\ConsoleMode` (`crates/larp-hle/src/modules/xsystem.rs`)
+  - **`0x64` — Xbox Series X (Anaconda):** Exposes `(10 GiB GPU-optimal, 3.5 GiB standard)`. Heavy preset (denser RTGI, wider draw/LOD distances, larger shadow/reflection targets, higher baseline VRAM).
+  - **`0x60` — Xbox Series S (Lockhart):** Exposes `(0, 7,776 MiB standard)`. Lean preset (lower draw calls, smaller baseline render targets, ~6 GB VRAM footprint while keeping full hardware RTGI and Rockstar's core lighting/art direction intact).
+- A missing key routes into unsupported PC branches that this Scarlett binary is not packaged for. The binary also contains hardcoded 2-row console tables (`wc_heap`, `alias_pages`, `backbuffer_budget` in `crates/larp-game/src/hooks.rs`).
+
+### The `cekcokGG` 3rd-Mode Solution: `Console::PcOptimized`
+Rather than forcing users to pick between two static console profiles (or blurring textures permanently via static `-2 levels` on 6 GB cards), **cekcokGG** introduces a 3rd profile: **`pc-optimized` (`PC-Optimized (cekcokGG)`)**.
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│                    cekcokGG --console pc-optimized                      │
+├───────────────────────────────────┬─────────────────────────────────────┤
+│        Guest Identity (RAGE)      │     Host Adaptive Engine (PC)       │
+├───────────────────────────────────┼─────────────────────────────────────┤
+│ • ConsoleMode = 0x60 (Series S)   │ • Hardware-adaptive CPU threading   │
+│ • Title Memory = 7,776 MiB        │   (preserves RAGE Async Compute!)   │
+│ • Series S DLAA guard active      │ • Adaptive deferred command lists   │
+│ • Full hardware RTGI preserved    │ • Tiered <7 GiB / <10 GiB VRAM caps │
+│ • Original post-FX & art intact   │ • Closed-loop hysteresis auto-tex   │
+│                                   │ • Continuous DXCache RAM trimmer    │
+│                                   │ • Auto-soft mip bias + RCAS synergy │
+└───────────────────────────────────┴─────────────────────────────────────┘
+```
+
+**Design Rule:** Every `pc-optimized` adjustment is a **smart default** — any explicit user `LARP_*` environment variable or `settings.ini` setting **always takes precedence**.
+
+---
+
+## 2. Codebase Map: Console & Memory Consumers
+
+| Subsystem | Key Files | Role in `cekcokGG` |
+|---|---|---|
+| Profile state | `crates/larp-gpu/src/console.rs` | `Console::{SeriesX, SeriesS, PcOptimized}` backed by `AtomicU8`; helpers `is_series_s_guest()` & `is_pc_optimized()` |
+| Guest OS identity | `crates/larp-hle/src/modules/xsystem.rs`, `xmem.rs` | Maps `SeriesS \| PcOptimized => 0x60` and `7,776 MiB` title memory |
+| CLI & launcher | `apps/larp/src/main.rs`, `run.rs`, `launcher/src-tauri/src/{config,process,pcsetup}.rs`, `launcher/src/{controls,main,setup-view}.ts` | Exposes `--console pc-optimized`, `Auto` subrender workers (`0`), and PC Setup recommendation |
+| Recording threads | `apps/larp/src/subrender.rs` | Controls RAGE's 5..8 recording threads (and critically whether RAGE's native async compute stays enabled) |
+| Deferred command lists | `crates/larp-gpu/src/list/thin.rs`, `thin/adapt.rs` | Multi-threaded D3D12 list recording + closed-loop frame-time/hitch adaptive controller |
+| VRAM budget & pressure | `crates/larp-gpu/src/cardmem.rs`, `cardmem/placeline.rs`, `apps/larp/src/hooks.rs` | Per-frame DXGI `QueryVideoMemoryInfo(LOCAL)`, placement caps, lazy VRAM promotion, and hysteresis auto texture-drop |
+| VRAM sub-allocators | `texheap.rs`, `mips.rs`, `shadow.rs`, `ownedslab.rs`, `rt.rs`, `poolheap.rs` | D3D12MA texture blocks, streamed mip retention cache, shadow buffer caps, owned slabs, sparse RT positions |
+| Host RAM & streaming | `pager.rs`, `drivercache.rs`, `pipeline/make.rs`, `dstorage.rs` | Streaming category budgets, arena retention, NVIDIA DXCache working-set trimmer, shader compile concurrency |
+| Upscaling & samplers | `dlss.rs`, `mip_bias.rs`, `streamline.rs`, `crates/larp-hle/src/settings/menu.rs` | DLSS/FSR/XeSS scale clamping, Series S DLAA crash guard, sampler LOD bias |
+| RAGE settings block | `crates/larp-game/src/settings.rs`, `crates/larp-hle/src/settings.rs` | Detours `frame_settings_mgr_apply` to override 80+ fields inside RAGE's `0x6F8`-byte settings block |
+| Live HUD | `crates/larp-gpu/src/overlay/perf.rs` | F9 performance overlay showing active profile (`PC-Opt`) and live VRAM relief status |
+
+---
+
+## 3. Implemented Baseline (`v0.1.0` — Phase 1 & Phase 2)
+
+These optimizations have **zero visual downgrade under normal load** and form the foundation of `pc-optimized`:
+
+### Phase 1 — Hardware-Adaptive CPU, GPU & Tiered VRAM Shield
+1. **CPU-Aware `subrender_workers` (`apps/larp/src/subrender.rs`):**
+   - **Root bottleneck discovered:** Hardcoding `8` recording workers on 4C/8T or 6C/12T CPUs not only oversubscribes cores, it triggers `subrender.rs:926`, which **disables RAGE's native async compute** (because the engine only has 12 context-tracking slots: `1 render + 5 × 2 = 11`).
+   - **Fix in `pc-optimized`:** When `LARP_SUBRENDER_WORKERS` is unset (or Launcher = `Auto`), `<= 12` logical CPUs run at **5 workers** (freeing 3 CPU threads **and** preserving RAGE's native async compute), while `>= 13` logical CPUs scale to **8 workers**.
+2. **Closed-Loop Adaptive Deferred Lists (`crates/larp-gpu/src/list/thin.rs`):**
+   - On `<= 12` logical CPUs, defaults `LARP_DEFER_LISTS` to **`auto`** (activating `thin/adapt.rs`'s closed-loop frametime + hitch controller) instead of static `ON`, and tightens `LARP_THIN_THREADS` (`2–3` on `<=8T`, `4` on `<=12T`).
+3. **Tiered Tight-VRAM Shield (~400–800 MiB VRAM Slack Reclaimed on 6–8 GB Cards):**
+   - `texheap.rs`: `16 MiB` D3D12MA block size (`BLOCK_ULTRA_COMPACT`) on `< 7 GiB` GPUs (vs `32 MiB`).
+   - `shadow.rs`: Budget-scaled `CARD_MOST` (`512 MiB` on `< 7 GiB`, `768 MiB` on `< 10 GiB`, `1024 MiB` on `>= 10 GiB` — avoiding >1.5 GiB blowup with `before` twins).
+   - `mips.rs`: Lowered `kept_limit` floor (`32 MiB` on `< 7 GiB`, `64 MiB` on `< 10 GiB`) + proactive eviction ramping smoothly toward `0` once VRAM usage exceeds `85%` of budget.
+   - `ownedslab.rs`: Compact `8 MiB` heap / `32 MiB` slack on `< 7 GiB`.
+   - `rt.rs`: `256 KiB` sparse `POOL_CHUNK` (4 × 64 KiB tiles) on `< 7 GiB`.
+   - `cardmem.rs`: Tightened `placement_cap` from `80%` to `72%` on `< 7 GiB` GPUs so critical pools (RT BVH, render targets, DLSS/FG) avoid WDDM paging.
+4. **Long-Session RAM & Low-RAM Guards:**
+   - `drivercache.rs`: Continuous low-cadence NVIDIA DXCache working-set trimming (every `180 s` after the initial 5×60 s warmup, or every `60 s` when available physical RAM `< 4 GiB`, at `THREAD_PRIORITY_IDLE`).
+   - `pager.rs`: Lowers default `LARP_ARENA_KEEP` from `256 MiB` to `96 MiB` on `<= 16 GiB` RAM PCs.
+   - `pipeline/make.rs`: Caps shader/PSO compile workers to `2` when available physical RAM `< 12 GiB` to stop pagefile thrashing.
+5. **Upscaler Sharpness Synergy (`mip_bias.rs`):**
+   - Defaults `LARP_MIP_BIAS` to **`AutoSoft`** (`log2(render/display)`) instead of `Off`, recovering native texture sharpness under DLSS/FSR/XeSS without the shimmer or bandwidth overhead of aggressive `Auto` (`log2 - 1`).
+
+### Phase 2 — Closed-Loop Hysteresis Auto Texture-Drop Valve (`cardmem.rs` + `hooks.rs`)
+Instead of permanently blurring textures via static `2 levels down` on 6 GB cards:
+- Starts at **`auto_drop = 0`** (100% full original texture detail).
+- Monitors `used / budget` once per frame in `cardmem::refresh_look()`:
+  - **Escalation 0 → 1:** `used > 93%` of budget sustained for **≥ 120 consecutive frames** (~2–4 s) → steps down 1 mip band (smoothly frees ~75% of nearest streamed mip VRAM via the title's own mip jobs, zero retry storm).
+  - **Emergency 1 → 2:** `used > 97%` of budget sustained for **≥ 60 consecutive frames** → prevents WDDM slideshow / `0x887A0005` TDR crash.
+  - **Recovery 2 → 1 → 0:** `used < 82%` of budget sustained for **≥ 600 consecutive frames** (~10–20 s) → restores original texture sharpness cleanly with hysteresis (zero oscillation/mip-thrashing).
+- Always computes effective drop as `user_drop.max(auto_drop)` and exposes live status on the **F9 Performance HUD** (`VRAM relief -1/-2`).
+
+---
+
+## 4. Detailed Next-Steps Roadmap
+
+### Phase 3 — Visual-Safe RAGE Engine Settings Layer *(Est. +10–25% GPU FPS, Requires In-Game A/B QA)*
+
+**Goal:** Trim hidden/micro-cost GPU work inside RAGE's `0x6F8`-byte settings block (`crates/larp-game/src/settings.rs`) while leaving RTGI, primary shadows, reflections, materials, and lighting mood 100% authentic.
+
+> **Important:** Most of these fields are currently under `Page::Untested` in `settings.rs`. Each candidate MUST be tested individually in-game (Prologue + Dense Open-World City + Night/Rain/Interior) before promoting into `pc-optimized`'s default soft-override layer!
+
+| Priority | RAGE Setting Field | Block Offset | Target Value | Expected Benefit | Visual Parity Risk | Validation Check |
+|---|---|---|---|---|---|---|
+| **3.1** | `vrs_enabled` | `+0x619` | `on` | **High** (+8–15% GPU pixel shading on RTX 20/30/40/50) | Very Low (1×2 / 2×2 coarse shading on low-contrast surfaces) | Verify no PSO/pipeline validation error or UI/text blur |
+| **3.2** | `volumetrics_raymarch_resolution_unclamped` | `+0x5e8` | `off` | **Medium–High** (cuts fog/cloud raymarch cost at 1080p/1440p) | Very Low | Check sunrise fog, headlights in mist, coastal haze |
+| **3.3** | `rt_lod_light_shadows` | `+0x590` | `off` | **Medium** (cuts distant LOD light RT shadow rays while keeping local/directional/dynamic RT shadows ON) | Very Low (distant background lights only) | Compare night city street lighting & distant skyline |
+| **3.4** | `shadow_particle_shadows` | `+0x5a9` | `off` | **Low–Medium** (cuts smoke/debris shadow pass spikes) | Very Low | Check explosions, tire smoke, coastal spray |
+| **3.5** | `ssro_sample_count` | `+0x5b8` | `2` | **Low–Medium** (reduces screen-space reflection/occlusion samples) | Low | Check wet roads, puddles, glossy car paint |
+| **3.6** | `water_reflection_res_x` / `y` | `+0x5f0` / `+0x5f4` | `512` × `256` | **Medium** (cuts heavy outdoor/water draw band cost) | Low | Check Vice Beach ocean, canals, bridges |
+| **3.7** | `max_tex_upgrades_per_frame` | `+0x560` | `8` | **Low–Medium** (smooths 1% low streaming stutters when driving fast) | None (slightly steadier mip pop-in) | Fast highway driving test |
+| **3.8** | `vehicle_hd_count` | `+0x5dc` | `3` | **Low–Medium** (saves VRAM + mesh draws in dense traffic) | Very Low (player + nearest cars stay HD) | Dense downtown traffic jam test |
+| **3.9** | `lens_flares_screen_res_div_exponent` | `+0x568` | `2` | **Low** (cheaper post-pass flare resolve) | Negligible | Night headlights & sunset glare |
+| **3.10** | `crowd_density` / `traffic_density` | `hooks.rs` | `85%` on `<=8T` CPUs only | **Medium** (CPU frame-prep relief on 4C/8T CPUs) | Low (city still feels alive) | CPU-bound city square walk/drive test |
+
+**Implementation Pattern for Phase 3:**
+- Add a clean `pc_optimized_soft_defaults()` table in `crates/larp-hle/src/settings.rs` applied only when `console::is_pc_optimized()` is true AND the user did not explicitly set that key in `settings.ini` or environment variables.
+- Expose an opt-out env var `LARP_PC_OPT_RAGE_TUNING=0` so users and A/B benchmarks can toggle Phase 3 cleanly without rebuilding.
+
+---
+
+### Phase 4 — Deep CPU/GPU Pipeline, Compiler & Streaming Optimizations *(Zero Visual Loss)*
+
+| Item | Target Bottleneck | Concrete Engineering Task | Files |
+|---|---|---|---|
+| **4.1** | **Fed-Heap Upload Overhead** (2,000–3,100 `CopyBufferRegion` calls/frame) | Benchmark `LARP_HEAP_SCATTER=1` (compute shader scatter upload already implemented in `host.rs:3142-3195`, currently OFF by default). Measure CPU frame-prep ms & GPU compute overlap on 6C/12T + RTX 30/40; if net positive, enable by default in `pc-optimized`. | `crates/larp-gpu/src/host.rs` |
+| **4.2** | **Command Submission Overhead on `<=8T` CPUs** | Benchmark `sendprep::min_weight = 768` (or `parts = 1`) on 4C/8T CPUs to avoid splitting small command batches unnecessarily when CPU-bound. | `crates/larp-gpu/src/host/sendprep.rs` |
+| **4.3** | **Native CPU Microarchitecture + PGO Build Pipeline** | Add an optional `-NativeCpu` / `-PgoProfile` workflow to `scripts/build-release.ps1` (`-C target-cpu=native` + LLVM Profile-Guided Optimization using a 120 s Prologue + City trace). Upstream VODKA v0.3.0 proved Fat LTO + PGO yields **+20–29% FPS** and **>2× faster CPU frame prep**! | `scripts/build-release.ps1` |
+| **4.4** | **Weighted Per-Category Streaming Budgets** | Reverse-engineer and log telemetry for all 10 indices of `g_mem_stream_category_budgets` in `pager.rs:244-263`. Replace uniform scaling with weighted scaling: protect hero characters, vehicles, and lighting textures while trimming distant SLOD/prop categories more aggressively on 6–8 GB cards. | `crates/larp-gpu/src/pager.rs` |
+| **4.5** | **Shader Translation & DXIL Micro-Passes** | Audit `crates/larp-shader/src/emit/` for additional redundant instruction patterns (e.g., dead-code/algebraic folds, wave-intrinsic lowering, safe `min16float` promotion in non-position/non-depth passes) while preserving bit-exact unfused `SV_Position` invariance. | `crates/larp-shader/src/emit/` |
+
+---
+
+### Phase 4B — Core Renderer, Hardware VRS & Culling Research Findings
+
+#### Reality Check: Horizon Zero Dawn (Decima)–Style Frustum Culling
+- **RAGE already runs GPU-driven frustum + 4×4 Hi-Z depth-pyramid + meshlet culling natively** (`CS_BatchCullMeshlets*`, `CS_Prop/Tree/Grass/Slod_BatchCull`), protected against frame-skipping by `crates/larp-gpu/src/cullfirst.rs`.
+- **Per-object frustum culling in `larp-gpu/src/draw.rs` is architecturally impossible:** at `ExecuteIndirect(MESH)` / `DrawIndexedInstanced` time, `larp-gpu` sees raw bindless buffers and GPU-written indirect counts without per-object AABBs or world matrices.
+- **Blindly culling behind-camera geometry breaks GTA VI's visuals:** Hardware RTGI bounces light from buildings/lights behind the camera, RT reflections & car mirrors reflect the rear 180° hemisphere, and fast 1:1 PC mouse flicks cause 1-frame Hi-Z pop-in if occlusion is tightened aggressively.
+
+#### High-Impact Core-Renderer Interventions Actually Feasible in `cekcokGG`
+1. **Wire Up Hardware Variable Rate Shading (`RSSetShadingRate` / `RSSetShadingRateImage`):**
+   - **Major discovery:** `crates/larp-gpu/src/list.rs:2846` currently drops vtable slot `124` (`RSSetShadingRate`) as `ignored_state`! RAGE already computes and emits VRS commands (`vrs_enabled` at `0x619`). Forwarding slots `124`/`125`/`126` to `ID3D12GraphicsCommandList5` + recording shading rate in `draw::State` yields an estimated **+6% to +14% GPU frametime gain** using Rockstar's own authored VRS masks.
+2. **Fix & Re-Enable `shaders/disabled/` Foliage/PBR Mesh Shaders + `SV_CullPrimitive` / Sub-Pixel Culling:**
+   - 4 hand-written foliage/ground-cover/PBR mesh shader replacements are parked in `shaders/disabled/` due to a single diagnosed `packShift != 0` bug. Fixing it + emitting genuine DXIL `SV_CullPrimitive` in `crates/larp-shader/src/emit/lower.rs:15402-15471` and rejecting sub-pixel (<1 px) / zero-area triangles yields **+5% to +12% GPU gain** with **0% visual loss**.
+3. **RT Alpha-Test Candidate Cap & Conservative Behind-Camera TLAS Filtering:**
+   - `shaders/replace/trace_shadow_rays.hlsli:10` allows up to `0xFFFF` (65,535) alpha-test `Proceed()` loop iterations per ray; capping to 8–16 (or `RAY_FLAG_FORCE_OPAQUE` beyond a safe distance on foliage/fences) cuts heavy RT divergence.
+   - `crates/larp-gpu/src/rt.rs:4519-4571` (`INSTANCES` compute shader) sees every 64-byte `D3D12_RAYTRACING_INSTANCE_DESC` including exact world XYZ (`d0.w, d1.w, d2.w`) and `InstanceMask`. Opt-in conservative filtering can prune tiny distant props/foliage >60–80 m behind the camera while keeping all buildings/terrain intact for RTGI & reflections (**+8% to +20% GPU** in RT-heavy scenes).
+4. **Interleaved Off-Screen Render Phases (`apps/larp/src/hooks.rs:920-963`):**
+   - Unconditionally enabling `frame_render_phase_invoke` allows testing 30 Hz interleaved updates on distant CSM cascades (`25`/`26`), envmap (`18`), or hair cascade shadows (`48`) after verifying target persistence outside the transient alias pool (**+4% to +10% CPU+GPU**).
+5. **Sub-Pixel Meshlet Culling in `CS_BatchCull*` Replacements:**
+   - Replacing RAGE's native `CS_BatchCullMeshlets*` shaders to cull <1.0–1.5 px projected meshlets and replace emulated 4-tap `image_gather4_l` with native `GatherRed` (**+3% to +8% GPU**, high engineering effort).
+
+---
+
+### Phase 4C — Hardware Ray Tracing Analysis, Older Cards & "Hybrid RT Lite" Research
+
+#### Why Hardware RT Is Mandatory in GTA VI
+- GTA VI uses **64 inline DXR 1.1 `RayQuery` (`TraceRayInline`) compute shaders**: **17** RTGI (`ScreenProbes_TraceRays*`, `IrradianceCache_*`, `ComputeClosestDepth`), **11** RT Reflections (`RaytraceVBuffer_*`, `DeferredGather_*`, `PPR_Raytrace`), **35** RT Shadows (`RTShadowTrace32*`, `RTDistantShadowTrace*`, `CS_TraceShadowRays_*`), and **1** RT Particle Collision (`CollisionRaytraced`).
+- Rockstar **did not author baked lightmaps** or static indoor/outdoor visibility volumes for GTA VI's 100% dynamic time-of-day world. `global_illumination_quality` (`settings.rs:706`) has only `low / medium / high / ultra` — no `"off"` path exists.
+- **Exact root cause of `LARP_RT=off` broken interiors & blown-out bloom:** `rt.rs` binds an **empty TLAS** so 100% of rays return `COMMITTED_NOTHING` (miss):
+  1. `IrradianceCache_ShadowTrace_WithFar` (`f607780aa8e502d0.compute.hlsl:282`) writes `0.5f` (full unoccluded direct sunlight) to every indoor probe.
+  2. `ScreenProbes_TraceRays_*` (`f22a76fcb967ee59.compute.hlsl`) hits zero walls/ceilings; downstream GI sampling (`2dc364df5d3278b8.compute.hlsl:558-590`) treats missed rays as open HDR sky.
+  3. Indoor surfaces receive full outdoor HDR sky + sun luminance against indoor exposure, blasting past the bloom threshold into white-out interiors.
+
+#### Hard Silicon Reality for Older GPUs (Beyond Ray Tracing)
+| GPU Class | SM 6.6 + Binding Tier 3 | Hardware Mesh Shaders (`ms_6_6`, **24,813 world pipelines**) | DXR 1.1 (`RayQuery`) | Feasibility Verdict |
+| --- | --- | --- | --- | --- |
+| **GTX 10xx (Pascal: 1060–1080 Ti)** | Yes | **NO (Hard Silicon Blocker — invisible world)** | **NO** | **Impossible / Dead-End** — missing both HW Mesh Shaders (`pipeline/host.rs:839`, `created.rs:7-9`) and DXR 1.1. |
+| **GTX 16xx (Turing: 1660 / Super / Ti)** | Yes | **YES (`Tier 1`)** | **NO** | **No defect-free RT-Off possible.** Software BVH in compute collapses to ~3–10 FPS; a custom non-DXR shader-replace + SSGI/heightfield hack in `2dc364df` could fix white-out bloom (~25–40 FPS) but yields flat/leaky interiors (violates visual authenticity) and takes months of shader work. |
+| **Entry RTX (RTX 2060 / 3050 / 3060)** | Yes | **YES (`Tier 1`)** | **YES** | **Best Target → Hybrid "RT Lite" Preset!** |
+
+#### Actionable Opportunity: Hybrid "RT Lite" Preset for Entry-Level RTX Cards (`+15–35% FPS`, `−300–600 MiB VRAM`, 90–98% Authentic Visuals)
+Unlike RTGI, RAGE **does** ship native raster & screen-space fallbacks for shadows and reflections:
+- **Sun Shadows:** 4-cascade raster CSM (`cascade shadows 0..3`) + screen-space contact shadows (`directional_screen_space_shadow_quality`).
+- **Local Light Shadows:** Paraboloid raster shadow maps + dedicated screen-space shader (`CS_TraceShadowRays_ScreenSpaceOnlyFullRes`, `eb9a057a81d18c42`).
+- **Reflections:** Raster `reflection map` + `mirror reflection` + `ssro` + `water_reflection_ssr`.
+
+**Recommended Hybrid "RT Lite" Recipe (Next Research/QA Phase):**
+1. **Keep RTGI ON** at `global_illumination_quality = low` (100% preserves authentic indoor/outdoor occlusion & bounce light, zero bloom blowups).
+2. **Shift secondary RT to RAGE's native raster/SS fallbacks:** `rt_local_shadows = low`, `rt_directional_shadows = low`, `rt_lod_light_shadows = off`, `rt_dynamic_shadows = off`, `reflection_quality = low`, `bvh_quality = low`.
+3. **Optional VRAM bonus:** If RT reflections (`RaytraceVBuffer_*`, the only 6 shaders reading `positions`) are disabled/bypassed, skip the 512 MiB `TRIANGLES` positions pool (`rt.rs:321-347`) to reclaim up to **512 MiB VRAM** + per-frame triangle-copy compute overhead.
+
+---
+
+### Phase 5 — True PC Graphics Presets & Telemetry UX
+
+Once Phase 3 & Phase 4 are validated:
+1. **Launcher PC Presets Bar:** Let users pick high-level PC presets on top of `cekcokGG` without needing to learn Xbox console internals:
+   - **`PC-Optimized` (Default, 6–12 GB)** — Series S base + all validated Phase 1–4 optimizations + Auto VRAM relief.
+   - **`PC-High / Hybrid` (12–16 GB)** — Series X base + adaptive CPU/VRAM/DXCache guards + validated Phase 3/4 wins.
+   - **`PC-Ultra` (16 GB+)** — Series X base + DLAA/Quality + generous `LARP_KEPT_MIPS_MB` (`1024–2048 MiB`).
+   - *(Keep raw `Xbox Series S` and `Xbox Series X` available for purists & debugging.)*
+2. **Built-In A/B Benchmark Mode (`cekcokgg bench` / CSV export):**
+   - Lightweight frametime logger capturing **Median FPS, Mean FPS, 1% Low, 0.1% Low, CPU Frame Prep ms, Peak VRAM, and Auto-Drop triggers** into `logs/bench-<timestamp>.csv` so every future commit can be verified objectively before merging!
+
+---
+
+## 5. Visual Authenticity Matrix & Hard Guardrails (NEVER Violate)
+
+These hard constraints were discovered during codebase auditing. Violating them causes crashes, visual corruption, or measurable FPS regressions:
+
+| # | Guardrail | Why (Evidence in Codebase) |
+|---|---|---|
+| **1** | **NEVER disable `LARP_RT` (`rt = off`)** | GTA VI relies on hardware RTGI/reflections; disabling RT breaks indoor lighting and produces blown-out bloom (`launcher/src-tauri/src/process.rs:447`). |
+| **2** | **NEVER disable `LARP_TITLE_DENOISERS`** | Causes red/salmon car-window reflection artifacts AND **16–34% GPU performance regressions** in reflective scenes (`apps/larp/src/run.rs:340-344`). |
+| **3** | **NEVER strip Rockstar's art-direction post-FX by default** | `depth_of_field`, `vignette`, `aim_vignette`, `dark_edges`, `heat_haze`, and `timecycle_quality` stay **ON** by default in `pc-optimized` (opt-out only for user preference). |
+| **4** | **NEVER allow Native / DLAA (`scale >= 0.98`) on a `0x60` (Series S) guest** | Title hard-asserts at `title+0x2219650` (`crates/larp-gpu/src/dlss.rs:144-157`, `crates/larp-hle/src/settings/menu.rs:147-155`). Always gate on `console::is_series_s_guest()`. |
+| **5** | **NEVER omit or invent unknown `ConsoleMode` values** | Must remain `0x60` (Series S) or `0x64` (Series X) in `crates/larp-hle/src/modules/xsystem.rs`. |
+| **6** | **NEVER leave ≥ 2 MiB unused in the back-buffer budget** | Title asserts at `title+0x247AF2D` (`apps/larp/src/hooks.rs:355-438`). Always keep `hooks::backbuffer_budget` + `ui_layout` intact. |
+| **7** | **NEVER lower `g_mem_stream_pool_budget`** | Deadlocks required non-evictable loads (map, phone) and triggers tens of thousands of streaming retries/frame (`pager.rs:192-197`, `cardmem.rs:33-35`). Only adjust category budgets or `stream_band_choice`. |
+| **8** | **NEVER call `SetResidencyPriority` on D3D12MA placed mip textures** | Placed resources forbid `SetResidencyPriority` and fail with `DXGI_ERROR_INVALID_CALL` (`0x887A0001`) (`mips.rs:1865-1868`). Only alias-pool heaps (`poolheap.rs:568`) may use it. |
+| **9** | **NEVER force `LARP_RT_FAST_TRACE=all` on 6–8 GB GPUs** | Inflates static BLAS size **~1.47×** on NVIDIA, overflowing fixed title RT pools and leaving holes in RT shadows (`rt.rs:2918-2922`, upstream issue `#66`). Keep default `TlasOnly`. |
+| **10** | **NEVER clamp `THREAD_PRIORITY_TIME_CRITICAL` or throttle `"D3D Background Thread"`** | Clamping `>= 15` causes audio crackling on 6C CPUs (`placement.rs:627-642`); throttling NVIDIA's compiler thread causes multi-second priority-inversion stalls (`pipeline/make.rs:1738-1742`). |
+| **11** | **NEVER blindly enable `renderopt.rs` flags** | `LARP_OPT_RELEASE_HELD`, `LARP_VIEW_STRIPES`, `LARP_OPT_VIEW_MIRROR` benchmarked **-4.1 FPS slower** on Ryzen 5 7600 + RTX 3070 (`renderopt.rs:8-11`). |
+
+---
+
+## 6. Verification & A/B Benchmarking Protocol (For All Future PRs)
+
+Before promoting any Phase 3 / Phase 4 / Phase 5 optimization into `pc-optimized`:
+
+1. **Static & Unit Checks (Zero Warnings):**
+   ```powershell
+   cargo clippy --workspace --all-targets -- -D warnings
+   cargo test --workspace
+   cd launcher; pnpm build; cd src-tauri; cargo clippy --all-targets -- -D warnings; cargo test
+   ```
+2. **Warm-Cache Back-to-Back Benchmark (Same Save, Same Path, Same Resolution & Upscaler):**
+   - **Scene A — Prologue Cutscene (Deterministic):** Measures CPU prep + shader efficiency without traffic RNG.
+   - **Scene B — Dense Open-World City (15 s warmup + 120 s run, 7,000+ draws):** Measures 1% lows, VRAM stability, streaming, and auto-texture-drop behavior.
+   - **Scene C — Night / Interior / Water / Rain (Visual Parity Check):** Side-by-side screenshots against stock `series-s` to verify zero lighting, shadow, reflection, or art-direction regression.
+3. **Acceptance Criteria:**
+   - **≥ +3% gain** in Median FPS, 1% Low, CPU Frame Prep, or **≥ 150 MiB** Peak VRAM reduction,
+   - **0 new crashes / 0 TDR resets** over a 30-minute session on 6–8 GB VRAM,
+   - **Indistinguishable visual authenticity** in Scene C side-by-side comparison.

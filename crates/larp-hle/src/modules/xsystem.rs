@@ -163,7 +163,7 @@ mod device_type {
     pub(super) fn console_mode(console: Console) -> u32 {
         match console {
             Console::SeriesX => 0x64,
-            Console::SeriesS => 0x60,
+            Console::SeriesS | Console::PcOptimized => 0x60,
         }
     }
 
@@ -281,3 +281,15 @@ mod device_type {
 
 }
 pub(crate) use device_type::module;
+
+#[cfg(test)]
+mod tests {
+    use larp_gpu::console::Console;
+
+    #[test]
+    fn console_mode_maps_pc_optimized_to_series_s() {
+        assert_eq!(super::device_type::console_mode(Console::SeriesX), 0x64);
+        assert_eq!(super::device_type::console_mode(Console::SeriesS), 0x60);
+        assert_eq!(super::device_type::console_mode(Console::PcOptimized), 0x60);
+    }
+}

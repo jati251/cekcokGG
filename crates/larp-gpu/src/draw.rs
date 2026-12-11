@@ -350,7 +350,7 @@ fn every_rebound_stride_table_lives_until_the_list_is_released() {
         let mut guard = HEAP_PICKS.lock().unwrap_or_else(|e| e.into_inner());
         let picks = guard.get_or_insert_with(Default::default);
         for &at in &host_pointers {
-            picks.entry(at).or_insert_with(Picks::default);
+            picks.entry(at).or_default();
         }
     }
     drop(heaps);
@@ -1245,6 +1245,7 @@ fn reuse_built_vec<T>(v: &mut Vec<T>) {
 
 #[derive(Default)]
 struct BuiltPool {
+    #[allow(clippy::vec_box)] // callers hold `Box<Built>` to keep the pool move-only
     items: Vec<Box<Built>>,
     bytes: usize,
 }
@@ -5878,7 +5879,6 @@ impl State {
                 }
             }
             let _ = list;
-            return;
         }
         #[cfg(feature = "diagnostics")]
         for u in used {
@@ -5926,7 +5926,6 @@ impl State {
                 }
             }
             let _ = list;
-            return;
         }
         // (The plan's entries read through tables.)
         #[cfg(feature = "diagnostics")]
@@ -8866,7 +8865,7 @@ mod lasts_tests {
         let mut built = Built::default();
         built.words.resize(4, 0);
         built.entries = vec![
-            0 | ((Lasts::Buffers as u32) << LASTS_SHIFT),
+            (Lasts::Buffers as u32) << LASTS_SHIFT,
             1 | ((Lasts::List as u32) << LASTS_SHIFT),
             2 | OWED | ((Lasts::Opening as u32) << LASTS_SHIFT),
         ];

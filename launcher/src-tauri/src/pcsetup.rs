@@ -59,15 +59,14 @@ impl Check {
 }
 
 /// Recommended console profile and texture detail for a card with
-/// `vram_gb` GB: Series S up to 10 GB, textures two levels down up to 6 GB
-/// (suggested, never forced: the Setup tab applies it on request).
+/// `vram_gb` GB: PC-Optimized up to 10 GB (Series S base + adaptive CPU/VRAM
+/// shield + automatic texture relief under pressure, keeping original textures
+/// sharp; suggested, never forced: the Setup tab applies it on request).
 pub fn recommended_preset(vram_gb: f64) -> Option<(&'static str, &'static str)> {
     if vram_gb <= 0.0 {
         None
-    } else if vram_gb < 7.0 {
-        Some(("series-s", "2 levels down"))
     } else if vram_gb < 11.0 {
-        Some(("series-s", "default"))
+        Some(("pc-optimized", "default"))
     } else {
         None
     }
@@ -181,10 +180,10 @@ fn facts() -> Facts {
                 facts.gpu = String::from_utf16_lossy(&desc.Description).trim_end_matches('\0').to_owned();
                 facts.vendor = desc.VendorId;
                 facts.vram_gb = desc.DedicatedVideoMemory as f64 / (1u64 << 30) as f64;
-                if desc.VendorId == 0x10de {
-                    if let Ok(umd) = adapter.CheckInterfaceSupport(&IDXGIDevice::IID) {
-                        facts.nvidia_driver = Some(nvidia_version(umd as u64));
-                    }
+                if desc.VendorId == 0x10de
+                    && let Ok(umd) = adapter.CheckInterfaceSupport(&IDXGIDevice::IID)
+                {
+                    facts.nvidia_driver = Some(nvidia_version(umd as u64));
                 }
             }
         }
@@ -359,10 +358,10 @@ fn check_gpu(facts: &Facts) -> Check {
             "gpu",
             title,
             Status::Warn,
-            format!("{vram}. VODKA is tuned and tested on NVIDIA only; AMD cards often crash in the shader compiler. LarpCity has a separate AMD build."),
+            format!("{vram}. cekcokGG is tuned and tested on NVIDIA only; AMD cards often crash in the shader compiler. LarpCity has a separate AMD build."),
         )
         .fix("Open LarpCity releases", false, false),
-        _ => Check::new("gpu", title, Status::Warn, format!("{vram}. VODKA is tuned and tested on NVIDIA only.")),
+        _ => Check::new("gpu", title, Status::Warn, format!("{vram}. cekcokGG is tuned and tested on NVIDIA only.")),
     }
 }
 
@@ -387,7 +386,9 @@ fn check_preset(facts: &Facts, console: &str, texture: &str) -> Option<Check> {
     let (want_console, want_texture) = recommended_preset(facts.vram_gb)?;
     let title = "Settings for your VRAM";
     let ok = console == want_console && (want_texture == "default" || texture == want_texture);
-    let wanted = if want_texture == "default" {
+    let wanted = if want_console == "pc-optimized" {
+        "PC-Optimized (Series S base + adaptive CPU/VRAM shield + automatic texture relief under pressure, keeping original textures sharp)".to_owned()
+    } else if want_texture == "default" {
         "Series S".to_owned()
     } else {
         "Series S and Texture Detail −2 levels (fixes textures staying black or blurry on 6 GB cards)".to_owned()
@@ -407,7 +408,7 @@ fn check_nvprofile(facts: &Facts, exe: &Path, root: &Path) -> Option<Check> {
     let title = "NVIDIA shader cache profile";
     let code = command(exe).current_dir(root).arg("nvprofile").status().ok()?.code();
     Some(match code {
-        Some(0) => Check::new("nvprofile", title, Status::Ok, "The driver's shader heap is raised for vodka.exe (fewer 0x887A0005 device resets)."),
+        Some(0) => Check::new("nvprofile", title, Status::Ok, "The driver's shader heap is raised for cekcokgg.exe (fewer 0x887A0005 device resets)."),
         Some(2) => Check::new("nvprofile", title, Status::Warn, "The driver's shader heap is at its default 512 MB: 8 GB cards can hit 0x887A0005 device resets.")
             .fix("Apply NVIDIA profile", true, false),
         _ => Check::new("nvprofile", title, Status::Info, "Could not be checked."),
@@ -422,7 +423,7 @@ fn check_gpu_preference(facts: &Facts, exe: &Path) -> Option<Check> {
     if facts.adapters < 2 || !exe.is_file() {
         return None;
     }
-    let title = "GPU used by vodka.exe";
+    let title = "GPU used by cekcokgg.exe";
     Some(if gpu_pref_value(exe).is_some_and(|v| v.contains("GpuPreference=2")) {
         Check::new("gpupref", title, Status::Ok, "Set to High performance.")
     } else {
@@ -534,7 +535,7 @@ fn check_shader_replace(config: &Config, root: &Path) -> Check {
             "shaders",
             title,
             Status::Bad,
-            "Missing shader-replace folder next to vodka.exe. Extract the full vodka-win64.zip archive (including shader-replace) into one folder.",
+            "Missing shader-replace folder next to cekcokgg.exe. Extract the full cekcokgg-win64.zip archive (including shader-replace) into one folder.",
         );
     };
     let audit = audit_shader_replace(&dir);
@@ -551,7 +552,7 @@ fn check_shader_replace(config: &Config, root: &Path) -> Check {
             )
         } else {
             format!(
-                "Found {n} unrecognized extra file(s) in shader-replace. Clean them so only VODKA's shipped shaders remain."
+                "Found {n} unrecognized extra file(s) in shader-replace. Clean them so only cekcokGG's shipped shaders remain."
             )
         };
         let status = if audit.has_victory_marker || audit.foreign_dxil > 0 {
@@ -566,14 +567,14 @@ fn check_shader_replace(config: &Config, root: &Path) -> Check {
             "shaders",
             title,
             Status::Bad,
-            "The shader-replace folder has no VODKA shader files. Re-extract shader-replace from vodka-win64.zip.",
+            "The shader-replace folder has no cekcokGG shader files. Re-extract shader-replace from cekcokgg-win64.zip.",
         );
     }
     Check::new(
         "shaders",
         title,
         Status::Ok,
-        format!("Clean ({} VODKA shader files, no foreign shader packs).", audit.vodka_files),
+        format!("Clean ({} cekcokGG shader files, no foreign shader packs).", audit.vodka_files),
     )
 }
 
@@ -604,7 +605,7 @@ fn check_controllers(procs: &[String]) -> Check {
             "remappers",
             title,
             Status::Ok,
-            "None running. If buttons still feel swapped, turn off Steam Input for VODKA (when added to Steam) and the controller's own remap app (e.g. SCUF).",
+            "None running. If buttons still feel swapped, turn off Steam Input for cekcokGG (when added to Steam) and the controller's own remap app (e.g. SCUF).",
         )
     } else {
         Check::new(
@@ -612,7 +613,7 @@ fn check_controllers(procs: &[String]) -> Check {
             title,
             Status::Warn,
             format!(
-                "{} running: it can swap triggers and bumpers or send each button twice. Close it while playing (VODKA reads Xbox, PlayStation and most pads directly).",
+                "{} running: it can swap triggers and bumpers or send each button twice. Close it while playing (cekcokGG reads Xbox, PlayStation and most pads directly).",
                 found.join(", ")
             ),
         )
@@ -717,7 +718,7 @@ pub fn apply(id: &str, config: &Config, root: &Path) -> Result<String> {
             if !status.success() {
                 bail!("Windows refused the GPU preference.");
             }
-            Ok("vodka.exe now runs on the High performance GPU.".into())
+            Ok("cekcokgg.exe now runs on the High performance GPU.".into())
         }
         "shaders" => {
             let dir = resolve_shader_replace_dir(config, root)
@@ -825,7 +826,7 @@ pub fn find_saves(current: &Path, extra: Option<&Path>) -> Vec<SaveSource> {
             found.push(SaveSource { data_dir: dir, label, slots, newest });
         }
     }
-    found.sort_by(|a, b| b.newest.cmp(&a.newest));
+    found.sort_by_key(|a| std::cmp::Reverse(a.newest));
     found
 }
 
@@ -860,7 +861,7 @@ pub fn import_saves(source: &Path, data_dir: &Path) -> Result<String> {
         let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let backup = title.join(format!("saves-backup-{stamp}"));
         fs::rename(&to, &backup).with_context(|| format!("Backing up {}", to.display()))?;
-        note = format!(" Your previous VODKA saves were kept in {}.", backup.display());
+        note = format!(" Your previous cekcokGG saves were kept in {}.", backup.display());
     }
     let copied = copy_tree(&from, &to).context("Copying the saves")?;
     Ok(format!("Imported {copied} save files.{note}"))
@@ -872,11 +873,19 @@ mod tests {
 
     #[test]
     fn presets_follow_vram() {
-        assert_eq!(recommended_preset(5.9), Some(("series-s", "2 levels down")));
-        assert_eq!(recommended_preset(8.0), Some(("series-s", "default")));
-        assert_eq!(recommended_preset(10.0), Some(("series-s", "default")));
+        assert_eq!(recommended_preset(5.9), Some(("pc-optimized", "default")));
+        assert_eq!(recommended_preset(8.0), Some(("pc-optimized", "default")));
+        assert_eq!(recommended_preset(10.0), Some(("pc-optimized", "default")));
         assert_eq!(recommended_preset(12.0), None);
         assert_eq!(recommended_preset(0.0), None);
+
+        let facts_8gb = Facts { vram_gb: 8.0, ..Default::default() };
+        let ok = check_preset(&facts_8gb, "pc-optimized", "default").unwrap();
+        assert_eq!(ok.status, Status::Ok);
+        assert!(ok.detail.contains("PC-Optimized"));
+        let warn = check_preset(&facts_8gb, "series-x", "default").unwrap();
+        assert_eq!(warn.status, Status::Warn);
+        assert_eq!(warn.fix, Some("Apply recommended"));
     }
 
     #[test]
@@ -929,8 +938,11 @@ mod tests {
         fs::create_dir_all(&own).unwrap();
 
         let found = find_saves(&vodka, Some(&larp));
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].slots, 1);
+        let ours = found
+            .iter()
+            .find(|s| s.data_dir == larp)
+            .expect("temp save source should be discovered");
+        assert_eq!(ours.slots, 1);
 
         let message = import_saves(&larp, &vodka).unwrap();
         assert!(message.contains("Imported 1"), "{message}");

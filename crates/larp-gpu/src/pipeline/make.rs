@@ -1242,7 +1242,7 @@ fn progress_panel(made: u64, of: u64) -> crate::overlay::Panel {
     use crate::overlay::{Band, Panel, Row, Span, Tone};
     const COLUMNS: u16 = 40;
     let count = format!("{made} / {of}");
-    let filled = if of == 0 { u16::MAX } else { (made * u64::from(u16::MAX) / of) as u16 };
+    let filled = (made * u64::from(u16::MAX)).checked_div(of).map_or(u16::MAX, |v| v as u16);
     Panel {
         columns: COLUMNS,
         rows: vec![
@@ -1549,11 +1549,6 @@ fn memory_status() -> Option<MemoryStatusEx> {
     (unsafe { GlobalMemoryStatusEx(&mut mem) } != 0).then_some(mem)
 }
 
-/// Installed physical RAM in GiB (rounded down), or `None` if unavailable.
-fn total_ram_gib() -> Option<u64> {
-    memory_status().filter(|m| m.ull_total_phys > 0).map(|m| m.ull_total_phys >> 30)
-}
-
 /// The most pipeline workers a PC's physical memory lets compile concurrently
 /// (~400–600 MB driver working set each; 32 GiB capped at 8 so PCs with
 /// background apps open do not exhaust physical RAM and thrash the pagefile, #239).
@@ -1580,12 +1575,35 @@ fn hold_workers_for(logical: usize, ram_gib: Option<u64>) -> usize {
     logical.clamp(2, 24).min(memory_cap(ram_gib)).max(default_workers_for(logical, ram_gib))
 }
 
+const PC_OPT_AVAIL_RAM_CAP_BYTES: u64 = 12 << 30;
+const PC_OPT_LOW_RAM_WORKERS: usize = 2;
+
+/// Default `(steady, while_held)` pipeline workers when no env override is set.
+/// Under `PcOptimized` when available physical RAM is below 12 GiB, cap compile
+/// workers to 2 to prevent pagefile thrashing on 16 GB PCs.
+fn default_worker_counts(
+    logical: usize,
+    ram_gib: Option<u64>,
+    avail_phys: Option<u64>,
+    pc_optimized: bool,
+) -> (usize, usize) {
+    let mut steady = default_workers_for(logical, ram_gib);
+    let mut while_held = hold_workers_for(logical, ram_gib);
+    if pc_optimized && avail_phys.is_some_and(|b| b < PC_OPT_AVAIL_RAM_CAP_BYTES) {
+        steady = steady.min(PC_OPT_LOW_RAM_WORKERS);
+        while_held = while_held.min(PC_OPT_LOW_RAM_WORKERS);
+    }
+    (steady, while_held)
+}
+
 /// How many workers make pipelines: returns `(steady, while_held)`.
 /// `LARP_PIPELINE_WORKERS` (or `LARP_PRELOAD_THREADS` / `LARP_PRELOAD_CPU`:
 /// `low`, `medium`, `high`, `max`, or a number) overrides both counts.
 fn worker_count() -> (usize, usize) {
     let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
-    let ram_gib = total_ram_gib();
+    let mem = memory_status();
+    let ram_gib = mem.as_ref().filter(|m| m.ull_total_phys > 0).map(|m| m.ull_total_phys >> 30);
+    let avail_phys = mem.as_ref().map(|m| m.ull_avail_phys);
     let env_val = std::env::var("LARP_PIPELINE_WORKERS")
         .or_else(|_| std::env::var("LARP_PRELOAD_THREADS"))
         .or_else(|_| std::env::var("LARP_PRELOAD_CPU"))
@@ -1600,9 +1618,16 @@ fn worker_count() -> (usize, usize) {
     };
     let (workers, while_held) = match asked {
         Some(n) => (n, n),
-        None => (default_workers_for(logical, ram_gib), hold_workers_for(logical, ram_gib)),
+        None => default_worker_counts(logical, ram_gib, avail_phys, crate::console::is_pc_optimized()),
     };
-    tracing::info!(workers, while_held, logical, ram_gib = ?ram_gib, "host pipeline workers: started");
+    tracing::info!(
+        workers,
+        while_held,
+        logical,
+        ram_gib = ?ram_gib,
+        avail_phys_mb = ?avail_phys.map(|b| b >> 20),
+        "host pipeline workers: started"
+    );
     (workers, while_held)
 }
 
@@ -2082,5 +2107,10 @@ mod tests {
         assert!(!leaves(15, 12, true));
         assert!(leaves(15, 12, false));
         assert!(!leaves(11, 12, false));
+
+        // PcOptimized caps compile workers to 2 when available RAM < 12 GiB.
+        assert_eq!(default_worker_counts(12, Some(16), Some(10 * GIB), true), (2, 2));
+        assert_eq!(default_worker_counts(12, Some(16), Some(10 * GIB), false), (4, 4));
+        assert_eq!(default_worker_counts(12, Some(31), Some(12 * GIB), true), (8, 8));
     }
 }

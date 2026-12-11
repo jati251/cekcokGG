@@ -136,7 +136,7 @@ pub struct Connection {
 
 enum Decoder {
     Lib(larp_opus::Decoder),
-    Pure(OpusDecoder),
+    Pure(Box<OpusDecoder>),
 }
 
 /// Whether `libopus 1.5.2` is used for Opus decoding (default ON;
@@ -163,7 +163,7 @@ impl Decoder {
                 .map_err(|e| format!("libopus {}", e.0))
         } else {
             OpusDecoder::new(rate as i32, channels)
-                .map(Self::Pure)
+                .map(|d| Self::Pure(Box::new(d)))
                 .map_err(|e| format!("{e:?}"))
         }
     }

@@ -15,10 +15,10 @@ static TIMEOUT_HITS: AtomicU64 = AtomicU64::new(0);
 static TIMEOUTS: AtomicU64 = AtomicU64::new(0);
 
 fn opt_fence_wait_enabled() -> bool {
-    match std::env::var("LARP_OPT_FENCE_WAIT").ok().as_deref().map(str::trim) {
-        Some("0" | "off" | "false" | "no" | "OFF" | "FALSE" | "NO") => false,
-        _ => true,
-    }
+    !matches!(
+        std::env::var("LARP_OPT_FENCE_WAIT").ok().as_deref().map(str::trim),
+        Some("0" | "off" | "false" | "no" | "OFF" | "FALSE" | "NO")
+    )
 }
 
 /// Installs the native WaitOnAddress fence wait on the supported retail build
@@ -632,7 +632,6 @@ pub fn streamed_final(blake3_hex: &str, base: usize) {
                  streamed chunk is final (streamed chunks)",
                 f.rva
             );
-            return;
         }
     }
 }

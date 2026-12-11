@@ -3,19 +3,47 @@
 use std::sync::Once;
 use std::time::{Duration, Instant};
 
-/// Looks for views, then the thread ends.
+/// Warmup looks for views; non-`PcOptimized` (or explicit env overrides) end
+/// after this many looks.
 const LOOKS: u32 = 5;
 const PIECE: usize = 64 << 20;
 const PAGE: usize = 4096;
+/// Steady-state cadence after warmup under `PcOptimized` (seconds).
+const STEADY_CADENCE_SECS: u64 = 180;
+/// Faster steady-state cadence under `PcOptimized` when free RAM < 4 GiB.
+const LOW_RAM_CADENCE_SECS: u64 = 60;
+const LOW_RAM_BYTES: u64 = 4 << 30;
 
-/// Seconds between looks and whether views are taken out; `None` off.
-fn switch() -> Option<(u64, bool)> {
-    let v = std::env::var("LARP_DRIVER_CACHE_TRIM").unwrap_or_else(|_| "1".to_owned());
-    match v.trim() {
-        "report" => Some((60, false)),
-        "1" => Some((60, true)),
-        s => s.parse::<u64>().ok().filter(|&n| n >= 2).map(|n| (n, true)),
+/// Seconds between looks, whether views are taken out, and whether trimming
+/// continues indefinitely at low cadence after the warmup looks; `None` off.
+fn parse_switch(env_val: Option<&str>, pc_optimized: bool) -> Option<(u64, bool, bool)> {
+    match env_val {
+        None => Some((60, true, pc_optimized)),
+        Some(raw) => match raw.trim() {
+            "report" => Some((60, false, false)),
+            "1" => Some((60, true, false)),
+            s => s.parse::<u64>().ok().filter(|&n| n >= 2).map(|n| (n, true, false)),
+        },
     }
+}
+
+fn switch() -> Option<(u64, bool, bool)> {
+    parse_switch(
+        std::env::var("LARP_DRIVER_CACHE_TRIM").ok().as_deref(),
+        crate::console::is_pc_optimized(),
+    )
+}
+
+/// Sleep duration in seconds before `look` (1-based), or `None` when done.
+fn next_delay_secs(look: u32, every: u64, continuous: bool, avail_phys: Option<u64>) -> Option<u64> {
+    if look <= LOOKS {
+        return Some(every);
+    }
+    if !continuous {
+        return None;
+    }
+    let low_ram = avail_phys.is_some_and(|b| b < LOW_RAM_BYTES);
+    Some(if low_ram { LOW_RAM_CADENCE_SECS } else { STEADY_CADENCE_SECS })
 }
 
 /// Whether a mapped file is the driver's shader cache, by its path as the
@@ -28,12 +56,12 @@ fn is_driver_cache(path: &str) -> bool {
 pub(crate) fn start() {
     static STARTED: Once = Once::new();
     STARTED.call_once(|| {
-        let Some((every, trim)) = switch() else {
+        let Some((every, trim, continuous)) = switch() else {
             return;
         };
         if let Err(error) = std::thread::Builder::new()
             .name("larp-driver-cache".into())
-            .spawn(move || run(every, trim))
+            .spawn(move || run(every, trim, continuous))
         {
             tracing::warn!(%error, "could not start the driver cache trimmer");
         }
@@ -47,7 +75,7 @@ struct CacheView {
     path: String,
 }
 
-fn run(every: u64, trim: bool) {
+fn run(every: u64, trim: bool, continuous: bool) {
     use windows::Win32::System::Threading::{
         GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_IDLE,
     };
@@ -58,13 +86,27 @@ fn run(every: u64, trim: bool) {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE);
     }
     let mut done: Vec<CacheView> = Vec::new();
-    for look in 1..=LOOKS {
-        std::thread::sleep(Duration::from_secs(every));
+    let mut look: u32 = 0;
+    loop {
+        look = look.saturating_add(1);
+        let avail_phys = if look > LOOKS {
+            crate::host::available_physical_ram()
+        } else {
+            None
+        };
+        let Some(delay) = next_delay_secs(look, every, continuous, avail_phys) else {
+            break;
+        };
+        std::thread::sleep(Duration::from_secs(delay));
         let t0 = Instant::now();
         let views = find();
         done.retain(|view| views.contains(view));
         let mapped: u64 = views.iter().map(|v| v.len as u64).sum();
-        let fresh: Vec<_> = views.iter().filter(|v| !done.contains(v)).collect();
+        let fresh: Vec<_> = if look > LOOKS {
+            views.iter().collect()
+        } else {
+            views.iter().filter(|v| !done.contains(v)).collect()
+        };
         // `resident()` issues hundreds of `K32QueryWorkingSetEx` syscalls across
         // gigabytes of DXCache mappings, holding the process working-set lock
         // for ~15-19 seconds per look. Only query working-set residency in
@@ -84,14 +126,19 @@ fn run(every: u64, trim: bool) {
             for &view in &fresh {
                 let missed = take_out(view);
                 skipped += missed;
-                if missed == 0 {
+                if missed == 0 && !done.contains(view) {
                     done.push(view.clone());
                 }
             }
         }
         let mb = |b: u64| b >> 20;
+        let label = if look <= LOOKS {
+            format!("look {look} of {LOOKS}")
+        } else {
+            format!("look {look} (continuous, next {delay}s)")
+        };
         tracing::info!(
-            "driver shader cache (LARP_DRIVER_CACHE_TRIM), look {look} of {LOOKS}: {} views of {} MB mapped; new views {} \
+            "driver shader cache (LARP_DRIVER_CACHE_TRIM), {label}: {} views of {} MB mapped; views {} \
              {}; pieces skipped as the range was no longer that view {} (must be 0); {} ms",
             views.len(),
             mb(mapped),
@@ -329,5 +376,24 @@ mod tests {
         assert!(!is_driver_cache(
             r"\Device\HarddiskVolume3\Users\x\AppData\Local\D3DSCache\31ef\a.dxcache-shm"
         ));
+    }
+
+    #[test]
+    fn pc_optimized_enables_continuous_low_cadence_trim_when_unset() {
+        assert_eq!(parse_switch(None, false), Some((60, true, false)));
+        assert_eq!(parse_switch(None, true), Some((60, true, true)));
+        // Explicit user env values always take precedence and disable auto-continuous.
+        assert_eq!(parse_switch(Some("0"), true), None);
+        assert_eq!(parse_switch(Some("1"), true), Some((60, true, false)));
+        assert_eq!(parse_switch(Some("report"), true), Some((60, false, false)));
+        assert_eq!(parse_switch(Some("30"), true), Some((30, true, false)));
+
+        // Cadence schedule: 5x warmup, then stop if !continuous, else 180s (or 60s < 4 GiB).
+        assert_eq!(next_delay_secs(1, 60, false, None), Some(60));
+        assert_eq!(next_delay_secs(5, 60, false, None), Some(60));
+        assert_eq!(next_delay_secs(6, 60, false, None), None);
+        assert_eq!(next_delay_secs(6, 60, true, Some(8 << 30)), Some(STEADY_CADENCE_SECS));
+        assert_eq!(next_delay_secs(6, 60, true, None), Some(STEADY_CADENCE_SECS));
+        assert_eq!(next_delay_secs(6, 60, true, Some(3 << 30)), Some(LOW_RAM_CADENCE_SECS));
     }
 }

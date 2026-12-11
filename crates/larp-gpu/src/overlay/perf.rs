@@ -578,6 +578,14 @@ mod sampler {
         }
     }
 
+    fn profile_header(console: crate::console::Console) -> &'static str {
+        match console {
+            crate::console::Console::PcOptimized => "cekcokGG · PC-Opt",
+            crate::console::Console::SeriesS => "cekcokGG · Series S",
+            crate::console::Console::SeriesX => "cekcokGG · Series X",
+        }
+    }
+
     /// A frame time as the rate it makes and itself, in the columns every
     /// such row shares: "<rate> fps  <time> ms", the time with a decimal
     /// under 100 ms.
@@ -709,12 +717,25 @@ mod sampler {
                 head.push(span(0, "-", Tone::Dim));
                 head.push(span(3, "fps", Tone::Dim));
             }
-            let mut rows = vec![Row { band: Band::Head, spans: head }];
+            let mut rows = vec![
+                Row {
+                    band: Band::Plain,
+                    spans: vec![
+                        span(0, profile_header(crate::console::current()), Tone::Heading),
+                        right("VODKA".to_owned(), Tone::Dim),
+                    ],
+                },
+                Row { band: Band::Head, spans: head },
+            ];
+            let auto_drop = crate::cardmem::auto_texture_drop();
             if Size::of(self.toggles) == Size::Simple {
                 if let Some([one, _, _]) = super::frame_lows(self.minute.iter().copied()) {
                     rows.push(line("1% low", rate_and_time(one), Tone::Value));
                 } else {
                     rows.push(line("1% low", "-", Tone::Dim));
+                }
+                if auto_drop > 0 {
+                    rows.push(line("VRAM relief", format!("-{auto_drop}"), Tone::Fixed));
                 }
                 return Panel { columns: COLUMNS, rows };
             }
@@ -773,6 +794,9 @@ mod sampler {
                 let over = |group: [u64; 4]| if group[1] > group[0] { Tone::Fixed } else { Tone::Value };
                 let target = crate::cardmem::figures().map_or(g[0][0], |f| f.target());
                 rows.push(line("VRAM", format!("{:.1} / {:.1} / {:.1} GB", gb(g[0][1]), gb(target), gb(g[0][0])), over(g[0])));
+                if auto_drop > 0 {
+                    rows.push(line("VRAM relief", format!("-{auto_drop}"), Tone::Fixed));
+                }
                 memory(&mut rows, g[0][0], g[0][1]);
                 if g[1][1] >= 1 << 29 {
                     rows.push(line("shared", format!("{:.1} / {:.1} GB", gb(g[1][1]), gb(g[1][0])), over(g[1])));

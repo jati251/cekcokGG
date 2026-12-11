@@ -888,7 +888,7 @@ mod tests {
         pools[VEH_COMP_TAGS * 2] = pool_buf.as_ptr() as u64;
         pools[VEH_COMP_TAGS * 2 + 1] = elem_size;
 
-        let mut hashes = vec![0x1111_1111u32; 40];
+        let mut hashes = [0x1111_1111u32; 40];
         hashes[37] = VEH_TAG_WHEELCHAIR; // word 1, bit 5
 
         let mut table = vec![0u64; 8];
@@ -913,7 +913,7 @@ mod tests {
         let veh_handle = 0x0004_0000u32 | ent_idx as u32;
         let ped_handle = 0x0006_0000u32 | ent_idx as u32;
         let comp_off = (slot as usize) * (elem_size as usize);
-        let word_off = comp_off + VEH_TAGS_BITSET_OFF as usize + (37 >> 5) * 4;
+        let word_off = comp_off + VEH_TAGS_BITSET_OFF as usize + 4;
 
         unsafe {
             // Bit clear -> not a wheelchair.

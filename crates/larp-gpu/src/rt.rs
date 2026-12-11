@@ -131,6 +131,16 @@ const POOL_MB: u64 = 512;
 /// The pool's chunk where it is a reserved buffer ([`Sparse`]): its ranges are taken first fit
 /// ([`Runs`]), so what is in use lies low, and a chunk of several tiles is mapped in one go.
 const POOL_CHUNK: u64 = 1 << 20;
+/// Smaller sparse chunk under `PcOptimized` when card budget is under 7 GiB.
+const POOL_CHUNK_COMPACT: u64 = 256 << 10;
+
+const fn pool_chunk_for(ultra_tight: bool, pc_optimized: bool) -> u64 {
+    if pc_optimized && ultra_tight {
+        POOL_CHUNK_COMPACT
+    } else {
+        POOL_CHUNK
+    }
+}
 
 /// A chunk of a block of the title's structure memory where it is a reserved buffer: one tile
 /// (where the title's allocators put a structure in a block was not read).
@@ -313,10 +323,11 @@ fn make_copies(device: &ID3D12Device, size: u64) -> Option<Copies> {
     let copy = pass(device, "copies of positions", COPY, &COPY_ROOT)?;
     let instances = pass(device, "instances with their copies", INSTANCES, &INSTANCES_ROOT)?;
     const WHAT: &str = "ray tracing positions' pool";
+    let chunk = pool_chunk_for(crate::cardmem::ultra_tight_budget(), crate::console::is_pc_optimized());
     let sparse = if off() {
         None
     } else {
-        Sparse::new(size, POOL_CHUNK, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, Class::Positions)
+        Sparse::new(size, chunk, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, Class::Positions)
     };
     let pool = match &sparse {
         Some(s) => {
@@ -765,17 +776,17 @@ static DECLARED: Mutex<Vec<(String, [u64; 3])>> = Mutex::new(Vec::new());
 fn count(hash: &str, what: usize) {
     if let Some(k) = u64::from_str_radix(hash, 16).ok().and_then(larp_shader::emit::sites::program) {
         P[k][what].fetch_add(1, Ordering::Relaxed);
-        return;
-    }
-    #[cfg(feature = "diagnostics")]
-    if what < 3 {
-        let mut d = DECLARED.lock().unwrap_or_else(|e| e.into_inner());
-        match d.iter_mut().find(|e| e.0 == hash) {
-            Some(e) => e.1[what] += 1,
-            None => {
-                let mut n = [0; 3];
-                n[what] = 1;
-                d.push((hash.to_owned(), n));
+    } else {
+        #[cfg(feature = "diagnostics")]
+        if what < 3 {
+            let mut d = DECLARED.lock().unwrap_or_else(|e| e.into_inner());
+            match d.iter_mut().find(|e| e.0 == hash) {
+                Some(e) => e.1[what] += 1,
+                None => {
+                    let mut n = [0; 3];
+                    n[what] = 1;
+                    d.push((hash.to_owned(), n));
+                }
             }
         }
     }
@@ -5791,5 +5802,13 @@ mod triangles_shader_tests {
         let tlas_sig_11 = geom_signature(true, 11, &[]);
         assert!(update_compatible((true, true, 0x01, tlas_sig_10), true, 0x21, tlas_sig_10));
         assert!(!update_compatible((true, true, 0x01, tlas_sig_10), true, 0x21, tlas_sig_11));
+    }
+
+    #[test]
+    fn pc_optimized_ultra_tight_uses_compact_sparse_pool_chunk() {
+        assert_eq!(pool_chunk_for(false, false), POOL_CHUNK);
+        assert_eq!(pool_chunk_for(true, false), POOL_CHUNK);
+        assert_eq!(pool_chunk_for(false, true), POOL_CHUNK);
+        assert_eq!(pool_chunk_for(true, true), POOL_CHUNK_COMPACT);
     }
 }

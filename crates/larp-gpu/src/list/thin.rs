@@ -67,18 +67,28 @@ fn chunk() -> usize {
 /// more share the last.
 const MOST_THREADS: usize = 32;
 
+/// Whether `LARP_DEFER_LISTS` should run in adaptive closed-loop mode (`auto`).
+/// Explicit env values always take precedence; when unset under `PcOptimized`
+/// on `<= 12` logical CPUs, default to `auto` to avoid oversubscribing 4–6 core
+/// CPUs alongside the title's render workers.
+fn default_auto(asked: Option<&str>, pc_optimized: bool, logical_cpus: usize) -> bool {
+    match asked {
+        Some("auto") => true,
+        None | Some("") => pc_optimized && logical_cpus <= 12,
+        Some(_) => false,
+    }
+}
+
 /// Whether list calls are only written down (`LARP_DEFER_LISTS=1`, with a
 /// host device).
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         let asked = std::env::var("LARP_DEFER_LISTS").ok().map(|v| v.trim().to_ascii_lowercase());
-        let auto = asked.as_deref() == Some("auto");
+        let cpus = std::thread::available_parallelism().map_or(8, |n| n.get());
+        let auto = default_auto(asked.as_deref(), crate::console::is_pc_optimized(), cpus);
         // Default ON in VODKA (benchmarked +6.8% city FPS, 100% GPU util); opt out via `LARP_DEFER_LISTS=0`/`off`.
-        let enabled = match asked.as_deref() {
-            Some("0" | "off" | "false" | "no") => false,
-            _ => true,
-        };
+        let enabled = !matches!(asked.as_deref(), Some("0" | "off" | "false" | "no"));
         if !enabled {
             return false;
         }
@@ -668,6 +678,26 @@ thread_local! {
     static TRANSLATOR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+fn default_threads_for(cpus: usize, pc_optimized: bool) -> usize {
+    if pc_optimized {
+        if cpus < 8 {
+            return 2;
+        }
+        if cpus == 8 {
+            return 3;
+        }
+        if cpus <= 12 {
+            return 4;
+        }
+    }
+    // Empirical 6C/12T A/B benchmark (Ryzen 6C/12T city pure-CPU): 6 translators
+    // hit 43.00 median FPS (23.30 ms, cpu_med 6.00 ms) vs 40.80 FPS with 10
+    // (+2.20 FPS / +5.4%) because 10 translators oversubscribe 6 physical cores
+    // alongside the Xbox title threads. Half logical cores (6 on 12T, 8 on 16T+)
+    // keeps both title and translator threads off each other's cores.
+    (cpus / 2).clamp(2, 8)
+}
+
 fn threads() -> usize {
     if let Ok(raw) = std::env::var("LARP_THIN_THREADS")
         && let Ok(n) = raw.trim().parse::<usize>()
@@ -676,12 +706,7 @@ fn threads() -> usize {
         return n.min(MOST_THREADS);
     }
     let cpus = std::thread::available_parallelism().map_or(8, |n| n.get());
-    // Empirical 6C/12T A/B benchmark (Ryzen 6C/12T city pure-CPU): 6 translators
-    // hit 43.00 median FPS (23.30 ms, cpu_med 6.00 ms) vs 40.80 FPS with 10
-    // (+2.20 FPS / +5.4%) because 10 translators oversubscribe 6 physical cores
-    // alongside the Xbox title threads. Half logical cores (6 on 12T, 8 on 16T+)
-    // keeps both title and translator threads off each other's cores.
-    (cpus / 2).clamp(2, 8)
+    default_threads_for(cpus, crate::console::is_pc_optimized())
 }
 
 fn start() {
@@ -1868,5 +1893,30 @@ mod upload_tests {
         // Leaving/dropping the recording must release the pinned ref and free `Dummy`.
         list.thin.leave();
         assert!(dropped.load(Ordering::SeqCst), "pinned COM object must be released when recording ends");
+    }
+
+    #[test]
+    fn pc_optimized_defaults_defer_lists_and_threads_by_cpu_tier() {
+        use super::{default_auto, default_threads_for};
+        // Auto mode defaults ON when unset on <= 12 logical CPUs under PcOptimized.
+        assert!(default_auto(None, true, 6));
+        assert!(default_auto(None, true, 12));
+        assert!(!default_auto(None, true, 16));
+        assert!(!default_auto(None, false, 12));
+        // Explicit env vars always take precedence.
+        assert!(!default_auto(Some("1"), true, 8));
+        assert!(default_auto(Some("auto"), false, 24));
+
+        // Thread count tightening under PcOptimized.
+        assert_eq!(default_threads_for(4, true), 2);
+        assert_eq!(default_threads_for(6, true), 2);
+        assert_eq!(default_threads_for(8, true), 3);
+        assert_eq!(default_threads_for(10, true), 4);
+        assert_eq!(default_threads_for(12, true), 4);
+        assert_eq!(default_threads_for(16, true), 8);
+        // Non-PcOptimized keeps existing half-cores formula.
+        assert_eq!(default_threads_for(8, false), 4);
+        assert_eq!(default_threads_for(12, false), 6);
+        assert_eq!(default_threads_for(16, false), 8);
     }
 }

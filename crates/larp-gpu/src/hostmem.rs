@@ -98,6 +98,7 @@ pub(crate) enum Pool {
     /// The heaps the title's alias pool's host copies share
     /// (`crate::poolheap`); without sharing those copies are with the
     /// texture objects and the title memory copies.
+    #[allow(clippy::enum_variant_names)]
     AliasPool,
 }
 
