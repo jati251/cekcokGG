@@ -49,7 +49,10 @@ static D3D12_HEAP_FLAGS holds(int target) {
 }
 
 // The allocator and its size-segregated pools of heaps.
-extern "C" HRESULT larp_d3d12ma_create(ID3D12Device* device, IDXGIAdapter* adapter, UINT64 block, Heaps** heaps) {
+// `rt_priority` / `streaming_priority` are raw `D3D12_RESIDENCY_PRIORITY` values
+// (0 leaves D3D12MA's default: no explicit `SetResidencyPriority` call).
+extern "C" HRESULT larp_d3d12ma_create(ID3D12Device* device, IDXGIAdapter* adapter, UINT64 block,
+                                       UINT32 rt_priority, UINT32 streaming_priority, Heaps** heaps) {
     *heaps = nullptr;
     D3D12MA::ALLOCATOR_DESC desc = {};
     desc.pDevice = device;
@@ -68,6 +71,7 @@ extern "C" HRESULT larp_d3d12ma_create(ID3D12Device* device, IDXGIAdapter* adapt
         pool.HeapProperties.Type = D3D12_HEAP_TYPE_DEFAULT;
         pool.HeapFlags = holds(i == 1) | D3D12MA_RECOMMENDED_HEAP_FLAGS;
         pool.BlockSize = block_sizes[i];
+        pool.ResidencyPriority = static_cast<D3D12_RESIDENCY_PRIORITY>(i == 1 ? rt_priority : streaming_priority);
         hr = made.allocator->CreatePool(&pool, &made.pools[i]);
     }
     if (FAILED(hr)) {
@@ -112,9 +116,10 @@ static bool on_4k(ID3D12Device* device, D3D12_RESOURCE_DESC* desc, D3D12_RESOURC
 // `larp_d3d12ma_texture`'s, without the 4.
 static HRESULT place(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DESC* desc,
                      const D3D12_RESOURCE_ALLOCATION_INFO* info, bool on_small, D3D12_RESOURCE_STATES state, BOOL grow,
-                     ID3D12Resource** texture, UINT32* how) {
+                     ID3D12Resource** texture, UINT32* how, ID3D12Heap** own_heap) {
     *texture = nullptr;
     *how = 0;
+    if (own_heap) *own_heap = nullptr;
     const int target = (desc->Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) != 0;
     D3D12MA::Allocation* piece = nullptr;
     HRESULT hr;
@@ -154,6 +159,10 @@ static HRESULT place(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DE
     if (FAILED(hr)) return hr;
     hr = device->CreatePlacedResource(piece->GetHeap(), piece->GetOffset(), desc, state, nullptr, IID_PPV_ARGS(texture));
     if (SUCCEEDED(hr)) hr = (*texture)->SetPrivateDataInterface(PIECE, piece);
+    if (SUCCEEDED(hr) && own_heap && *how == 2 && piece->GetHeap()) {
+        *own_heap = piece->GetHeap();
+        (*own_heap)->AddRef();
+    }
     // The texture holds the piece now; where it does not, this gives the piece back.
     piece->Release();
     if (FAILED(hr) && *texture) {
@@ -171,17 +180,18 @@ static HRESULT place(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DE
 // device said it places on 4 KiB and then does not is placed at the default alignment.
 extern "C" HRESULT larp_d3d12ma_texture(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DESC* asked,
                                            D3D12_RESOURCE_STATES state, BOOL grow, ID3D12Resource** texture,
-                                           UINT64* bytes, UINT32* how, UINT64* saved) {
+                                           UINT64* bytes, UINT32* how, UINT64* saved, ID3D12Heap** own_heap) {
     *texture = nullptr;
     *how = 0;
     *saved = 0;
+    if (own_heap) *own_heap = nullptr;
     D3D12_RESOURCE_DESC desc = *asked;
     const D3D12_RESOURCE_ALLOCATION_INFO whole = device->GetResourceAllocationInfo(0, 1, &desc);
     if (whole.SizeInBytes == UINT64_MAX) return E_INVALIDARG;
     D3D12_RESOURCE_ALLOCATION_INFO info = whole;
     if (on_4k(device, &desc, &info)) {
         *bytes = info.SizeInBytes;
-        if (SUCCEEDED(place(heaps, device, &desc, &info, true, state, grow, texture, how))) {
+        if (SUCCEEDED(place(heaps, device, &desc, &info, true, state, grow, texture, how, own_heap))) {
             *how += 4;
             *saved = whole.SizeInBytes - info.SizeInBytes;
             return S_OK;
@@ -189,7 +199,7 @@ extern "C" HRESULT larp_d3d12ma_texture(Heaps* heaps, ID3D12Device* device, cons
         desc.Alignment = 0;
     }
     *bytes = whole.SizeInBytes;
-    return place(heaps, device, &desc, &whole, false, state, grow, texture, how);
+    return place(heaps, device, &desc, &whole, false, state, grow, texture, how, own_heap);
 }
 
 // The bytes of the allocator's heaps of the card's own memory, and those of them in pieces taken (the

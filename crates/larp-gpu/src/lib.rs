@@ -106,6 +106,7 @@ mod queues;
 pub mod reflex;
 pub mod streamline;
 pub mod regions;
+pub mod residency;
 pub mod resource;
 pub mod root;
 pub mod rootsize;

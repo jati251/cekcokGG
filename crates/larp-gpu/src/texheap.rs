@@ -38,12 +38,21 @@
 use std::ffi::c_void;
 use std::sync::OnceLock;
 
-use windows::Win32::Graphics::Direct3D12::{D3D12_RESOURCE_DESC, D3D12_RESOURCE_STATES, ID3D12Resource};
+use windows::Win32::Graphics::Direct3D12::{
+    D3D12_RESOURCE_DESC, D3D12_RESOURCE_STATES, ID3D12Heap, ID3D12Resource,
+};
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, IDXGIAdapter, IDXGIFactory4};
 use windows::core::{HRESULT, Interface};
 
 unsafe extern "C" {
-    fn larp_d3d12ma_create(device: *mut c_void, adapter: *mut c_void, block: u64, heaps: *mut *mut c_void) -> HRESULT;
+    fn larp_d3d12ma_create(
+        device: *mut c_void,
+        adapter: *mut c_void,
+        block: u64,
+        rt_priority: u32,
+        streaming_priority: u32,
+        heaps: *mut *mut c_void,
+    ) -> HRESULT;
     fn larp_d3d12ma_texture(
         heaps: *mut c_void,
         device: *mut c_void,
@@ -54,6 +63,7 @@ unsafe extern "C" {
         bytes: *mut u64,
         how: *mut u32,
         saved: *mut u64,
+        own_heap: *mut *mut c_void,
     ) -> HRESULT;
     fn larp_d3d12ma_bytes(heaps: *mut c_void, all: *mut u64, taken: *mut u64);
     fn larp_d3d12ma_blocks(heaps: *mut c_void, count: *mut u64, bytes: *mut u64);
@@ -142,6 +152,15 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
         crate::console::is_ultra_light(),
         crate::console::is_pascal_4gb(),
     );
+    let residency_on = crate::residency::enabled();
+    let (rt_priority, streaming_priority) = if residency_on {
+        (
+            crate::residency::ResidencyClass::CriticalRenderTarget.raw_priority(),
+            crate::residency::ResidencyClass::ColdStreamingOrCopy.raw_priority(),
+        )
+    } else {
+        (0, 0)
+    };
     ALLOCATOR
         .get_or_init(|| {
             // SAFETY: plain queries and object creation; the allocator
@@ -151,13 +170,22 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
                     let adapter: IDXGIAdapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))?
                         .EnumAdapterByLuid(host.device.GetAdapterLuid())?;
                     let mut allocator = std::ptr::null_mut();
-                    larp_d3d12ma_create(host.device.as_raw(), adapter.as_raw(), block, &mut allocator).ok()?;
+                    larp_d3d12ma_create(
+                        host.device.as_raw(),
+                        adapter.as_raw(),
+                        block,
+                        rt_priority,
+                        streaming_priority,
+                        &mut allocator,
+                    )
+                    .ok()?;
                     Ok(Allocator { raw: allocator, block })
                 })()
             };
             match made {
                 Ok(allocator) => {
                     tracing::info!(
+                        residency_priority = residency_on,
                         "placed textures: host textures cut from D3D12 Memory Allocator's size-segregated pools \
                          (top block {} MiB)",
                         block >> 20
@@ -185,8 +213,11 @@ pub(crate) fn texture(
 ) -> Option<ID3D12Resource> {
     let allocator = allocator(host)?;
     let mut texture = std::ptr::null_mut();
+    let mut own_heap: *mut c_void = std::ptr::null_mut();
     let (mut bytes, mut how, mut saved) = (0u64, 0u32, 0u64);
     let grow = crate::cardmem::may_grow(allocator.block);
+    let residency_on = crate::residency::enabled();
+    let own_heap_out = if residency_on { &mut own_heap as *mut *mut c_void } else { std::ptr::null_mut() };
     // SAFETY: the allocator and the device are live; `desc` is a whole
     // description the caller holds; the out pointers are ours.
     let made = unsafe {
@@ -200,9 +231,14 @@ pub(crate) fn texture(
             &mut bytes,
             &mut how,
             &mut saved,
+            own_heap_out,
         )
     };
     if made.is_err() || texture.is_null() {
+        if !own_heap.is_null() {
+            // SAFETY: an AddRef'd `ID3D12Heap` reference returned by `larp_d3d12ma_texture`.
+            let _ = unsafe { ID3D12Heap::from_raw(own_heap) };
+        }
         static SAID: std::sync::Once = std::sync::Once::new();
         SAID.call_once(|| {
             tracing::error!(
@@ -212,6 +248,21 @@ pub(crate) fn texture(
             );
         });
         return None;
+    }
+    if residency_on {
+        // SAFETY: `desc` is valid for the duration of this call.
+        let class = crate::residency::classify_resource_desc(unsafe { &*desc }, !grow);
+        if !own_heap.is_null() {
+            // Dedicated heap (`how == 2`): not part of a custom pool, so apply
+            // explicit `ID3D12Device1::SetResidencyPriority` directly to its heap.
+            // SAFETY: an AddRef'd `ID3D12Heap` reference returned by `larp_d3d12ma_texture`.
+            let heap = unsafe { ID3D12Heap::from_raw(own_heap) };
+            let _ = crate::residency::set_heap_priority(&host.device, &heap, class);
+        } else {
+            // Pooled allocation: pool-level `ResidencyPriority` was configured at
+            // `larp_d3d12ma_create`; record telemetry for this placement.
+            crate::residency::record_assignment(class, true);
+        }
     }
     match how & 3 {
         1 => crate::cardmem::add(crate::cardmem::PAST_TARGET, 1),
@@ -258,7 +309,10 @@ pub(crate) fn blocks() -> Option<[u64; 3]> {
 
 #[cfg(test)]
 mod tests {
-    use super::{BLOCK, BLOCK_COMPACT, BLOCK_HANDHELD, BLOCK_ULTRA_COMPACT, select_block_size};
+    use super::{
+        BLOCK, BLOCK_COMPACT, BLOCK_HANDHELD, BLOCK_ULTRA_COMPACT, select_block_size,
+        select_block_size_for,
+    };
 
     #[test]
     fn heap_block_override_is_bounded() {
@@ -273,5 +327,50 @@ mod tests {
         assert_eq!(select_block_size(Some("7"), true, false, false, false), BLOCK_COMPACT);
         assert_eq!(select_block_size(Some("7"), true, true, true, false), BLOCK_ULTRA_COMPACT);
         assert_eq!(select_block_size(Some("257"), false, false, false, false), BLOCK);
+    }
+
+    #[test]
+    fn profile_block_sizing_uses_16mib_for_ultra_light_and_8mib_for_pascal_4gb() {
+        // ultra-light -> 16 MiB regardless of tight/ultra_tight flags.
+        assert_eq!(
+            select_block_size_for(None, false, false, false, false, true, false),
+            16 << 20
+        );
+        assert_eq!(
+            select_block_size_for(None, true, false, false, false, true, false),
+            16 << 20
+        );
+        assert_eq!(
+            select_block_size_for(None, true, true, true, false, true, false),
+            16 << 20
+        );
+
+        // pascal-4gb -> 8 MiB regardless of other flags.
+        assert_eq!(
+            select_block_size_for(None, false, false, false, false, false, true),
+            8 << 20
+        );
+        assert_eq!(
+            select_block_size_for(None, true, true, true, false, true, true),
+            8 << 20
+        );
+
+        // Explicit valid LARP_TEX_BLOCK_MB override wins; negative/malformed falls back.
+        assert_eq!(
+            select_block_size_for(Some("32"), false, false, false, false, true, false),
+            32 << 20
+        );
+        for bad in ["", "   ", "0", "-8", "7", "257", "abc", "16mb"] {
+            assert_eq!(
+                select_block_size_for(Some(bad), false, false, false, false, true, false),
+                16 << 20,
+                "malformed `{bad}` should fall back to 16 MiB on ultra-light"
+            );
+            assert_eq!(
+                select_block_size_for(Some(bad), false, false, false, false, false, true),
+                8 << 20,
+                "malformed `{bad}` should fall back to 8 MiB on pascal-4gb"
+            );
+        }
     }
 }
