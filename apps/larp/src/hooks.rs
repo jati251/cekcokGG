@@ -910,15 +910,117 @@ pub fn stream_pager(blake3_hex: &str, base: usize, budget: Option<u64>) -> Resul
 static PHASE_INVOKE: AtomicUsize = AtomicUsize::new(0);
 static PHASE_ID: AtomicUsize = AtomicUsize::new(0);
 static PHASE_NAMES: std::sync::OnceLock<Vec<(&'static str, &'static str)>> = std::sync::OnceLock::new();
+static INTERLEAVED_SKIPPED: AtomicU64 = AtomicU64::new(0);
 
-/// In place of the title's call of a render phase: the same call, with the
-/// phase named to the layer for as long as it records
-/// (`larp_hle::cardzones::title_records`), and a zone on this thread.
+/// Off-screen render phase IDs eligible for 30 Hz interleaved cadence:
+/// - `18` (`reflection map`): persistent envmap target (safe in `auto` on `pc-optimized`/`handheld`).
+/// - `25` (`cascade shadows 2`) / `26` (`cascade shadows 3`): distant CSM cascades
+///   that share the CSM depth target initialized by phase `22` (opt-in via `=1|all` to avoid flicker).
+/// - `48` (`hair cascade shadows`): hair shadow cascade targeting the transient alias pool
+///   (opt-in via `=1|all` to avoid flicker).
+const PHASE_REFLECTION_MAP: u32 = 18;
+const PHASE_CSM_CASCADE_2: u32 = 25;
+const PHASE_CSM_CASCADE_3: u32 = 26;
+const PHASE_HAIR_CASCADE: u32 = 48;
+
+/// Initial frames rendered at full cadence before interleaved skipping begins,
+/// guaranteeing every off-screen target is populated at least once on startup.
+const INTERLEAVED_WARMUP_FRAMES: u64 = 60;
+
+/// 30 Hz interleaved off-screen render phase mode (`LARP_INTERLEAVED_PHASES`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InterleavedPhasesMode {
+    /// Disabled: every render phase runs every frame.
+    Off,
+    /// Conservative zero-flicker default (`auto` on `pc-optimized`/`handheld`):
+    /// interleaves only confirmed persistent envmap (`18`); keeps transient/cleared
+    /// CSM (`25`/`26`) and hair shadow (`48`) phases at full cadence.
+    PersistentOnly,
+    /// Full opt-in (`LARP_INTERLEAVED_PHASES=1|on|all`): staggers `18` & `25` on
+    /// even frames and `26` & `48` on odd frames for 30 Hz off-screen cadence.
+    All,
+}
+
+fn parse_interleaved_phases_env(raw: Option<&str>) -> Option<InterleavedPhasesMode> {
+    let value = raw?.trim();
+    if value.is_empty() {
+        return None;
+    }
+    match value.to_ascii_lowercase().as_str() {
+        "0" | "off" | "false" | "no" => Some(InterleavedPhasesMode::Off),
+        "1" | "on" | "true" | "yes" | "all" => Some(InterleavedPhasesMode::All),
+        "safe" | "persistent" | "envmap" => Some(InterleavedPhasesMode::PersistentOnly),
+        "auto" => None,
+        _ => None,
+    }
+}
+
+fn resolve_interleaved_phases(raw: Option<&str>, pc_optimized: bool, handheld: bool) -> InterleavedPhasesMode {
+    let default = if pc_optimized || handheld {
+        InterleavedPhasesMode::PersistentOnly
+    } else {
+        InterleavedPhasesMode::Off
+    };
+    parse_interleaved_phases_env(raw).unwrap_or(default)
+}
+
+fn interleaved_phases_mode() -> InterleavedPhasesMode {
+    static MODE: std::sync::OnceLock<InterleavedPhasesMode> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| {
+        let raw = std::env::var("LARP_INTERLEAVED_PHASES").ok();
+        let mode = resolve_interleaved_phases(
+            raw.as_deref(),
+            larp_gpu::console::is_pc_optimized(),
+            larp_gpu::console::is_handheld(),
+        );
+        if mode != InterleavedPhasesMode::Off {
+            tracing::info!(
+                ?mode,
+                "hook: interleaved 30 Hz off-screen render phases enabled (LARP_INTERLEAVED_PHASES)"
+            );
+        }
+        mode
+    })
+}
+
+/// Returns `true` when render phase `id` should be skipped on `frame` under `mode`.
+/// Staggers eligible phases across odd/even frames (`18`/`25` run on even frames;
+/// `26`/`48` run on odd frames) and never skips during startup warmup.
+fn should_skip_interleaved_phase(mode: InterleavedPhasesMode, id: u32, frame: u64) -> bool {
+    if mode == InterleavedPhasesMode::Off || frame < INTERLEAVED_WARMUP_FRAMES {
+        return false;
+    }
+    let run_on_odd = match id {
+        PHASE_REFLECTION_MAP => false,
+        PHASE_CSM_CASCADE_2 if mode == InterleavedPhasesMode::All => false,
+        PHASE_CSM_CASCADE_3 | PHASE_HAIR_CASCADE if mode == InterleavedPhasesMode::All => true,
+        _ => return false,
+    };
+    let is_odd = (frame & 1) != 0;
+    is_odd != run_on_odd
+}
+
+/// In place of the title's call of a render phase: optionally applies safe 30 Hz
+/// interleaved cadence for eligible off-screen phases, and (when Tracy is on)
+/// names the phase to the layer for as long as it records
+/// (`larp_hle::cardzones::title_records`), with a zone on this thread.
 extern "system" fn phase_invoke(phase: usize) -> u64 {
     // SAFETY: the address the detour stored, of the function's moved start.
     let original: extern "system" fn(usize) -> u64 = unsafe { std::mem::transmute(PHASE_INVOKE.load(Ordering::Acquire)) };
     // SAFETY: the title's record of the phase, which it is about to read.
     let id = unsafe { ((phase + PHASE_ID.load(Ordering::Relaxed)) as *const u32).read_unaligned() };
+    let mode = interleaved_phases_mode();
+    if mode != InterleavedPhasesMode::Off {
+        let seq = RENDER_FRAME_SEQ.load(Ordering::Relaxed);
+        let frame = if seq != 0 { seq } else { larp_gpu::frame::current() };
+        if should_skip_interleaved_phase(mode, id, frame) {
+            INTERLEAVED_SKIPPED.fetch_add(1, Ordering::Relaxed);
+            return 0;
+        }
+    }
+    if !larp_tracy::ON {
+        return original(phase);
+    }
     let names = PHASE_NAMES.get().and_then(|names| names.get(id as usize)).copied();
     let _zone = larp_tracy::Zone::named(names.map_or("title records a phase", |n| n.1));
     let before = larp_hle::cardzones::title_records(names.map(|n| n.0));
@@ -927,32 +1029,35 @@ extern "system" fn phase_invoke(phase: usize) -> u64 {
     result
 }
 
-/// In a build that is a profiler's client: detours the title's call of a
-/// render phase in the image at `base`, if it is a build we have it for,
-/// so the zones of the card's time are grouped by the phase whose work
-/// they are. Call before the title runs.
+/// Detours the title's call of a render phase in the image at `base`, if it is a
+/// build we have it for, when either Tracy profiling or 30 Hz interleaved
+/// off-screen render phases (`LARP_INTERLEAVED_PHASES`) is active. Call before
+/// the title runs.
 pub fn render_phases(blake3_hex: &str, base: usize) {
-    if !larp_tracy::ON {
+    let interleaved = interleaved_phases_mode();
+    if !larp_tracy::ON && interleaved == InterleavedPhasesMode::Off {
         return;
     }
-    const WITHOUT: &str = "the zones of the card's time are not grouped by the title's phases";
+    const WITHOUT: &str = "the zones of the card's time are not grouped by the title's phases and interleaved phases are inactive";
     let Some(phases) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.render_phases) else {
         tracing::warn!("hook: none for this build (render phases): {WITHOUT}");
         return;
     };
     PHASE_ID.store(phases.id, Ordering::Relaxed);
-    let _ = PHASE_NAMES.set(
-        (0..256u32)
-            .map(|id| -> (&'static str, &'static str) {
-                let text = match phases.names.iter().find(|(n, _)| *n == id) {
-                    Some((_, name)) => format!("phase {id}: {name}"),
-                    None => format!("phase {id}"),
-                };
-                let recorded = format!("title records {text}");
-                (Box::leak(text.into_boxed_str()), Box::leak(recorded.into_boxed_str()))
-            })
-            .collect(),
-    );
+    if larp_tracy::ON {
+        let _ = PHASE_NAMES.set(
+            (0..256u32)
+                .map(|id| -> (&'static str, &'static str) {
+                    let text = match phases.names.iter().find(|(n, _)| *n == id) {
+                        Some((_, name)) => format!("phase {id}: {name}"),
+                        None => format!("phase {id}"),
+                    };
+                    let recorded = format!("title records {text}");
+                    (Box::leak(text.into_boxed_str()), Box::leak(recorded.into_boxed_str()))
+                })
+                .collect(),
+        );
+    }
     let f = phases.invoke;
     // SAFETY: the table is for this exact image (its hash), mapped at
     // `base`, and no title code runs yet.
@@ -1030,7 +1135,7 @@ extern "system" fn frame_token_posting(token: u64) -> u64 {
     RENDER_FRAME_SEQ.fetch_add(1, Ordering::Relaxed);
     larp_hle::reflex::frame_posted(token);
     larp_hle::dlss::render_frame_begins();
-    if larp_gpu::vrs::mode().is_foveated() {
+    if larp_gpu::vrs::mode().is_foveated() || larp_gpu::rt::behind_cull_enabled() {
         let _ = camera();
     }
     original(token)
@@ -1652,16 +1757,25 @@ fn camera_motion_delta(
     (angular_rad, linear_units)
 }
 
-/// Feeds per-frame camera forward-vector angular delta and world-position delta
-/// into VelocityVRS (`larp_gpu::vrs::update_camera_motion`) with zero heap
+/// Feeds per-frame camera forward vector and world position into active GPU
+/// consumers: conservative behind-camera RT TLAS pruning (`larp_gpu::rt::update_camera_pose`)
+/// and VelocityVRS (`larp_gpu::vrs::update_camera_motion`) with zero heap
 /// allocations and once-per-frame deduplication.
 fn record_vrs_camera_motion(matrix: &[[f32; 4]; 4]) {
-    if !larp_gpu::vrs::mode().is_foveated() {
+    let vrs_on = larp_gpu::vrs::mode().is_foveated();
+    let rt_cull_on = larp_gpu::rt::behind_cull_enabled();
+    if !vrs_on && !rt_cull_on {
         return;
     }
     let Some((fwd, pos)) = extract_camera_pose(matrix) else {
         return;
     };
+    if rt_cull_on {
+        larp_gpu::rt::update_camera_pose(pos, fwd);
+    }
+    if !vrs_on {
+        return;
+    }
     let seq = RENDER_FRAME_SEQ.load(Ordering::Relaxed);
     let frame_key = if seq != 0 { seq } else { larp_gpu::frame::current() };
     let delta = {
@@ -2926,5 +3040,75 @@ mod backbuffer_budget_tests {
         let mut m_nan = m_still;
         m_nan[3][0] = f32::NAN;
         assert!(extract_camera_pose(&m_nan).is_none());
+    }
+
+    #[test]
+    fn interleaved_phases_env_and_cadence() {
+        use super::{
+            INTERLEAVED_WARMUP_FRAMES, InterleavedPhasesMode, PHASE_CSM_CASCADE_2, PHASE_CSM_CASCADE_3,
+            PHASE_HAIR_CASCADE, PHASE_REFLECTION_MAP, resolve_interleaved_phases, should_skip_interleaved_phase,
+        };
+
+        // Auto / unset: PersistentOnly (envmap 18 only) on pc-optimized or handheld, Off on stock.
+        for auto in [None, Some(""), Some("auto"), Some("AUTO"), Some("invalid")] {
+            assert_eq!(resolve_interleaved_phases(auto, false, false), InterleavedPhasesMode::Off);
+            assert_eq!(resolve_interleaved_phases(auto, true, false), InterleavedPhasesMode::PersistentOnly);
+            assert_eq!(resolve_interleaved_phases(auto, false, true), InterleavedPhasesMode::PersistentOnly);
+            assert_eq!(resolve_interleaved_phases(auto, true, true), InterleavedPhasesMode::PersistentOnly);
+        }
+        // Explicit opt-out disables everywhere.
+        for off in ["0", "off", "OFF", "false", "no"] {
+            assert_eq!(resolve_interleaved_phases(Some(off), true, true), InterleavedPhasesMode::Off);
+        }
+        // Explicit opt-in enables full staggered 30 Hz set everywhere.
+        for all in ["1", "on", "true", "yes", "all", " ALL "] {
+            assert_eq!(resolve_interleaved_phases(Some(all), false, false), InterleavedPhasesMode::All);
+        }
+        // Explicit safe/envmap mode enables PersistentOnly even on stock.
+        for safe in ["safe", "persistent", "envmap"] {
+            assert_eq!(resolve_interleaved_phases(Some(safe), false, false), InterleavedPhasesMode::PersistentOnly);
+        }
+
+        // Warmup frames NEVER skip any phase.
+        for f in [0, 1, INTERLEAVED_WARMUP_FRAMES - 1] {
+            for id in [PHASE_REFLECTION_MAP, PHASE_CSM_CASCADE_2, PHASE_CSM_CASCADE_3, PHASE_HAIR_CASCADE] {
+                assert!(!should_skip_interleaved_phase(InterleavedPhasesMode::All, id, f));
+                assert!(!should_skip_interleaved_phase(InterleavedPhasesMode::PersistentOnly, id, f));
+            }
+        }
+
+        let even = INTERLEAVED_WARMUP_FRAMES; // 60 (even)
+        let odd = INTERLEAVED_WARMUP_FRAMES + 1; // 61 (odd)
+
+        // Off mode never skips anything.
+        for id in [PHASE_REFLECTION_MAP, PHASE_CSM_CASCADE_2, PHASE_CSM_CASCADE_3, PHASE_HAIR_CASCADE] {
+            assert!(!should_skip_interleaved_phase(InterleavedPhasesMode::Off, id, even));
+            assert!(!should_skip_interleaved_phase(InterleavedPhasesMode::Off, id, odd));
+        }
+
+        // PersistentOnly skips ONLY envmap (18) on odd frames; CSM 25/26 and hair 48 stay at full rate.
+        assert!(!should_skip_interleaved_phase(InterleavedPhasesMode::PersistentOnly, PHASE_REFLECTION_MAP, even));
+        assert!(should_skip_interleaved_phase(InterleavedPhasesMode::PersistentOnly, PHASE_REFLECTION_MAP, odd));
+        for id in [PHASE_CSM_CASCADE_2, PHASE_CSM_CASCADE_3, PHASE_HAIR_CASCADE] {
+            assert!(!should_skip_interleaved_phase(InterleavedPhasesMode::PersistentOnly, id, even));
+            assert!(!should_skip_interleaved_phase(InterleavedPhasesMode::PersistentOnly, id, odd));
+        }
+
+        // All mode staggers evenly: even runs 18 & 25 (skips 26 & 48); odd runs 26 & 48 (skips 18 & 25).
+        assert!(!should_skip_interleaved_phase(InterleavedPhasesMode::All, PHASE_REFLECTION_MAP, even));
+        assert!(!should_skip_interleaved_phase(InterleavedPhasesMode::All, PHASE_CSM_CASCADE_2, even));
+        assert!(should_skip_interleaved_phase(InterleavedPhasesMode::All, PHASE_CSM_CASCADE_3, even));
+        assert!(should_skip_interleaved_phase(InterleavedPhasesMode::All, PHASE_HAIR_CASCADE, even));
+
+        assert!(should_skip_interleaved_phase(InterleavedPhasesMode::All, PHASE_REFLECTION_MAP, odd));
+        assert!(should_skip_interleaved_phase(InterleavedPhasesMode::All, PHASE_CSM_CASCADE_2, odd));
+        assert!(!should_skip_interleaved_phase(InterleavedPhasesMode::All, PHASE_CSM_CASCADE_3, odd));
+        assert!(!should_skip_interleaved_phase(InterleavedPhasesMode::All, PHASE_HAIR_CASCADE, odd));
+
+        // Primary / non-eligible phases (e.g. 10 scene, 23/24 near CSM, 35 g-buffer) are NEVER skipped.
+        for id in [1, 10, 22, 23, 24, 30, 35, 43, 46, 47] {
+            assert!(!should_skip_interleaved_phase(InterleavedPhasesMode::All, id, even));
+            assert!(!should_skip_interleaved_phase(InterleavedPhasesMode::All, id, odd));
+        }
     }
 }
