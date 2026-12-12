@@ -162,6 +162,162 @@ pub fn is_rt_lite() -> bool {
     enabled
 }
 
+/// Minimum world-space distance (metres) behind the camera before conservative
+/// TLAS prop/foliage pruning can deactivate an instance. Near instances within
+/// 65 m are always kept so RTGI bounces and vehicle mirror reflections stay intact.
+const BEHIND_CULL_MIN_DIST: f32 = 65.0;
+const BEHIND_CULL_MIN_DIST_SQ: f32 = BEHIND_CULL_MIN_DIST * BEHIND_CULL_MIN_DIST;
+/// Conservative dot-product threshold (`dot(normalize(inst - cam), cam_fwd) < -0.25`,
+/// ~104.5° off forward) so anything near the side frustum or peripheral reflections is kept.
+const BEHIND_CULL_MAX_DOT: f32 = -0.25;
+/// Maximum per-axis squared scale for a cullable prop/foliage instance (`scale <= 3.0`),
+/// protecting large scaled proxy structures and terrain patches (mirrored in `INSTANCES` HLSL).
+#[cfg(test)]
+const BEHIND_CULL_MAX_SCALE_SQ: f32 = 9.0;
+/// Upper triangle count for a BLAS to qualify as a small static prop/foliage mesh
+/// (buildings and terrain chunks exceed this and are never pruned).
+const BEHIND_CULL_MAX_PROP_TRIANGLES: u64 = 1500;
+/// Upper host BLAS byte size for a small static prop/foliage mesh.
+const BEHIND_CULL_MAX_PROP_BLAS_BYTES: u64 = 128 * 1024;
+/// Bit 0 tag packed into 16-byte aligned `live.offsets` entries to mark small
+/// static prebuilt prop/foliage BLASes without adding an extra GPU buffer.
+const BEHIND_CULL_COPY_FLAG: u32 = 1;
+/// Maximum frame age before a cached camera pose is treated as stale (e.g. loading
+/// screen or menu), disabling behind-camera pruning until fresh camera poses arrive.
+const BEHIND_CULL_MAX_STALE_FRAMES: u64 = 4;
+
+/// Parses `LARP_RT_BEHIND_CULL`:
+/// - `Some(true)` for `"1" | "on" | "true" | "yes"`
+/// - `Some(false)` for `"0" | "off" | "false" | "no"`
+/// - `None` for `"auto"`, unset, empty, or unrecognized.
+fn parse_behind_cull_env(raw: Option<&str>) -> Option<bool> {
+    let value = raw?.trim();
+    if value.is_empty() {
+        return None;
+    }
+    match value.to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" | "yes" => Some(true),
+        "0" | "off" | "false" | "no" => Some(false),
+        "auto" => None,
+        _ => None,
+    }
+}
+
+/// Resolves conservative behind-camera TLAS pruning from `LARP_RT_BEHIND_CULL`
+/// and active profile: default ON for `pc-optimized` and `handheld`, opt-out
+/// via `LARP_RT_BEHIND_CULL=0|off`.
+fn resolve_behind_cull(raw: Option<&str>, pc_optimized: bool, handheld: bool) -> bool {
+    parse_behind_cull_env(raw).unwrap_or(pc_optimized || handheld)
+}
+
+/// Whether conservative behind-camera TLAS prop/foliage pruning is enabled
+/// (`LARP_RT_BEHIND_CULL=auto|1|0`). Default ON for `pc-optimized` and `handheld`.
+pub fn behind_cull_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        let raw = std::env::var("LARP_RT_BEHIND_CULL").ok();
+        let on = resolve_behind_cull(
+            raw.as_deref(),
+            crate::console::is_pc_optimized(),
+            crate::console::is_handheld(),
+        );
+        if on {
+            tracing::info!(
+                min_dist_m = BEHIND_CULL_MIN_DIST,
+                max_dot = BEHIND_CULL_MAX_DOT,
+                "host ray tracing: conservative behind-camera TLAS prop/foliage pruning enabled (LARP_RT_BEHIND_CULL)"
+            );
+        }
+        on
+    })
+}
+
+/// Latest validated world-space camera pose fed from the title's viewport hook
+/// for conservative behind-camera TLAS prop/foliage pruning.
+#[derive(Clone, Copy)]
+struct CameraPose {
+    pos: [f32; 3],
+    fwd: [f32; 3],
+    frame: u64,
+}
+
+static CAMERA_POSE: Mutex<Option<CameraPose>> = Mutex::new(None);
+
+/// Updates the current camera world position and unit forward vector used by
+/// conservative behind-camera TLAS pruning. Degenerate or non-finite poses are
+/// ignored safely.
+pub fn update_camera_pose(pos: [f32; 3], fwd: [f32; 3]) {
+    if !pos.iter().chain(fwd.iter()).all(|v| v.is_finite()) {
+        return;
+    }
+    let len_sq = fwd[0] * fwd[0] + fwd[1] * fwd[1] + fwd[2] * fwd[2];
+    if !(0.95..=1.05).contains(&len_sq) {
+        return;
+    }
+    let inv_len = len_sq.sqrt().recip();
+    let unit_fwd = [fwd[0] * inv_len, fwd[1] * inv_len, fwd[2] * inv_len];
+    let frame = crate::frame::current();
+    let mut guard = CAMERA_POSE.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = Some(CameraPose { pos, fwd: unit_fwd, frame });
+}
+
+/// Returns `(cam_pos, cam_fwd)` when behind-camera pruning is enabled and a
+/// fresh camera pose is available; returns `None` otherwise so nothing is pruned.
+fn active_camera_pose() -> Option<([f32; 3], [f32; 3])> {
+    if !behind_cull_enabled() {
+        return None;
+    }
+    let pose = (*CAMERA_POSE.lock().unwrap_or_else(|e| e.into_inner()))?;
+    let cur_frame = crate::frame::current();
+    if cur_frame.saturating_sub(pose.frame) > BEHIND_CULL_MAX_STALE_FRAMES {
+        return None;
+    }
+    Some((pose.pos, pose.fwd))
+}
+
+/// Whether a bottom-level acceleration structure qualifies as a small, static,
+/// non-structural prop/foliage mesh eligible for distant behind-camera pruning.
+/// Updatable/dynamic BLASes (vehicles, peds), non-prebuilt structures, and large
+/// buildings/terrain are always excluded.
+const fn is_small_static_prop(updatable: bool, prebuilt: bool, size: u64, triangles: u64) -> bool {
+    !updatable
+        && prebuilt
+        && triangles > 0
+        && triangles <= BEHIND_CULL_MAX_PROP_TRIANGLES
+        && size <= BEHIND_CULL_MAX_PROP_BLAS_BYTES
+}
+
+/// Reference CPU implementation of the `INSTANCES` behind-camera pruning predicate
+/// for unit testing and verification against the HLSL compute shader.
+#[cfg(test)]
+fn should_cull_behind_camera(
+    cam_pos: [f32; 3],
+    cam_fwd: [f32; 3],
+    inst_pos: [f32; 3],
+    row_scale_sq: [f32; 3],
+    small_prop: bool,
+) -> bool {
+    if !small_prop {
+        return false;
+    }
+    if inst_pos[0] * inst_pos[0] + inst_pos[1] * inst_pos[1] + inst_pos[2] * inst_pos[2] <= 1.0 {
+        return false;
+    }
+    let max_scale_sq = row_scale_sq[0].max(row_scale_sq[1]).max(row_scale_sq[2]);
+    if max_scale_sq > BEHIND_CULL_MAX_SCALE_SQ {
+        return false;
+    }
+    let dx = inst_pos[0] - cam_pos[0];
+    let dy = inst_pos[1] - cam_pos[1];
+    let dz = inst_pos[2] - cam_pos[2];
+    let dist_sq = dx * dx + dy * dy + dz * dz;
+    if dist_sq <= BEHIND_CULL_MIN_DIST_SQ {
+        return false;
+    }
+    let facing = (dx * cam_fwd[0] + dy * cam_fwd[1] + dz * cam_fwd[2]) / dist_sq.sqrt();
+    facing < BEHIND_CULL_MAX_DOT
+}
+
 /// Computes the sparse RT positions pool size in MiB:
 /// explicit valid `LARP_RT_POSITIONS_MB` (`1..4096`) always wins; otherwise
 /// defaults to [`POOL_MB_HANDHELD`] (`128 MiB`) under `Console::Handheld`,
@@ -1288,7 +1444,16 @@ fn live() -> Arc<Live> {
             for (&a, s) in m.iter().filter(|(_, s)| !s.top) {
                 table.push(a);
                 table.push(s.gpu);
-                offsets.push(s.range.as_ref().map_or(NONE, |r| r.at as u32));
+                let offset = s.range.as_ref().map_or(NONE, |r| {
+                    let base = r.at as u32;
+                    debug_assert_eq!(base & BEHIND_CULL_COPY_FLAG, 0, "pool range offset must be 16-byte aligned");
+                    if is_small_static_prop(s.updatable, s.lease.is_some(), s.size, r.triangles) {
+                        base | BEHIND_CULL_COPY_FLAG
+                    } else {
+                        base
+                    }
+                });
+                offsets.push(offset);
                 if seen_bufs.insert(s.resource.as_raw() as usize) {
                     buffers.push(s.resource.clone());
                 }
@@ -3584,8 +3749,25 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         let out_gpu = unsafe { out.GetGPUVirtualAddress() };
         // SAFETY: an open list, live buffers.
         unsafe {
-            let constants = [job.count, live.entries, bias, 0];
-            l.list.SetComputeRoot32BitConstants(0, 4, constants.as_ptr().cast(), 0);
+            let (cull_enabled, cam_pos, cam_fwd) = match active_camera_pose() {
+                Some((pos, fwd)) => (1u32, pos, fwd),
+                None => (0u32, [0.0; 3], [0.0; 3]),
+            };
+            let constants: [u32; 12] = [
+                job.count,
+                live.entries,
+                bias,
+                cull_enabled,
+                cam_pos[0].to_bits(),
+                cam_pos[1].to_bits(),
+                cam_pos[2].to_bits(),
+                BEHIND_CULL_MIN_DIST_SQ.to_bits(),
+                cam_fwd[0].to_bits(),
+                cam_fwd[1].to_bits(),
+                cam_fwd[2].to_bits(),
+                BEHIND_CULL_MAX_DOT.to_bits(),
+            ];
+            l.list.SetComputeRoot32BitConstants(0, 12, constants.as_ptr().cast(), 0);
             l.list.SetComputeRootShaderResourceView(1, source - u64::from(bias));
             if bound_table != Some(addresses) {
                 l.list.SetComputeRootShaderResourceView(2, addresses[0]);
@@ -4447,8 +4629,9 @@ struct RootShape {
 }
 
 const DECODE_ROOT: RootShape = RootShape { constants: 4, srvs: 1, uavs: 1 };
-/// [`INSTANCES`]: the copies' offsets beside the table (t2), the instance array (u2).
-const INSTANCES_ROOT: RootShape = RootShape { constants: 4, srvs: 3, uavs: 3 };
+/// [`INSTANCES`]: the copies' offsets beside the table (t2), the instance array (u2),
+/// and 12 root constants (counts/bias/cull flag + camera pose and behind-cull thresholds).
+const INSTANCES_ROOT: RootShape = RootShape { constants: 12, srvs: 3, uavs: 3 };
 const TRIANGLES_ROOT: RootShape = RootShape { constants: 16, srvs: 3, uavs: 1 };
 const COPY_ROOT: RootShape = RootShape { constants: 4, srvs: 0, uavs: 1 };
 
@@ -4608,7 +4791,11 @@ void main(uint3 id : SV_DispatchThreadID) {
 /// offset of the entry's copy or [`NONE`]; instance i's goes to dword i of the instance array
 /// (u2), [`NONE`] for an instance that names no bottom level or one with no host structure.
 const INSTANCES: &str = r"
-cbuffer C : register(b0) { uint count; uint entries; uint bias; uint unused; };
+cbuffer C : register(b0) {
+    uint count; uint entries; uint bias; uint cull_enabled;
+    float3 cam_pos; float min_dist_sq;
+    float3 cam_fwd; float max_dot;
+};
 ByteAddressBuffer src : register(t0);
 ByteAddressBuffer table : register(t1);
 RWByteAddressBuffer outb : register(u0);
@@ -4644,8 +4831,30 @@ void main(uint3 id : SV_DispatchThreadID) {
             found_gpu = entry.zw;
         }
         if (found) {
-            d3.zw = found_gpu;
-            copy = copies.Load(4u * lo);
+            uint raw_copy = copies.Load(4u * lo);
+            bool small_prop = (raw_copy != 4294967295u) && ((raw_copy & 1u) != 0u);
+            bool culled = false;
+            if (cull_enabled != 0u && small_prop) {
+                float3 inst_pos = float3(asfloat(d0.w), asfloat(d1.w), asfloat(d2.w));
+                float3 r0 = asfloat(d0.xyz);
+                float3 r1 = asfloat(d1.xyz);
+                float3 r2 = asfloat(d2.xyz);
+                float max_scale_sq = max(dot(r0, r0), max(dot(r1, r1), dot(r2, r2)));
+                float3 to_inst = inst_pos - cam_pos;
+                float dist_sq = dot(to_inst, to_inst);
+                if (dot(inst_pos, inst_pos) > 1.0 && max_scale_sq <= 9.0 && dist_sq > min_dist_sq) {
+                    float facing = dot(to_inst, cam_fwd) * rsqrt(dist_sq);
+                    culled = facing < max_dot;
+                }
+            }
+            if (culled) {
+                d3.x &= 0x00FFFFFFu;
+                d3.zw = uint2(0u, 0u);
+                copy = 4294967295u;
+            } else {
+                d3.zw = found_gpu;
+                copy = (raw_copy == 4294967295u) ? 4294967295u : (raw_copy & ~1u);
+            }
         } else {
             d3.x &= 0x00FFFFFFu;
             d3.zw = uint2(0u, 0u);
@@ -5957,5 +6166,120 @@ mod triangles_shader_tests {
         assert_eq!(pool_mb_for(Some("0"), true, true, false, false), POOL_MB_COMPACT);
         assert_eq!(pool_mb_for(Some("4096"), true, true, false, true), POOL_MB_HANDHELD);
         assert_eq!(pool_mb_for(Some("abc"), false, false, false, false), POOL_MB);
+    }
+
+    #[test]
+    fn instances_shader_with_behind_camera_cull_compiles() {
+        assert_eq!(INSTANCES_ROOT.constants, 12);
+        assert!(INSTANCES.contains("cull_enabled"));
+        assert!(INSTANCES.contains("min_dist_sq"));
+        assert!(INSTANCES.contains("max_dot"));
+
+        let mut code: Option<ID3DBlob> = None;
+        let mut errors: Option<ID3DBlob> = None;
+        // SAFETY: static source string and entry/target literals live for the call.
+        let res = unsafe {
+            D3DCompile(
+                INSTANCES.as_ptr().cast(),
+                INSTANCES.len(),
+                PCSTR::null(),
+                None,
+                None,
+                s!("main"),
+                s!("cs_5_1"),
+                0,
+                0,
+                &mut code,
+                Some(&mut errors),
+            )
+        };
+        if let Err(err) = res {
+            let msg = errors
+                .map(|e| {
+                    // SAFETY: valid COM blob returned by D3DCompile.
+                    let b = unsafe {
+                        std::slice::from_raw_parts(e.GetBufferPointer().cast::<u8>(), e.GetBufferSize())
+                    };
+                    String::from_utf8_lossy(b).into_owned()
+                })
+                .unwrap_or_default();
+            panic!("INSTANCES shader failed to compile: {err:?}\n{msg}");
+        }
+        let blob = code.expect("compiled DXBC blob");
+        // SAFETY: valid COM blob returned by D3DCompile.
+        assert!(unsafe { blob.GetBufferSize() } > 0);
+    }
+
+    #[test]
+    fn behind_cull_env_defaults_and_overrides() {
+        // Auto / unset: ON for pc-optimized or handheld, OFF for stock console profiles.
+        for auto in [None, Some(""), Some("  "), Some("auto"), Some("AUTO"), Some("unknown")] {
+            assert!(!resolve_behind_cull(auto, false, false));
+            assert!(resolve_behind_cull(auto, true, false));
+            assert!(resolve_behind_cull(auto, false, true));
+            assert!(resolve_behind_cull(auto, true, true));
+        }
+        // Explicit opt-out disables even on pc-optimized and handheld.
+        for off in ["0", "off", "OFF", "false", "no", " 0 "] {
+            assert!(!resolve_behind_cull(Some(off), false, false));
+            assert!(!resolve_behind_cull(Some(off), true, true));
+        }
+        // Explicit opt-in enables even on stock profile.
+        for on in ["1", "on", "ON", "true", "yes", " 1 "] {
+            assert!(resolve_behind_cull(Some(on), false, false));
+            assert!(resolve_behind_cull(Some(on), true, true));
+        }
+    }
+
+    #[test]
+    fn behind_cull_math_protects_near_structural_and_mirror_geometry() {
+        let cam_pos = [100.0, 200.0, 10.0];
+        let cam_fwd = [0.0, 1.0, 0.0]; // looking along +Y
+        let unit_scale = [1.0, 1.0, 1.0];
+
+        // Small static prop classification: prebuilt, non-updatable, <= 1500 tris, <= 128 KiB.
+        assert!(is_small_static_prop(false, true, 32 * 1024, 400));
+        assert!(!is_small_static_prop(true, true, 32 * 1024, 400)); // updatable (vehicle/ped)
+        assert!(!is_small_static_prop(false, false, 32 * 1024, 400)); // title-allocated
+        assert!(!is_small_static_prop(false, true, 32 * 1024, 5000)); // large building/terrain
+        assert!(!is_small_static_prop(false, true, 512 * 1024, 400)); // oversized BLAS
+        assert!(!is_small_static_prop(false, true, 32 * 1024, 0)); // empty
+
+        // Directly behind at 80 m (> 65 m, dot = -1.0 < -0.25) -> pruned for small prop.
+        assert!(should_cull_behind_camera(cam_pos, cam_fwd, [100.0, 120.0, 10.0], unit_scale, true));
+        // Same position, but NOT a small prop (building/terrain/vehicle) -> NEVER pruned.
+        assert!(!should_cull_behind_camera(cam_pos, cam_fwd, [100.0, 120.0, 10.0], unit_scale, false));
+        // Near behind camera at 64.9 m (<= 65 m) -> NEVER pruned (RTGI & car mirrors intact).
+        assert!(!should_cull_behind_camera(cam_pos, cam_fwd, [100.0, 135.1, 10.0], unit_scale, true));
+        // Exactly at 65.0 m boundary -> NOT pruned (strict > 65 m).
+        assert!(!should_cull_behind_camera(cam_pos, cam_fwd, [100.0, 135.0, 10.0], unit_scale, true));
+        // In front at 100 m -> NEVER pruned.
+        assert!(!should_cull_behind_camera(cam_pos, cam_fwd, [100.0, 300.0, 10.0], unit_scale, true));
+        // Slightly behind side plane: dot = -0.20 (>= -0.25) at 100 m -> NEVER pruned.
+        assert!(!should_cull_behind_camera(
+            cam_pos,
+            cam_fwd,
+            [100.0 + 97.98, 200.0 - 20.0, 10.0],
+            unit_scale,
+            true
+        ));
+        // Past conservative cone: dot = -0.30 (< -0.25) at 100 m -> pruned.
+        assert!(should_cull_behind_camera(
+            cam_pos,
+            cam_fwd,
+            [100.0 + 95.39, 200.0 - 30.0, 10.0],
+            unit_scale,
+            true
+        ));
+        // Origin-anchored static world chunk -> NEVER pruned.
+        assert!(!should_cull_behind_camera(cam_pos, cam_fwd, [0.0, 0.0, 0.0], unit_scale, true));
+        // Large scaled proxy (scale 4.0 -> scale_sq 16.0 > 9.0) -> NEVER pruned.
+        assert!(!should_cull_behind_camera(
+            cam_pos,
+            cam_fwd,
+            [100.0, 120.0, 10.0],
+            [16.0, 16.0, 16.0],
+            true
+        ));
     }
 }
