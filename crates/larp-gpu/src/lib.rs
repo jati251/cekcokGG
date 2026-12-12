@@ -56,7 +56,6 @@ pub mod dlssfg;
 pub mod drs;
 pub mod rr;
 pub mod compute_throttle;
-pub mod uma_zerocopy;
 pub(crate) mod mip_bias;
 pub mod ffx;
 pub mod fsr;

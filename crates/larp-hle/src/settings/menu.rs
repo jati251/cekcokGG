@@ -657,13 +657,13 @@ fn when_text(when: When) -> (&'static str, Tone) {
 fn title_bar(page: usize) -> Row {
     let mut title = vec![
         span(1, "cekcokGG", Tone::Rgb(overlay::accent_rgb())),
-        span(10, "SETTINGS", Tone::Heading),
-        span(19, "· F10", Tone::Dim),
+        span(10, "v0.4", Tone::Rgb(overlay::secondary_rgb())),
+        span(15, "· F10", Tone::Dim),
     ];
     let mut column = 43;
     for (i, name) in ["Picture", "Untested", "Controls"].iter().enumerate() {
         let (text, tone) = if i == page {
-            (format!("[{name}]"), Tone::Value)
+            (format!(">{name}<"), Tone::Value)
         } else {
             (format!(" {name} "), Tone::Dim)
         };

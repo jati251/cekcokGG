@@ -1263,6 +1263,7 @@ const SCRATCH_SHRINK_THRESHOLD: usize = 8 << 20;
 /// Lean per-worker scratch cap retained once idle or after large requests (4 MiB).
 const LEAN_SCRATCH_RETAIN_LIMIT: usize = 4 << 20;
 /// Alias for `--console handheld` (16 GB UMA diet): 4 MiB.
+#[cfg(test)]
 const HANDHELD_SCRATCH_RETAIN_LIMIT: usize = LEAN_SCRATCH_RETAIN_LIMIT;
 
 /// The scratch capacity a worker keeps between reads on the active profile.

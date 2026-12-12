@@ -41,8 +41,8 @@ impl Console {
             Console::SeriesX => "Xbox Series X",
             Console::SeriesS => "Xbox Series S",
             Console::PcOptimized => "PC-Optimized (cekcokGG)",
-            Console::Handheld => "Handheld 1080p (MSI Claw / UMA)",
-            Console::Pascal4Gb => "Pascal 4GB (GTX 1050 Ti / Zero-DXR)",
+            Console::Handheld => "Handheld 720p (Intel Arc UMA)",
+            Console::Pascal4Gb => "Pascal 4GB (Zero-DXR)",
             Console::UltraLight => "Ultra-Light (RTX 20/30/40 RAGE Diet)",
         }
     }
@@ -68,13 +68,13 @@ impl Console {
         )
     }
 
-    /// True when the extreme 16 GB UMA / 1080p Handheld profile (e.g. MSI Claw
-    /// Intel Core Ultra 5 135H) is active.
+    /// True when the extreme 16 GB UMA / 720p Handheld profile (e.g. Intel Arc
+    /// UMA handhelds) is active.
     pub const fn is_handheld(self) -> bool {
         matches!(self, Console::Handheld)
     }
 
-    /// True when the PascalForge 4 GB VRAM / Zero-DXR profile (e.g. GTX 1050 Ti)
+    /// True when the PascalForge 4 GB VRAM / Zero-DXR profile (4 GB / non-DXR GPUs)
     /// is active.
     pub const fn is_pascal_4gb(self) -> bool {
         matches!(self, Console::Pascal4Gb)

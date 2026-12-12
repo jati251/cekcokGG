@@ -615,7 +615,7 @@ mod sampler {
             (false, true, Some(_)) => ("VRS·RTL", ok),
             (false, true, None) => ("RT-Lite", ok),
             (false, false, Some(label)) => (label, cyan),
-            (false, false, None) => ("VODKA", Tone::Dim),
+            (false, false, None) => ("v0.4", Tone::Dim),
         }
     }
 
@@ -908,6 +908,6 @@ mod sampler {
         assert_eq!(header_badge(false, true, false, None).0, "RT-Lite");
         assert_eq!(header_badge(false, false, false, Some("VRS++")).0, "VRS++");
         assert_eq!(header_badge(false, false, false, Some("VRS+")).0, "VRS+");
-        assert_eq!(header_badge(false, false, false, None).0, "VODKA");
+        assert_eq!(header_badge(false, false, false, None).0, "v0.4");
     }
 }

@@ -1096,7 +1096,7 @@ function renderQuickGraphicsInner(): string {
       ${row(
         'Console profile',
         config.launch.console === 'handheld'
-          ? '1080p output + Intel XeSS Performance + XeSS-FG 2× + 16 GB UMA memory diet + ChronoRT + extreme RAGE cuts for MSI Claw / handhelds.'
+          ? '720p output + Intel XeSS Performance + 16 GB UMA memory diet + ChronoRT + extreme RAGE cuts for Intel Arc UMA handhelds.'
           : 'PC-Optimized uses Series S base + adaptive CPU/VRAM shield + auto texture relief; preserves original RTGI visuals.',
         renderConsoleSelectHtml('quick-console'),
       )}
@@ -1132,7 +1132,7 @@ function renderQuickGraphicsInner(): string {
       )}
       ${row(
         'ChronoRT (Half-Rate RT)',
-        'Half-rate checkerboard / tightened RT ray budgets cut RT GPU load ~35–50% on weak RT hardware (MSI Claw, RTX 2060/3050) with zero indoor bloom bugs. Auto-on in Handheld 1080p.',
+        'Half-rate checkerboard / tightened RT ray budgets cut RT GPU load ~35–50% on weak RT hardware (Intel Arc UMA, RTX 2060/3050) with zero indoor bloom bugs. Auto-on in Handheld.',
         `<label class="switch" title="Toggle ChronoRT (Half-Rate RT)">
           <input type="checkbox" data-option="chronoRt"${config.launch.chronoRt ? ' checked' : ''}>
           <span class="switch-track"></span>
@@ -1489,7 +1489,7 @@ function renderUpscalingCallout(): string {
           <p class="callout-text">
             ${
               intel
-                ? '<strong>Recommended Setup:</strong> Pick <strong>Handheld 1080p</strong> as Console Profile, then <strong>XeSS Performance</strong> + <strong>XeSS 2× Frame Generation</strong> (with XeLL) for Intel Arc / MSI Claw.'
+                ? '<strong>Recommended Setup:</strong> Pick <strong>Handheld</strong> as Console Profile, then <strong>XeSS Performance</strong> + <strong>XeLL</strong> for Intel Arc UMA handhelds.'
                 : '<strong>Recommended Setup:</strong> Enable <strong>FSR Quality</strong> and <strong>FSR 2× Frame Generation</strong> for smooth 60+ FPS on AMD and Intel GPUs.'
             }
           </p>
@@ -3307,63 +3307,44 @@ function syncShellTranslations(): void {
 
 function mountShell(): void {
   app.innerHTML = `
-    <div class="app-frame" id="app-frame">
-      <div class="titlebar" data-tauri-drag-region>
+    <div class="app-frame cekcok-frame" id="app-frame">
+      <header class="titlebar cekcok-topbar" data-tauri-drag-region>
+        <div class="topbar-brand" data-tauri-drag-region aria-label="cekcokGG v0.4.0">
+          <div class="wordmark-emblem" data-tauri-drag-region>
+            <img class="wordmark-logo" src="${brandLogoUrl}" alt="cekcokGG" width="30" height="30" draggable="false">
+          </div>
+          <span class="wordmark-name" data-tauri-drag-region>cekcok<em>GG</em></span>
+          <button type="button" class="rail-update-btn topbar-ver-pill" id="rail-update-btn" data-action="check-update" title="Check for updates">
+            <span class="rail-update-ver">v0.4.0</span>
+            <span class="rail-update-label">Check updates</span>
+          </button>
+        </div>
+
+        <nav class="rail-nav topnav" role="tablist" aria-orientation="horizontal" aria-label="Primary views">
+          ${TABS.map(
+            item => `
+            <button type="button" class="nav-item" id="tab-${item.id}" role="tab"
+              data-tab="${item.id}" aria-controls="pane" aria-selected="${item.id === tab}">
+              ${item.icon}
+              <span class="nav-label">${item.label}</span>
+              <span class="nav-meta">
+                ${item.id === 'Runtimes' ? '<span class="nav-pill" id="nav-badge-runtimes" hidden>0</span>' : ''}
+                ${item.id === 'Setup' ? '<span class="nav-pill" id="nav-badge-setup" hidden>0</span>' : ''}
+                ${item.id === 'Console' ? '<span class="dot live" id="nav-dot-console" hidden></span>' : ''}
+              </span>
+            </button>`,
+          ).join('')}
+        </nav>
+
         <div class="win-controls" aria-label="Window controls">
           <button type="button" class="win-btn" data-action="win-min" title="Minimize" aria-label="Minimize window">${icons.winMin}</button>
           <button type="button" class="win-btn" id="win-max-btn" data-action="win-max" title="Maximize" aria-label="Maximize window">${icons.winMax}</button>
           <button type="button" class="win-btn close" data-action="win-close" title="Close" aria-label="Close window">${icons.winClose}</button>
         </div>
-      </div>
+      </header>
 
-      <div class="shell">
-        <aside class="rail" aria-label="Launcher navigation">
-          <div class="wordmark" data-tauri-drag-region aria-label="cekcokGG — forked from VODKA">
-            <div class="wordmark-brand" data-tauri-drag-region>
-              <div class="wordmark-emblem" data-tauri-drag-region>
-                <img class="wordmark-logo" src="${brandLogoUrl}" alt="cekcokGG" width="38" height="38" draggable="false">
-              </div>
-              <div class="wordmark-text" data-tauri-drag-region>
-                <span class="wordmark-name" data-tauri-drag-region>cekcok<em>GG</em></span>
-                <span class="wordmark-by" data-tauri-drag-region>forked VODKA</span>
-              </div>
-            </div>
-            <div class="wordmark-divider" aria-hidden="true"></div>
-          </div>
-          <nav class="rail-nav" role="tablist" aria-orientation="vertical" aria-label="Primary views">
-            ${TABS.map(
-              item => `
-              <button type="button" class="nav-item" id="tab-${item.id}" role="tab"
-                data-tab="${item.id}" aria-controls="pane" aria-selected="${item.id === tab}">
-                ${item.icon}
-                <span class="nav-label">${item.label}</span>
-                <span class="nav-meta">
-                  ${item.id === 'Runtimes' ? '<span class="nav-pill" id="nav-badge-runtimes" hidden>0</span>' : ''}
-                  ${item.id === 'Setup' ? '<span class="nav-pill" id="nav-badge-setup" hidden>0</span>' : ''}
-                  ${item.id === 'Console' ? '<span class="dot live" id="nav-dot-console" hidden></span>' : ''}
-                </span>
-              </button>`,
-            ).join('')}
-          </nav>
-          <div class="rail-footer">
-            <div class="rail-links">
-              <button type="button" class="rail-link fluxer" data-action="open-link" data-link="fluxer" title="Join the VODKA server on Fluxer">
-                <span class="rail-link-icon">${icons.chat}</span>
-                <span class="rail-link-text"><strong>Join Fluxer</strong><small>VODKA community</small></span>
-              </button>
-              <button type="button" class="rail-link kofi" data-action="open-link" data-link="kofi" title="Support VODKA on Ko-fi">
-                <span class="rail-link-icon">${icons.kofi}</span>
-                <span class="rail-link-text"><strong>Support VODKA</strong><small>Buy me a Ko-fi</small></span>
-              </button>
-            </div>
-            <button type="button" class="rail-update-btn" id="rail-update-btn" data-action="check-update" title="Check for updates (GitHub, mirror git.gtahub.st)">
-              <span class="rail-update-ver">v0.3.0</span>
-              <span class="rail-update-label">Check updates</span>
-            </button>
-          </div>
-        </aside>
-
-        <div class="workspace">
+      <div class="shell cekcok-shell">
+        <div class="workspace cekcok-workspace">
           <main class="canvas" id="canvas">
             <div class="canvas-inner">
               <header class="page-head">
@@ -3378,22 +3359,24 @@ function mountShell(): void {
         </div>
       </div>
 
-      <footer class="actionbar">
-        <button type="button" class="foot-status" data-action="rail-status" title="Show details">
-          <span class="dot" id="rail-status-dot"></span>
-          <span class="rail-status-text" id="rail-status-text" aria-live="polite">Initializing…</span>
-          <span class="live-chip" id="topbar-live-chip" hidden>
-            <span class="dot live"></span>
-            <span class="live-chip-label" id="topbar-live-label"></span>
-          </span>
-        </button>
-        <button type="button" class="btn text" data-process="shaders" title="Translate and cache the game's shaders ahead of play">
-          ${icons.shaders}<span>Prepare Shaders</span>
-        </button>
-        <button type="button" class="btn primary btn-launch" id="topbar-launch" data-action="topbar-launch">
-          ${icons.play}<span>Play</span>
-        </button>
-      </footer>
+      <div class="dock-wrap">
+        <footer class="actionbar cekcok-dock">
+          <button type="button" class="foot-status" data-action="rail-status" title="Show details">
+            <span class="dot" id="rail-status-dot"></span>
+            <span class="rail-status-text" id="rail-status-text" aria-live="polite">Initializing…</span>
+            <span class="live-chip" id="topbar-live-chip" hidden>
+              <span class="dot live"></span>
+              <span class="live-chip-label" id="topbar-live-label"></span>
+            </span>
+          </button>
+          <button type="button" class="btn text" data-process="shaders" title="Translate and cache the game's shaders ahead of play">
+            ${icons.shaders}<span>Prepare Shaders</span>
+          </button>
+          <button type="button" class="btn primary btn-launch" id="topbar-launch" data-action="topbar-launch">
+            ${icons.play}<span>Play</span>
+          </button>
+        </footer>
+      </div>
     </div>
 
     <div class="drawer-backdrop" id="drawer-backdrop"></div>

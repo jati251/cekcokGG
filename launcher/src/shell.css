@@ -1,15 +1,12 @@
 /* ============================================================================
- * VODKA launcher shell: Downhill Revived's layout on VODKA's ember palette.
+ * cekcokGG v0.4.0 Launcher Shell — Top Command Deck + Floating Glass Dock
  *
- * Loaded after style.css and layered over it. Every colour below comes from
- * the 14 theme tokens (theme.css / Palette Studio), so all presets, light ones
- * included, keep working. The rules this file follows (from Downhill Revived):
- *   - a dark frame (title bar, rail, footer) around a slightly lighter page;
- *   - filled controls with no outlines, one corner radius (--r) for all of them;
- *   - big page title, label-left / control-right rows on hairlines;
- *   - the main action (Play / Stop) always in the footer, bottom right;
- *   - the italic wordmark is the only slanted thing.
- * Sizes are for a 1040x700 window; main.ts zooms the whole page with the window.
+ * Original wide-canvas architecture distinct from left-rail launchers:
+ *   - Unified 56px Top Command Bar: brand emblem + version pill | horizontal
+ *     pill navigation dock | window controls;
+ *   - Full-width centered canvas (zero left sidebar) with ambient depth;
+ *   - Floating rounded glass Command Dock at the bottom for telemetry + Play.
+ * Every colour comes from the 14 theme tokens (theme.css / Palette Studio).
  * ============================================================================ */
 
 @font-face {
@@ -144,16 +141,119 @@ select:disabled {
   box-shadow: none;
 }
 
-.titlebar {
-  height: var(--titlebar-height);
-  padding: 0;
-  justify-content: flex-end;
-  background: var(--frame);
-  border: 0;
+.titlebar.cekcok-topbar {
+  height: 56px;
+  padding: 0 8px 0 18px;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 12px;
+  background: color-mix(in srgb, var(--frame) 90%, var(--bg-elevated));
+  border-bottom: 1px solid var(--line);
+}
+
+.topbar-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.topbar-brand .wordmark-emblem {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+}
+
+.topbar-brand .wordmark-name {
+  font-size: 19px;
+}
+
+.topbar-ver-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line-hi);
+  background: var(--raise);
+  color: var(--fg-muted);
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+  -webkit-app-region: no-drag;
+}
+
+.topbar-ver-pill .rail-update-ver {
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--accent-2, var(--accent));
+}
+
+.topbar-ver-pill .rail-update-label {
+  display: none;
+}
+
+.topbar-ver-pill.has-update .rail-update-label {
+  display: inline;
+}
+
+.topnav {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  -webkit-app-region: no-drag;
+}
+
+.topnav .nav-item {
+  height: 34px;
+  padding: 0 14px;
+  gap: 7px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.topnav .nav-item > svg {
+  width: 15px;
+  height: 15px;
+}
+
+.topnav .nav-item[aria-selected="true"] {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent) 22%, var(--raise)) 0%,
+    color-mix(in srgb, var(--accent-2, var(--accent)) 14%, var(--raise)) 100%
+  );
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border-strong));
+  color: var(--fg);
+  box-shadow: 0 2px 12px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.topnav .nav-item[aria-selected="true"]::before {
+  display: none;
+}
+
+.cekcok-topbar .win-controls {
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  -webkit-app-region: no-drag;
 }
 
 .win-btn {
-  width: 46px;
+  width: 38px;
+  height: 34px;
+  border-radius: 8px;
   color: var(--fg-subtle);
 }
 
@@ -162,8 +262,49 @@ select:disabled {
   color: var(--fg);
 }
 
-.shell {
+.shell.cekcok-shell {
+  display: flex;
+  flex: 1;
+  min-height: 0;
   background: var(--frame);
+}
+
+.workspace.cekcok-workspace {
+  flex: 1;
+  min-width: 0;
+  border-radius: 0;
+  border: 0;
+  background:
+    radial-gradient(circle at 18% -10%, color-mix(in srgb, var(--accent) 9%, transparent) 0%, transparent 45%),
+    radial-gradient(circle at 86% 6%, color-mix(in srgb, var(--accent-2, var(--accent)) 7%, transparent) 0%, transparent 40%),
+    var(--page);
+}
+
+.workspace.cekcok-workspace .canvas-inner {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 24px 32px 24px;
+}
+
+.dock-wrap {
+  flex: none;
+  display: flex;
+  justify-content: center;
+  padding: 10px 24px 14px;
+  background: var(--page);
+}
+
+.actionbar.cekcok-dock {
+  width: 100%;
+  max-width: 960px;
+  height: 62px;
+  padding: 0 12px 0 18px;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--bg-elevated) 92%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line-hi));
+  box-shadow:
+    0 10px 28px rgba(0, 0, 0, 0.36),
+    inset 0 1px 0 color-mix(in srgb, var(--fg) 8%, transparent);
 }
 
 /* rail */
@@ -332,78 +473,7 @@ select:disabled {
   padding: 0;
 }
 
-/* community + support links above the version card, each in its brand colour */
-.rail-links {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-bottom: 10px;
-}
-
-.rail-link {
-  --link-bg: #4641d9;
-  --link-hi: #5752ec;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 50px;
-  padding: 8px 12px;
-  border: 0;
-  border-radius: var(--r);
-  background: var(--link-bg);
-  color: #fff;
-  cursor: pointer;
-  text-align: left;
-  transition: background 120ms ease;
-}
-
-.rail-link.kofi {
-  --link-bg: #1e9fd6;
-  --link-hi: #2db2ea;
-}
-
-.rail-link:hover {
-  background: var(--link-hi);
-}
-
-.rail-link-icon {
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  flex: none;
-}
-
-.rail-link-icon svg {
-  width: 20px;
-  height: 20px;
-}
-
-.rail-link-text {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  line-height: 1.2;
-  overflow: hidden;
-}
-
-.rail-link-text strong {
-  font-family: var(--font-sans);
-  font-size: 13px;
-  font-weight: 800;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.rail-link-text small {
-  font-size: 11.5px;
-  font-weight: 600;
-  opacity: 0.82;
-  white-space: nowrap;
-}
-
-/* the version card at the bottom of the rail, like DHR's rider card */
+/* compact update badge styles */
 .rail-update-btn {
   min-height: 46px;
   padding: 0 12px;

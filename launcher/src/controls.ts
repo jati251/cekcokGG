@@ -75,7 +75,7 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'console',
     label: 'Performance Profile',
     description:
-      'Low-End (Default): brutal RAGE 9 diet + ChronoRTGI-only (auto-Zero-DXR on GTX 1050 Ti / <=4.5 GB VRAM) for maximum FPS on potato PCs. Balanced: smooth 60+ FPS with higher density. High: visual priority with stability fixes.',
+      'Low-End (Default): brutal RAGE 9 diet + ChronoRTGI-only (auto-Zero-DXR on <=4.5 GB VRAM / non-DXR GPUs) for maximum FPS on potato PCs. Balanced: smooth 60+ FPS with higher density. High: visual priority with stability fixes.',
     control: 'select',
     choices: [
       ['low-end', 'Low-End (Default · Super Diet Potato PC)'],
@@ -106,7 +106,7 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'chronoRt',
     label: 'ChronoRT (Half-Rate RT)',
     description:
-      'Half-rate checkerboard / tightened ray-budget RT mode (LARP_CHRONO_RT) cutting RT GPU load by ~35–50% on weak RT hardware (MSI Claw 7 Intel Arc RTUs, RTX 2060/3050) with zero indoor bloom bugs. Auto-enabled in Handheld 1080p.',
+      'Half-rate checkerboard / tightened ray-budget RT mode (LARP_CHRONO_RT) cutting RT GPU load by ~35–50% on weak RT hardware (Intel Arc UMA, RTX 2060/3050) with zero indoor bloom bugs. Auto-enabled in Handheld.',
     control: 'toggle',
   },
   {

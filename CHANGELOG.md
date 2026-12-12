@@ -1,17 +1,49 @@
 # Changelog
 
-## Unreleased (v0.3.x)
+## 0.4.0 — Ultra-Light RAGE 9 Diet (Default), PascalForge 4 GB / Zero-DXR, Intel Arc Handheld Stability, RAM/VRAM Diet & Original cekcokGG Command Deck UI
+
+> **cekcokGG v0.4.0** is a major architectural milestone introducing the **Ultra-Light RAGE 9 Diet** as the new default profile, the **PascalForge 4 GB / Zero-DXR** 7-crate subsystem (`pascal-vram`, `pascal-mesh`, `pascal-gi`, `pascal-vrs-sw`, `pascal-scheduler`, `pascal-fg-offload`, `rage-diet`), **Intel Arc UMA** 720p handheld stability fixes, **brutal RAM & VRAM cuts**, **flicker-free desktop RTGI-Only / ChronoRT**, **emergency DRS rescue**, and a **brand-new cekcokGG Top Command Deck UI** completely redesigned away from VODKA's left-rail layout.
+
+### Ultra-Light RAGE 9 Diet (Default) & PascalForge 4 GB (`--console ultra-light` / `pascal-4gb`)
+- **Unified 3-Tier Profile UX (`low-end` [default] / `balanced` / `high`):** Streamlined profile selection in the F10 in-game menu and GUI Launcher while keeping full CLI profiles (`--console ultra-light`, `pascal-4gb`, `handheld`, `pc-optimized`, `series-s`, `series-x`).
+- **7 New PascalForge & RAGE-Diet Crates (`crates/pascal-*`, `crates/rage-diet`, `shaders/pascal/`):** Wired `pascal-vram` (4 GB VRAM budget manager, mip pager, BC7→BC1 transcoder, Zero-BLAS policy), `pascal-mesh` (compute meshlet culler/expander), `pascal-gi` (Zero-DXR Radiance Cascades & SH clipmap fallback), `pascal-vrs-sw` (software stencil VRS + bilateral reconstruction), `pascal-scheduler` (barrier/queue/micro-draw scheduler), `pascal-fg-offload` (FSR 3 offload topology), and `rage-diet` (multi-tier RAGE 9 pass surgery).
+- **Flicker-Free Desktop RTGI-Only & ChronoRT (`crates/larp-gpu/src/console.rs`, `shader_replace.rs`, `settings.rs`):**
+  - Re-enabled flicker-free **RTGI-Only + ChronoRT (`120 m` RTGI / `250 m` lean reflections)** on desktop RTX while disabling odd-frame volumetric local-light skipping, 0-ray local RT shadows, and half-rate ChronoRT checkerboard by default on desktop RTX to eliminate night light/shadow flicker, disco GI/SSRO flicker, and interior sky-leak blowout.
+  - Fixed highway shadow flicker (`rt_dynamic_shadows = on`, medium shadows), choppy particles (`particle_quality = medium`), broken sky clouds, VRAM relief `-2` muddy textures, and `122 ms` movement stutter.
+  - Added crisp default AMD RCAS sharpening (`0.6` in `ultra-light`, `0.7` in `pascal-4gb`) and **15 FPS Emergency DRS Rescue** (`crates/larp-gpu/src/drs.rs`) plus velocity-aware DRS & positive mip-bias bandwidth relief.
+
+### Brutal RAM, VRAM, Audio & Pipeline Optimizations
+- **DX12 Explicit Residency & Memory Diet (`crates/larp-gpu/src/texheap.rs`, `pager.rs`, `cardmem.rs`, `drivercache.rs`):**
+  - Added DX12 `SetResidencyPriority` (`LARP_RESIDENCY_PRIORITY`) and D3D12MA pool residency diet.
+  - Aggressive RAM & VRAM caps for `ultra-light` and `pascal-4gb`: `8/16 MiB` texheap blocks, `0/32 MiB` arena keep, `5 GB / 3.45 GB` VRAM caps, `0-byte` dropped-mip cache, and continuous 30s DXCache working-set trimming.
+- **DirectStorage RAM Diet & Audio DSP Bypass (`crates/larp-hle/src/modules/dstorage.rs`, `apu`):**
+  - Capped DirectStorage worker/scratch RAM and added gentle background `LARP_RAM_TRIM`.
+  - Added **`LARP_AUDIO_LITE`** acoustic convolution DSP bypass & worker thread caps to cut CPU frame overhead.
+- **Smart Hot-Set Precompile & Deadlock Fix (`crates/larp-gpu/src/pipeline/make.rs`):**
+  - Restored `LARP_HOT_PIPELINES` default ON in `ultra-light` / `pascal-4gb` and skipped bypassed volumetric/mesh pipelines.
+  - Fixed loading hang/deadlock caused by `notify_one` waking capped workers and restored inline `REQUESTED` compilation on NVIDIA.
+  - Added **4-frame staggered compute decimation** (`compute_throttle.rs`), safe **micro-geometry draw culling** (`draw_cull`), and **L1 `tablefill.rs` descriptor cache**.
+
+### Intel Arc UMA Handheld Stability (`--console handheld`)
+- **Auto-Disable VRS & XeSS-FG Boot Watchdog Fix (`vrs.rs`, `xefg.rs`):** Automatically disables VRS under `Asked::Auto` on Intel GPUs (`0x8086`) to prevent `igc-default64.dll` `0x887A0020` crashes, and disables auto XeSS-FG on boot to prevent 30s shader-compile watchdog crashes.
+- **Bounded 15s Pipeline Wait on Intel Arc (`pipeline/make.rs`, `LARP_PIPELINE_WAIT_TIMEOUT_SECS`):** Prevents Intel `igc-default64.dll` compiler hangs on heavy compute shaders from deadlocking `larp-list` threads indefinitely, keeps `in_world_requested_cap >= 4` on Intel, and adds `LARP_WAIT_PIPELINES=1|0` override.
+- **Handheld 720p & 16 GB UMA Tuning (`settings.rs`, `pager.rs`, `texheap.rs`, `pipeline/host.rs`, `blobs.rs`, `drivercache.rs`):** Lowered Handheld soft-default resolution to `1280×720`, pager target to `960 MiB`, texheap block to `8 MiB`, split null-PS mesh PSO stream (`StreamWithPs`/`StreamNoPs`), promoted pipeline blob cache stats to `INFO`/`WARN`, and skipped NVIDIA `DXCache` trimmer on Intel GPUs.
+
+### Original cekcokGG UI Redesign & Codebase Cleanup
+- **Brand-New cekcokGG Launcher Layout (`launcher/src/main.ts`, `launcher/src/shell.css`):** Replaced VODKA's left-rail sidebar + flat footer layout with an original **Top Command Deck** (`56px` integrated bar with brand emblem, clickable `v0.4.0` update pill, horizontal glass pill tabs, and window controls), **full-width centered canvas** (zero left sidebar), and a **floating glass bottom Command Dock** for telemetry + Play. Removed leftover VODKA community/Ko-fi links and fixed duplicate `TITLE_CASE` keys in `launcher/src/utils.ts`.
+- **In-Game Overlay Polish (`overlay/perf.rs`, `settings/menu.rs`):** Replaced legacy `"VODKA"` fallback badge with `"v0.4"` and updated F10 Settings menu header to `cekcokGG v0.4` with clean `>Tab<` indicators.
+- **Codebase Refactor & Dead-Code Cleanup:** Removed unused `crates/larp-gpu/src/uma_zerocopy.rs` module, guarded test-only `HANDHELD_SCRATCH_RETAIN_LIMIT` in `dstorage.rs` for zero Rust workspace compiler warnings, and removed dead sidebar CSS rules.
 
 ### CPU Frame-Prep, Root-Arg Shadowing & PGO Build Pipeline
-- **Graphics root-argument dirty cache / redundancy elimination (`crates/larp-gpu/src/draw.rs`, `LARP_ROOT_ARG_SKIP=auto|1|0`):** Controls redundant `SetGraphicsRoot*` COM call elimination (descriptor tables, root CBV/SRV/UAV GPU VAs, and minimal dirty-span 32-bit root constants) — default ON in `pc-optimized` and `handheld` (opt-out via `LARP_ROOT_ARG_SKIP=0|off`), with explicit shadow-cache invalidation on `clear()`, `mark_replay_needed()`, root signature changes (`host_roots[0]`), foreign passes (`after_foreign`), descriptor heap switches, and list cuts.
-- **Adaptive `sendprep` batch weight on `<= 8T` CPUs (`crates/larp-gpu/src/host/sendprep.rs`):** Raised default `min_weight` to `768` on `<= 8` logical CPUs (keeping `256` on `> 8` CPUs; overridable via `LARP_SEND_AS_PREPARED_MIN_WEIGHT`) so 4C/8T CPUs avoid unnecessary small-batch submission splits.
-- **Two-stage Fat LTO + PGO build workflow (`scripts/build-release.ps1`, `scripts/deploy-americas.ps1`):** Added `-PgoGenerate` (compiles instrumented binary with `-Cprofile-generate=<dir>`) and `-PgoUse <profdata|dir>` (auto-merges `.profraw` via `llvm-profdata` when given a directory, then compiles with `-Cprofile-use=<profdata>` + Fat LTO + `x86-64-v3`/`-NativeCpu`).
+- **Graphics root-argument dirty cache / redundancy elimination (`crates/larp-gpu/src/draw.rs`, `LARP_ROOT_ARG_SKIP=auto|1|0`):** Controls redundant `SetGraphicsRoot*` COM call elimination (descriptor tables, root CBV/SRV/UAV GPU VAs, and minimal dirty-span 32-bit root constants) — default ON in `pc-optimized`, `ultra-light`, `pascal-4gb`, and `handheld`, with explicit shadow-cache invalidation on `clear()`, `mark_replay_needed()`, root signature changes, foreign passes, descriptor heap switches, and list cuts.
+- **Adaptive `sendprep` batch weight on `<= 8T` CPUs (`crates/larp-gpu/src/host/sendprep.rs`):** Raised default `min_weight` to `768` on `<= 8` logical CPUs (`256` on `> 8`; overridable via `LARP_SEND_AS_PREPARED_MIN_WEIGHT`).
+- **Two-stage Fat LTO + PGO build workflow (`scripts/build-release.ps1`, `scripts/deploy-americas.ps1`):** Added `-PgoGenerate` and `-PgoUse <profdata|dir>` with automatic `llvm-profdata` merge + Fat LTO.
 
-## 0.3.0 — Project MSI Claw (1080p Handheld / Intel Arc UMA), ChronoRT, VelocityVRS, cekcokGG UI Redesign & Auto-Runtimes
+## 0.3.0 — Project Handheld (Intel Arc UMA), ChronoRT, VelocityVRS, cekcokGG UI Redesign & Auto-Runtimes
 
-> **cekcokGG v0.3.0** is a landmark release unlocking **1080p Handheld gameplay on Intel Arc 16 GB UMA devices (MSI Claw Core Ultra 5 135H)** alongside major AAA engine upgrades (**VelocityVRS**, **ChronoRT**, **Native Async Compute on 8+ core CPUs**, **Vectorized `Load4/Store4` Heap Scatter**, **Reflex Hardware FPS Cap**, **E-Core isolation**, **Exact `dx.viewIdState` + `PSV0`**), a **full cekcokGG Obsidian/Ember/Cyan UI redesign** (in-game overlay + Tauri Launcher), **F10 Resolution selection**, and **pre-flight automatic runtime downloading**.
+> **cekcokGG v0.3.0** is a landmark release unlocking **Handheld gameplay on Intel Arc 16 GB UMA devices** alongside major AAA engine upgrades (**VelocityVRS**, **ChronoRT**, **Native Async Compute on 8+ core CPUs**, **Vectorized `Load4/Store4` Heap Scatter**, **Reflex Hardware FPS Cap**, **E-Core isolation**, **Exact `dx.viewIdState` + `PSV0`**), a **full cekcokGG Obsidian/Ember/Cyan UI redesign** (in-game overlay + Tauri Launcher), **F10 Resolution selection**, and **pre-flight automatic runtime downloading**.
 
-### Project MSI Claw — 1080p Handheld & Intel Arc UMA (`--console handheld`)
+### Project Handheld — Intel Arc UMA (`--console handheld`)
 - **Fixed fatal 128 MB UMA streaming bug (`crates/larp-gpu/src/host.rs`, `pager.rs`):** Queries `D3D12_FEATURE_DATA_ARCHITECTURE1::UMA` and `VendorId == 0x8086` (Intel); UMA iGPUs now report `SharedSystemMemory` / `LOCAL.Budget` instead of the 128 MB DVMT carveout so GTA VI's 10 streaming categories are no longer choked to 42 MB.
 - **16 GB UMA Memory Diet (`cardmem.rs`, `pager.rs`, `mips.rs`, `shadow.rs`, `ownedslab.rs`, `rt.rs`, `sampler.rs`, `dstorage.rs`):** Auto-caps `card_budget` to `4.8 GiB` on 16 GB UMA, tightens `placement_cap` to `65%`, targets `1,400 MiB` streaming categories, `kept_mips = 0`, `shadow CARD_MOST = 256 MiB`, `RT positions = 128 MiB`, `ownedslab 4/16 MiB`, `LARP_ARENA_KEEP = 32 MiB`, `dstorage` 2 workers pinned to E-cores with 4 MiB scratch, and `MaxAnisotropy = 4`.
 - **Auto-Intel Stack (`dlss.rs`, `dlssfg.rs`, `xefg.rs`, `pcsetup.rs`, `runtimes.rs`):** Automatically selects **Intel XeSS Performance (`960×540` → crisp `1920×1080` UI)** + **Intel XeSS-FG 2×** + **Intel XeLL** on Intel Arc / Handheld, removes the "NVIDIA only" blocker for Intel Arc in PC Setup, and auto-downloads `XeSS` DLLs.
