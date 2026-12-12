@@ -597,7 +597,7 @@ function getTopbarSubtitle(): string {
   switch (tab) {
     case 'Play':
       return ready
-        ? `cekcokGG v${boot?.appVersion ?? ''} (forked VODKA) · Quick settings save automatically and apply when the game starts.`
+        ? `cekcokGG v${boot?.appVersion ?? ''} · Quick settings save automatically and apply when the game starts.`
         : 'Two steps: point cekcokGG at the game and at cekcokgg.exe. Everything else is set up for you.'
     case 'Setup':
       return 'Checks your PC for the usual causes of crashes and low FPS, and fixes them in one click.'
@@ -2821,7 +2821,7 @@ function drawUpdateUi(): void {
       railBtn.title = `cekcokGG v${updateInfo.latestVersion} is available — click to install`
     } else {
       railBtn.innerHTML = `<span class="rail-update-ver">v${esc(version)}</span><span class="rail-update-label">Check updates</span>`
-      railBtn.title = `cekcokGG v${version} (forked from VODKA)`
+      railBtn.title = `cekcokGG v${version}`
     }
   }
 
@@ -3287,14 +3287,6 @@ function syncShellTranslations(): void {
     const labelEl = document.querySelector<HTMLElement>(`#tab-${item.id} .nav-label`)
     if (labelEl) labelEl.textContent = t(item.label)
   }
-  const fluxerTitle = document.querySelector<HTMLElement>('.rail-link.fluxer strong')
-  if (fluxerTitle) fluxerTitle.textContent = t('Join Fluxer')
-  const fluxerSub = document.querySelector<HTMLElement>('.rail-link.fluxer small')
-  if (fluxerSub) fluxerSub.textContent = t('VODKA community')
-  const kofiTitle = document.querySelector<HTMLElement>('.rail-link.kofi strong')
-  if (kofiTitle) kofiTitle.textContent = t('Support VODKA')
-  const kofiSub = document.querySelector<HTMLElement>('.rail-link.kofi small')
-  if (kofiSub) kofiSub.textContent = t('Buy me a Ko-fi')
   const updateLabel = document.querySelector<HTMLElement>('#rail-update-btn .rail-update-label')
   if (updateLabel && !updateInfo?.updateAvailable && !updateInstalling) {
     updateLabel.textContent = t('Check updates')

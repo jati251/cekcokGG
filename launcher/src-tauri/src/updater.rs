@@ -16,11 +16,9 @@ use zip::ZipArchive;
 
 use crate::{config::Config, process};
 
-pub const REPO: &str = "skuza-oss/vodka";
+pub const REPO: &str = "jati251/cekcokGG";
 
-/// Where releases are published. GitHub is asked first; the mirror on
-/// git.gtahub.st (Forgejo, same release JSON shape) is used when GitHub
-/// cannot be reached or its download fails.
+/// Where releases are published. GitHub Releases for `jati251/cekcokGG`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     GitHub,
@@ -30,23 +28,16 @@ pub enum Source {
 impl Source {
     fn name(self) -> &'static str {
         match self {
-            Source::GitHub => "GitHub",
-            Source::Mirror => "git.gtahub.st",
+            Source::GitHub | Source::Mirror => "GitHub",
         }
     }
 
     fn latest_api(self) -> String {
-        match self {
-            Source::GitHub => format!("https://api.github.com/repos/{REPO}/releases/latest"),
-            Source::Mirror => "https://git.gtahub.st/api/v1/repos/skuza/vodka/releases/latest".to_owned(),
-        }
+        format!("https://api.github.com/repos/{REPO}/releases/latest")
     }
 
     fn latest_page(self) -> String {
-        match self {
-            Source::GitHub => format!("https://github.com/{REPO}/releases/latest"),
-            Source::Mirror => "https://git.gtahub.st/skuza/vodka/releases/latest".to_owned(),
-        }
+        format!("https://github.com/{REPO}/releases/latest")
     }
 }
 pub const ASSET_NAME: &str = "cekcokgg-win64.zip";
