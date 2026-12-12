@@ -104,6 +104,9 @@ pub fn run(opts: RunOptions<'_>) -> Result<()> {
     for (name, dll) in &dlls {
         println!("title dll      {name} at {:#x}", dll.base());
         larp_hle::runtime::set_image_path(dll.base(), &title_dir.join(name));
+        if name.eq_ignore_ascii_case("bink2scarlett.dll") {
+            larp_hle::modules::bink::attach(|sym| dll.export(sym));
+        }
     }
 
     let policy = match unimplemented {
@@ -150,12 +153,13 @@ pub fn run(opts: RunOptions<'_>) -> Result<()> {
     let _pad_release = PadReleaseGuard;
     // Which processors title threads run on, before anything starts one.
     larp_hle::modules::placement::start();
-    // The settings file before the hooks that read it.
+    // Ensure required D3D12/SDL3/upscaler/frame-gen runtimes exist and wire
+    // LARP_* env vars (including LARP_MFG_UNLOCKER) BEFORE settings::load or
+    // any host D3D12/DLSS/Streamline/FSR/XeSS initialization can run.
     let settings_file = larp_hle::runtime::title().settings_file();
-    larp_hle::settings::load(settings_file.clone());
-    // Ensure required D3D12/SDL3/upscaler/frame-gen runtimes exist before
-    // host D3D12, DLSS, Streamline, MFG-Unlocker, FSR, or XeSS initialization.
     crate::runtimes::ensure_before_run(&settings_file);
+    // The settings file before the hooks that read it.
+    larp_hle::settings::load(settings_file.clone());
     larp_loader::report_crashes();
     larp_loader::log_crashes_to(temp.with_file_name("crashes.log"));
     larp_hle::modules::kernel::report_host_aborts();

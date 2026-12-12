@@ -81,18 +81,19 @@ pub(crate) const COMPUTE: usize = 1;
 /// that type, and no move to or from a state of the graphics stages
 /// (targets, depth, pixel-shader reads) on them. The waits between the
 /// queues are fence waits, which a compute queue takes as they are.
-/// `LARP_ASYNC_COMPUTE=1`: run the title's compute queues on a true D3D12
+/// `LARP_ASYNC_COMPUTE=1`: opt-in to run the title's compute queues on a true
 /// `D3D12_COMMAND_LIST_TYPE_COMPUTE` queue (with compute-typed allocators/lists
-/// and sanitized compute barriers) so compute work can overlap graphics on GPU.
-/// Disabled when `LARP_ONE_QUEUE=1`.
+/// and sanitized compute barriers). Default OFF (uses a second `DIRECT` host
+/// queue so compute submissions still run asynchronously without tripping
+/// strict `COMPUTE`-list `DXGI_ERROR_INVALID_CALL` faults under Streamline /
+/// DLSS Frame Generation). Disabled when `LARP_ONE_QUEUE=1`.
 pub(crate) fn async_compute() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        // Default ON in VODKA (benchmarked +14.2% city 1% lows, faster load); opt out via `LARP_ASYNC_COMPUTE=0`/`off`.
         let on = !one()
-            && !matches!(
+            && matches!(
                 std::env::var("LARP_ASYNC_COMPUTE").ok().as_deref().map(str::trim),
-                Some("0" | "off" | "false" | "no" | "OFF" | "FALSE" | "NO")
+                Some("1" | "on" | "true" | "yes" | "ON" | "TRUE" | "YES")
             );
         if on {
             tracing::info!("host queues: true async compute queue enabled (LARP_ASYNC_COMPUTE=1)");

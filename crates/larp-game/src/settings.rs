@@ -73,6 +73,8 @@ pub enum Target {
     CrowdDensity,
     /// Live road & parked vehicle traffic density multiplier (`larp_hle::population`).
     TrafficDensity,
+    /// Skips non-looping startup intro Bink movies (`larp_hle::modules::bink`).
+    SkipIntro,
 }
 
 impl Target {
@@ -96,6 +98,7 @@ impl Target {
             Target::DisplayMode => Some("borderless"),
             Target::Hdr => Some("off"),
             Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity => Some("100%"),
+            Target::SkipIntro => Some("off"),
         }
     }
 
@@ -118,7 +121,8 @@ impl Target {
             | Target::DisplayMode
             | Target::Hdr
             | Target::CrowdDensity
-            | Target::TrafficDensity => false,
+            | Target::TrafficDensity
+            | Target::SkipIntro => false,
         }
     }
 }
@@ -537,6 +541,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: SWITCH,
         when: When::Now,
         env: Some("LARP_FIRST_PERSON"),
+    },
+    Setting {
+        key: "skip_intro",
+        page: Page::Picture,
+        label: "Skip intro",
+        about: "Skips the startup intro video on boot (Bink hook). Saves to settings.ini for next start; LARP_SKIP_INTRO wins.",
+        target: Target::SkipIntro,
+        choices: SWITCH,
+        when: When::Start("the startup intro video plays once when the title boots"),
+        env: Some("LARP_SKIP_INTRO"),
     },
     Setting {
         key: "vignette",

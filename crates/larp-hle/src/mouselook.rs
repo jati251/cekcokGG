@@ -113,6 +113,14 @@ static STICK_ROUTED: AtomicBool = AtomicBool::new(false);
 /// meaning the game is running a camera-locked interaction/minigame while still
 /// calling `look_pull` every frame.
 static LOOK_LOCKED_BY_BLOCK: AtomicBool = AtomicBool::new(false);
+/// Flipped to true once gameplay 1:1 camera look has run (`!block_locked`),
+/// distinguishing the 3D world from pre-menu/boot intro videos.
+static SEEN_GAMEPLAY: AtomicBool = AtomicBool::new(false);
+
+/// Whether the title has entered active 3D gameplay (camera look unlocked).
+pub(crate) fn in_world() -> bool {
+    SEEN_GAMEPLAY.load(Ordering::Relaxed)
+}
 static RAW_DELTA: AtomicPair = AtomicPair::new();
 static STICK_DELTA: AtomicPair = AtomicPair::new();
 /// When the look last ran (µs since start), and the block, engine tick (ms),
@@ -245,6 +253,7 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
         RAW_DELTA.clear();
         return;
     }
+    SEEN_GAMEPLAY.store(true, Ordering::Relaxed);
 
     let base = BASE.load(Ordering::Relaxed);
     // SAFETY: `ENGINE_TIME_MS` lies in the mapped title image when `base != 0`.
