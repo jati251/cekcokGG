@@ -13,6 +13,16 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
+// Re-export the standalone PascalForge & RAGE-Diet rendering stack crates so
+// callers in `larp-gpu` and `apps/larp` can access them from a single entry point.
+pub use pascal_fg_offload as fg_offload;
+pub use pascal_gi as gi;
+pub use pascal_mesh as mesh;
+pub use pascal_scheduler as scheduler;
+pub use pascal_vram as vram;
+pub use pascal_vrs_sw as vrs_sw;
+pub use rage_diet;
+
 /// Soft VRAM budget ceiling (3,200 MiB) in `pascal-4gb` mode: cache eviction
 /// and mip shedding begin above this threshold to leave OS/WDDM headroom.
 pub const VRAM_SOFT_LIMIT_MIB: u64 = 3_200;
