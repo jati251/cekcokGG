@@ -1255,6 +1255,10 @@ struct Lower<'a> {
     mesh_shape: super::meshexact::Shape,
     mesh_call: Option<usize>,
     mesh_writes: Vec<usize>,
+    /// Mesh: `SV_CullPrimitive` primitive-signature element ID when `LARP_SUBPIXEL_CULL` is active.
+    mesh_cull_sig: Option<u32>,
+    /// Mesh: shared-memory position/primitive cache and unified epilogue for clip-space culling.
+    mesh_cull_lds: Option<MeshCullLds>,
     /// `LARP_F16_NATIVE` active: the 16-bit float narrowings emitted ([`Self::f16_bits`]).
     f16_sites: super::f16native::Sites,
     /// Whether this shader explicitly classifies NaN/Inf (`v_cmp*_class_f32/f16`),
@@ -2869,6 +2873,48 @@ pub fn host_float_bits() -> u32 {
     resolve_host_float_bits(bits, HOST_NVIDIA.load(std::sync::atomic::Ordering::Relaxed))
 }
 
+/// Shared-memory position/primitive cache and unified epilogue for mesh-shader
+/// `SV_CullPrimitive` clip-space zero-area / frustum culling (`LARP_SUBPIXEL_CULL`).
+#[derive(Clone, Copy)]
+struct MeshCullLds {
+    /// `[vert_slots * 3 x f32]` in addrspace 3: `x, y, w` of each vertex's `SV_Position`.
+    pos: V,
+    /// `[prim_slots x i32]` in addrspace 3: `i0 | (i1 << 8) | (i2 << 16)`, or `-1` if culled.
+    prim: V,
+    vert_slots: u32,
+    prim_slots: u32,
+    /// Unified exit block where all threads synchronize and run clip-space culling.
+    epilogue: usize,
+}
+
+/// Parses `LARP_SUBPIXEL_CULL` (`0|off|false|no` disables; unset/empty/`1|on|true|yes` enables).
+pub(crate) fn parse_subpixel_cull(val: Option<&str>) -> bool {
+    !matches!(
+        val.map(str::trim),
+        Some(s)
+            if s.eq_ignore_ascii_case("0")
+                || s.eq_ignore_ascii_case("off")
+                || s.eq_ignore_ascii_case("false")
+                || s.eq_ignore_ascii_case("no")
+    )
+}
+
+/// Whether DXIL `SV_CullPrimitive` + zero-area / frustum culling is active for
+/// translated mesh shaders (`LARP_SUBPIXEL_CULL=1|0`, default ON).
+pub fn subpixel_cull() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_SUBPIXEL_CULL.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| parse_subpixel_cull(std::env::var("LARP_SUBPIXEL_CULL").ok().as_deref()))
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_SUBPIXEL_CULL: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
 #[cfg(test)]
 thread_local! {
     /// For tests on this thread: [`host_uses_wave32`] as if the host's widest wave were 32
@@ -3769,6 +3815,8 @@ impl<'a> Lower<'a> {
             mesh_shape: Default::default(),
             mesh_call: None,
             mesh_writes: Vec::new(),
+            mesh_cull_sig: None,
+            mesh_cull_lds: None,
             f16_sites: Default::default(),
             has_class_check,
         }
@@ -4494,6 +4542,7 @@ impl<'a> Lower<'a> {
         {
             return Err(unsupported(0, "a join made after the joins were filled"));
         }
+        self.emit_mesh_cull_epilogue();
         let mesh_shape = self.mesh_shape_now();
         if LANE_PAIRS.get() {
             self.s.pair_lanes(MEETING_MODE).map_err(|w| unsupported(0, w))?;
@@ -6730,7 +6779,8 @@ impl<'a> Lower<'a> {
         // the group that have not ended meet without it, as on the console).
         if ends && let Some(Term::Br(next)) = self.s.m.term(at) {
             let end = self.s.m.new_block();
-            self.s.m.terminate(end, Term::Ret);
+            let ret = self.mesh_ret_term();
+            self.s.m.terminate(end, ret);
             self.s.m.terminate(at, Term::CondBr(gone, end, next));
             let f = self.s.m.bool(false);
             let r = Gone { gone: f, live: t, leaves, stays, ended: true };
@@ -7256,9 +7306,42 @@ impl<'a> Lower<'a> {
             // refuse them here if one hangs.
             self.s.mesh = Some(mesh);
         }
+        // Opt-outable `SV_CullPrimitive` + clip-space zero-area / frustum culling
+        // (`LARP_SUBPIXEL_CULL`, default ON). Strictly preserves bit-exact `SV_Position`.
+        if subpixel_cull()
+            && let Some(sig_id) = self.s.add_cull_primitive()
+        {
+            self.mesh_cull_sig = Some(sig_id);
+            let has_pos = self.s.outputs.iter().any(|o| o.kind == 3);
+            let vert_slots = mesh.max_vertices.min(threads);
+            let prim_slots = mesh.max_primitives.min(threads);
+            let needed_dwords = vert_slots * 3 + prim_slots;
+            // D3D12 mesh shader TGSM limit: 28 KiB (7168 dwords).
+            const MESH_TGSM_LIMIT_DWORDS: u32 = 28 * 1024 / 4;
+            if has_pos
+                && vert_slots > 0
+                && prim_slots > 0
+                && vert_slots <= 256
+                && prim_slots <= 256
+                && self.s.lds_dwords + self.s.extra_lds_dwords + needed_dwords
+                    <= MESH_TGSM_LIMIT_DWORDS
+            {
+                let pos = self.s.alloc_extra_lds("cull_pos", vert_slots * 3, self.s.t.f32);
+                let prim = self.s.alloc_extra_lds("cull_prim", prim_slots, self.s.t.i32);
+                let epilogue = self.s.m.new_block();
+                self.mesh_cull_lds = Some(MeshCullLds {
+                    pos,
+                    prim,
+                    vert_slots,
+                    prim_slots,
+                    epilogue,
+                });
+            }
+        }
         // `LARP_MESH_EXACT=1` with a plan: the call and the culls go at the
         // plan's block exit, with the program's own counts (`mesh_counts_at`).
         if self.mesh_exact_live() {
+            self.mesh_cull_lds_init(threads);
             return Ok(());
         }
         let e = self.s.entry;
@@ -7271,10 +7354,193 @@ impl<'a> Lower<'a> {
             .op(e, "setMeshOutputCounts", Attr::NoUnwind, void, 168, &[v, p]);
         self.mesh_counted(e);
         self.mesh_pre_cull(mesh, p, false);
+        self.mesh_cull_lds_init(threads);
         if self.mesh_mode.counts() && self.mesh_plan.is_none() {
             self.mesh_fallback_group();
         }
         Ok(())
+    }
+
+    /// Initializes the `groupshared` culling caches in the prologue (`cull_prim[flat] = -1`
+    /// and `cull_pos[flat * 3 + 2] = 0.0`) so unwritten vertices/primitives never cause
+    /// false culls in the epilogue.
+    fn mesh_cull_lds_init(&mut self, threads: u32) {
+        let Some(cull) = self.mesh_cull_lds else {
+            return;
+        };
+        let flat = self.mesh_thread();
+        let prim_guard = (threads > cull.prim_slots).then(|| {
+            let lim = self.s.m.i32(cull.prim_slots);
+            self.s.m.cmp(self.cur, pred::IULT, flat, lim)
+        });
+        let at = self.begin_guarded(prim_guard);
+        let c = self.cur;
+        let neg1 = self.s.m.i32(u32::MAX);
+        let p_ptr = self.s.m.element(c, cull.prim, flat);
+        self.s.m.store(c, p_ptr, neg1);
+        self.end_guarded(at, &[]);
+
+        let vert_guard = (threads > cull.vert_slots).then(|| {
+            let lim = self.s.m.i32(cull.vert_slots);
+            self.s.m.cmp(self.cur, pred::IULT, flat, lim)
+        });
+        let at = self.begin_guarded(vert_guard);
+        let c = self.cur;
+        let k3 = self.s.m.i32(3);
+        let k2 = self.s.m.i32(2);
+        let base = self.s.m.bin(c, Bin::Mul, flat, k3);
+        let w_idx = self.s.m.bin(c, Bin::Add, base, k2);
+        let w_ptr = self.s.m.element(c, cull.pos, w_idx);
+        let f0 = self.s.m.f32(0);
+        self.s.m.store(c, w_ptr, f0);
+        self.end_guarded(at, &[]);
+    }
+
+    /// Terminator for shader exit blocks: branches to the unified mesh culling epilogue
+    /// when clip-space culling is active, else returns directly.
+    fn mesh_ret_term(&self) -> Term {
+        match self.mesh_cull_lds {
+            Some(cull) => Term::Br(cull.epilogue),
+            None => Term::Ret,
+        }
+    }
+
+    /// Emits the unified mesh-shader epilogue that synchronizes the threadgroup and culls
+    /// behind-camera, frustum-outside, and exact zero-area triangles via `SV_CullPrimitive`.
+    /// Never modifies `SV_Position` vertex outputs.
+    fn emit_mesh_cull_epilogue(&mut self) {
+        let (Some(cull), Some(sig_id)) = (self.mesh_cull_lds, self.mesh_cull_sig) else {
+            return;
+        };
+        let threads = self.s.threads.map(|t| t[0]).unwrap_or(u32::MAX);
+        self.cur = cull.epilogue;
+        // Group barrier + TGSM fence: every thread reaches `epilogue` via redirected `Term::Ret`.
+        let mode = self.s.m.i32(MEETING_MODE);
+        let void = self.s.t.void;
+        self.s
+            .op(self.cur, "barrier", Attr::NoDuplicate, void, 80, &[mode]);
+
+        let flat = self.mesh_thread();
+        let prim_guard = (threads > cull.prim_slots).then(|| {
+            let lim = self.s.m.i32(cull.prim_slots);
+            self.s.m.cmp(self.cur, pred::IULT, flat, lim)
+        });
+        let at_prim = self.begin_guarded(prim_guard);
+        let c = self.cur;
+        let p_ptr = self.s.m.element(c, cull.prim, flat);
+        let packed = self.s.m.load(c, p_ptr);
+        let z = self.s.m.i32(0);
+        let active = self.s.m.cmp(c, pred::SGE, packed, z);
+        let at_active = self.begin_guarded(Some(active));
+
+        let c = self.cur;
+        let mask8 = self.s.m.i32(0xff);
+        let k8 = self.s.m.i32(8);
+        let k16 = self.s.m.i32(16);
+        let i0 = self.s.m.bin(c, Bin::And, packed, mask8);
+        let s1 = self.s.m.bin(c, Bin::LShr, packed, k8);
+        let i1 = self.s.m.bin(c, Bin::And, s1, mask8);
+        let s2 = self.s.m.bin(c, Bin::LShr, packed, k16);
+        let i2 = self.s.m.bin(c, Bin::And, s2, mask8);
+
+        let k1 = self.s.m.i32(1);
+        let k2 = self.s.m.i32(2);
+        let k3 = self.s.m.i32(3);
+        let load_xyw = |s: &mut super::shader::Shader, vi: V| -> (V, V, V) {
+            let base = s.m.bin(c, Bin::Mul, vi, k3);
+            let idx_y = s.m.bin(c, Bin::Add, base, k1);
+            let idx_w = s.m.bin(c, Bin::Add, base, k2);
+            let px = s.m.element(c, cull.pos, base);
+            let py = s.m.element(c, cull.pos, idx_y);
+            let pw = s.m.element(c, cull.pos, idx_w);
+            (s.m.load(c, px), s.m.load(c, py), s.m.load(c, pw))
+        };
+        let (x0, y0, w0) = load_xyw(&mut self.s, i0);
+        let (x1, y1, w1) = load_xyw(&mut self.s, i1);
+        let (x2, y2, w2) = load_xyw(&mut self.s, i2);
+
+        let f0 = self.s.m.f32(0);
+        let f1 = self.s.m.f32(1.0f32.to_bits());
+
+        // 1. Completely behind camera: all w < 0.0 (ordered; false for NaN and unwritten 0.0).
+        let wn0 = self.s.m.cmp(c, pred::OLT, w0, f0);
+        let wn1 = self.s.m.cmp(c, pred::OLT, w1, f0);
+        let wn2 = self.s.m.cmp(c, pred::OLT, w2, f0);
+        let wn01 = self.s.m.bin(c, Bin::And, wn0, wn1);
+        let all_w_neg = self.s.m.bin(c, Bin::And, wn01, wn2);
+
+        // 2. All w > 0.0 (ordered; false for NaN and unwritten 0.0).
+        let wp0 = self.s.m.cmp(c, pred::OGT, w0, f0);
+        let wp1 = self.s.m.cmp(c, pred::OGT, w1, f0);
+        let wp2 = self.s.m.cmp(c, pred::OGT, w2, f0);
+        let wp01 = self.s.m.bin(c, Bin::And, wp0, wp1);
+        let all_w_pos = self.s.m.bin(c, Bin::And, wp01, wp2);
+
+        // 3. Clip-space X/Y frustum culling (exact in D3D12 when all w > 0).
+        let nw0 = self.s.m.bin(c, Bin::Sub, f0, w0);
+        let nw1 = self.s.m.bin(c, Bin::Sub, f0, w1);
+        let nw2 = self.s.m.bin(c, Bin::Sub, f0, w2);
+
+        let xl0 = self.s.m.cmp(c, pred::OLT, x0, nw0);
+        let xl1 = self.s.m.cmp(c, pred::OLT, x1, nw1);
+        let xl2 = self.s.m.cmp(c, pred::OLT, x2, nw2);
+        let xl01 = self.s.m.bin(c, Bin::And, xl0, xl1);
+        let out_l = self.s.m.bin(c, Bin::And, xl01, xl2);
+
+        let xr0 = self.s.m.cmp(c, pred::OGT, x0, w0);
+        let xr1 = self.s.m.cmp(c, pred::OGT, x1, w1);
+        let xr2 = self.s.m.cmp(c, pred::OGT, x2, w2);
+        let xr01 = self.s.m.bin(c, Bin::And, xr0, xr1);
+        let out_r = self.s.m.bin(c, Bin::And, xr01, xr2);
+
+        let yb0 = self.s.m.cmp(c, pred::OLT, y0, nw0);
+        let yb1 = self.s.m.cmp(c, pred::OLT, y1, nw1);
+        let yb2 = self.s.m.cmp(c, pred::OLT, y2, nw2);
+        let yb01 = self.s.m.bin(c, Bin::And, yb0, yb1);
+        let out_b = self.s.m.bin(c, Bin::And, yb01, yb2);
+
+        let yt0 = self.s.m.cmp(c, pred::OGT, y0, w0);
+        let yt1 = self.s.m.cmp(c, pred::OGT, y1, w1);
+        let yt2 = self.s.m.cmp(c, pred::OGT, y2, w2);
+        let yt01 = self.s.m.bin(c, Bin::And, yt0, yt1);
+        let out_t = self.s.m.bin(c, Bin::And, yt01, yt2);
+
+        let out_lr = self.s.m.bin(c, Bin::Or, out_l, out_r);
+        let out_bt = self.s.m.bin(c, Bin::Or, out_b, out_t);
+        let frustum_out = self.s.m.bin(c, Bin::Or, out_lr, out_bt);
+
+        // 4. Exact zero-area triangle in NDC (area2 <= 0.0, ordered so false for NaN).
+        let inv_w0 = self.s.m.bin(c, Bin::SDiv, f1, w0);
+        let inv_w1 = self.s.m.bin(c, Bin::SDiv, f1, w1);
+        let inv_w2 = self.s.m.bin(c, Bin::SDiv, f1, w2);
+        let nx0 = self.s.m.bin(c, Bin::Mul, x0, inv_w0);
+        let ny0 = self.s.m.bin(c, Bin::Mul, y0, inv_w0);
+        let nx1 = self.s.m.bin(c, Bin::Mul, x1, inv_w1);
+        let ny1 = self.s.m.bin(c, Bin::Mul, y1, inv_w1);
+        let nx2 = self.s.m.bin(c, Bin::Mul, x2, inv_w2);
+        let ny2 = self.s.m.bin(c, Bin::Mul, y2, inv_w2);
+        let e1x = self.s.m.bin(c, Bin::Sub, nx1, nx0);
+        let e1y = self.s.m.bin(c, Bin::Sub, ny1, ny0);
+        let e2x = self.s.m.bin(c, Bin::Sub, nx2, nx0);
+        let e2y = self.s.m.bin(c, Bin::Sub, ny2, ny0);
+        let p_a = self.s.m.bin(c, Bin::Mul, e1x, e2y);
+        let p_b = self.s.m.bin(c, Bin::Mul, e1y, e2x);
+        let cross = self.s.m.bin(c, Bin::Sub, p_a, p_b);
+        let f32t = self.s.t.f32;
+        let area2 = self.s.op(c, "unary.f32", Attr::ReadNone, f32t, 6, &[cross]);
+        let zero_area = self.s.m.cmp(c, pred::OLE, area2, f0);
+
+        let pos_cull = self.s.m.bin(c, Bin::Or, frustum_out, zero_area);
+        let pos_culled = self.s.m.bin(c, Bin::And, all_w_pos, pos_cull);
+        let geom_culled = self.s.m.bin(c, Bin::Or, all_w_neg, pos_culled);
+
+        let cull_i32 = self.s.m.cast(c, Cast::ZExt, geom_culled, self.s.t.i32);
+        self.s.store_cull_primitive(c, sig_id, flat, cull_i32);
+        self.mesh_wrote(1);
+
+        self.end_guarded(at_active, &[]);
+        self.end_guarded(at_prim, &[]);
+        self.s.m.terminate(self.cur, Term::Ret);
     }
 
     /// Mesh: the culls of every primitive of the declared count before any
@@ -7311,6 +7577,11 @@ impl<'a> Lower<'a> {
                 &[index, z, z, z],
             );
             self.mesh_wrote(2);
+            if let Some(sig_id) = self.mesh_cull_sig {
+                let one = self.s.m.i32(1);
+                self.s.store_cull_primitive(self.cur, sig_id, index, one);
+                self.mesh_wrote(1);
+            }
             self.end_guarded(at, &[]);
         }
     }
@@ -15393,6 +15664,31 @@ impl<'a> Lower<'a> {
             );
             if mesh {
                 self.mesh_wrote(u8::from(primitive));
+                if !primitive
+                    && matches!(e.target, Target::Position(0))
+                    && suffix == ".f32"
+                    && matches!(col, 0 | 1 | 3)
+                    && let Some(cull) = self.mesh_cull_lds
+                {
+                    let flat = self.mesh_thread();
+                    let comp_off = match col {
+                        0 => 0u32,
+                        1 => 1,
+                        3 => 2,
+                        _ => unreachable!(),
+                    };
+                    let c = self.cur;
+                    let k3 = self.s.m.i32(3);
+                    let base = self.s.m.bin(c, Bin::Mul, flat, k3);
+                    let idx = if comp_off == 0 {
+                        base
+                    } else {
+                        let off = self.s.m.i32(comp_off);
+                        self.s.m.bin(c, Bin::Add, base, off)
+                    };
+                    let ptr = self.s.m.element(c, cull.pos, idx);
+                    self.s.m.store(c, ptr, x);
+                }
             }
         }
         self.end_guarded(at, &[]);
@@ -15456,8 +15752,17 @@ impl<'a> Lower<'a> {
         }
         // `LARP_MESH_EXACT`: a primitive naming a vertex at or past the program's own vertex
         // count is culled (live), or counted (verify).
-        let culled = self.mesh_check_primitive(flat, culled, indices);
+        let mut culled = self.mesh_check_primitive(flat, culled, indices);
         let c = self.cur;
+        if self.mesh_cull_sig.is_some() {
+            // Degenerate index check: any repeated vertex index guarantees zero area.
+            let eq01 = self.s.m.cmp(c, pred::EQ, indices[0], indices[1]);
+            let eq12 = self.s.m.cmp(c, pred::EQ, indices[1], indices[2]);
+            let eq20 = self.s.m.cmp(c, pred::EQ, indices[2], indices[0]);
+            let degen = self.s.m.bin(c, Bin::Or, eq01, eq12);
+            let degen = self.s.m.bin(c, Bin::Or, degen, eq20);
+            culled = self.s.m.bin(c, Bin::Or, culled, degen);
+        }
         let mut args = vec![flat];
         for i in indices {
             args.push(self.s.m.select(c, culled, z, i));
@@ -15466,6 +15771,23 @@ impl<'a> Lower<'a> {
         self.s
             .op(c, "emitIndices", Attr::NoUnwind, void, 169, &args);
         self.mesh_wrote(2);
+        if let Some(sig_id) = self.mesh_cull_sig {
+            let cull_i32 = self.s.m.cast(c, Cast::ZExt, culled, self.s.t.i32);
+            self.s.store_cull_primitive(c, sig_id, flat, cull_i32);
+            self.mesh_wrote(1);
+            if let Some(cull) = self.mesh_cull_lds {
+                let k8 = self.s.m.i32(8);
+                let k16 = self.s.m.i32(16);
+                let p1 = self.s.m.bin(c, Bin::Shl, indices[1], k8);
+                let p2 = self.s.m.bin(c, Bin::Shl, indices[2], k16);
+                let p01 = self.s.m.bin(c, Bin::Or, indices[0], p1);
+                let packed_ok = self.s.m.bin(c, Bin::Or, p01, p2);
+                let neg1 = self.s.m.i32(u32::MAX);
+                let packed = self.s.m.select(c, culled, neg1, packed_ok);
+                let ptr = self.s.m.element(c, cull.prim, flat);
+                self.s.m.store(c, ptr, packed);
+            }
+        }
         self.end_guarded(at, &[]);
         Ok(())
     }
@@ -15633,7 +15955,7 @@ impl<'a> Lower<'a> {
                     self.s
                         .op(self.cur, "discard", Attr::NoUnwind, self.s.t.void, 82, &[t]);
                 }
-                Term::Ret
+                self.mesh_ret_term()
             }
             LaneExit::Indirect => return Err(unsupported(offset, "an indirect jump")),
         };
@@ -15711,7 +16033,8 @@ impl<'a> Lower<'a> {
             self.s
                 .op(a, "discard", Attr::NoUnwind, self.s.t.void, 82, &[t]);
         }
-        self.s.m.terminate(a, Term::Ret);
+        let ret = self.mesh_ret_term();
+        self.s.m.terminate(a, ret);
         self.abort = Some(a);
         a
     }
@@ -16586,7 +16909,7 @@ mod int_image_load_tests {
 
     /// Extract symbol and named-struct strings from a DXIL bitcode stream
     /// produced by `emit::bitcode::Module` (unabbreviated LLVM 3.7 records).
-    fn dxil_names(dxil: &[u8]) -> Vec<String> {
+    pub(super) fn dxil_names(dxil: &[u8]) -> Vec<String> {
         // Bitcode begins at the `BC\xc0\xde` magic inside the DXIL part.
         let start = dxil
             .windows(4)
@@ -16818,5 +17141,129 @@ mod user_zero_tests {
         assert!(user_zero_for(true, HwStage::Vs));
         assert!(!user_zero_for(true, HwStage::Cs));
         assert!(!user_zero_for(false, HwStage::Ps));
+    }
+}
+
+#[cfg(test)]
+mod subpixel_cull_tests {
+    use super::{TEST_SUBPIXEL_CULL, parse_subpixel_cull};
+    use crate::emit::container::SigElement;
+    use crate::native::{HwStage, MeshIo, NativeProgram, StageIo};
+    use crate::{io, ir, resource, structure};
+
+    fn exp_inst(target: u32, en: u32, done: bool, vsrc: [u32; 4]) -> [u32; 2] {
+        let w0 = (0x3Eu32 << 26)
+            | (u32::from(done) << 11)
+            | ((target & 0x3f) << 4)
+            | (en & 0xf);
+        let w1 = (vsrc[0] & 0xff)
+            | ((vsrc[1] & 0xff) << 8)
+            | ((vsrc[2] & 0xff) << 16)
+            | ((vsrc[3] & 0xff) << 24);
+        [w0, w1]
+    }
+
+    fn lower_minimal_mesh(cull_on: bool) -> Vec<u8> {
+        let mut words = vec![
+            0x7E02_0280, // v_mov_b32 v1, 0
+            0x7E04_02F2, // v_mov_b32 v2, 1.0
+        ];
+        // exp pos0 v1, v1, v1, v2 done
+        words.extend_from_slice(&exp_inst(12, 0xf, true, [1, 1, 1, 2]));
+        // exp prim v0, off, off, off
+        words.extend_from_slice(&exp_inst(20, 0x1, false, [0, 0, 0, 0]));
+        words.push(0xBF81_0000); // s_endpgm
+
+        let native = NativeProgram {
+            stage: HwStage::Ms,
+            wave64: false,
+            vgprs: 8,
+            layout: Vec::new(),
+            used: Vec::new(),
+            io: StageIo::Ms(MeshIo {
+                threads: 32,
+                max_vertices: 32,
+                max_primitives: 32,
+                topology: 2,
+                clip_cntl: 0,
+                lds_bytes: 0,
+                outputs: Vec::new(),
+            }),
+            code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+        };
+        let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+        let st = structure::structure(&p).expect("structure");
+        let res = resource::track(&p, &native.layout, native.stage, Some(&st))
+            .expect("resource::track");
+        let stage_io = io::raise(&p, &native).expect("io::raise");
+        let pos_el = SigElement {
+            name: "SV_Position".into(),
+            index: 0,
+            kind: 3,
+            comp: 9,
+            interp: 4,
+            row: Some(0),
+            col: 0,
+            cols: 4,
+            usage: 0xf,
+            half: false,
+        };
+        let prev = TEST_SUBPIXEL_CULL.replace(Some(cull_on));
+        let lowered = super::lower(&super::Parts {
+            native: &native,
+            p: &p,
+            st: &st,
+            io: &stage_io,
+            res: &res,
+            inputs: Vec::new(),
+            outputs: vec![pos_el],
+            prims: Vec::new(),
+            mesh_stride: 0,
+        });
+        TEST_SUBPIXEL_CULL.set(prev);
+        lowered.expect("lower mesh").dxil
+    }
+
+    #[test]
+    fn parse_subpixel_cull_defaults_on_and_honors_explicit_opt_out() {
+        assert!(parse_subpixel_cull(None));
+        assert!(parse_subpixel_cull(Some("")));
+        assert!(parse_subpixel_cull(Some("1")));
+        assert!(parse_subpixel_cull(Some("on")));
+        assert!(parse_subpixel_cull(Some("TRUE")));
+        assert!(parse_subpixel_cull(Some("yes")));
+        assert!(!parse_subpixel_cull(Some("0")));
+        assert!(!parse_subpixel_cull(Some("off")));
+        assert!(!parse_subpixel_cull(Some("False")));
+        assert!(!parse_subpixel_cull(Some("NO")));
+        assert!(!parse_subpixel_cull(Some(" 0 ")));
+    }
+
+    #[test]
+    fn lowered_mesh_emits_valid_sv_cull_primitive_and_epilogue_when_enabled() {
+        let mut dxil_on = lower_minimal_mesh(true);
+        let mut dxil_off = lower_minimal_mesh(false);
+
+        if let Ok(mut v) = super::super::validator::Validator::load(None) {
+            v.validate(&mut dxil_on)
+                .expect("DXIL validation failed for mesh with SV_CullPrimitive ON");
+            v.validate(&mut dxil_off)
+                .expect("DXIL validation failed for mesh with SV_CullPrimitive OFF");
+        }
+
+        assert!(
+            dxil_on.windows(b"SV_CullPrimitive".len()).any(|w| w == b"SV_CullPrimitive"),
+            "expected SV_CullPrimitive in PSG1/metadata when enabled"
+        );
+        assert!(
+            !dxil_off.windows(b"SV_CullPrimitive".len()).any(|w| w == b"SV_CullPrimitive"),
+            "expected no SV_CullPrimitive when opted out"
+        );
+        let names_on = super::int_image_load_tests::dxil_names(&dxil_on);
+        let names_off = super::int_image_load_tests::dxil_names(&dxil_off);
+        assert!(names_on.iter().any(|n| n == "dx.op.storePrimitiveOutput.i32"), "{names_on:?}");
+        assert!(names_on.iter().any(|n| n == "dx.op.barrier"), "{names_on:?}");
+        assert!(names_on.iter().any(|n| n == "dx.op.unary.f32"), "{names_on:?}");
+        assert!(!names_off.iter().any(|n| n == "dx.op.storePrimitiveOutput.i32"), "{names_off:?}");
     }
 }

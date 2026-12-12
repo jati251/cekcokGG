@@ -375,6 +375,9 @@ pub(crate) struct Shader {
     pub wave_size: Option<u32>,
     /// Thread-group shared memory, in dwords.
     pub lds_dwords: u32,
+    /// Additional thread-group shared memory allocated for translator-internal
+    /// arrays (e.g. mesh culling position/primitive caches), in dwords.
+    pub extra_lds_dwords: u32,
     lds: Option<V>,
     main: V,
     pub entry: usize,
@@ -461,6 +464,7 @@ impl Shader {
             threads: None,
             wave_size: None,
             lds_dwords: 0,
+            extra_lds_dwords: 0,
             lds: None,
             main,
             entry,
@@ -502,6 +506,64 @@ impl Shader {
         let g = self.m.global("lds", arr, 3);
         self.lds = Some(g);
         g
+    }
+
+    /// Allocates an additional thread-group shared array `[count x ty]` in address
+    /// space 3 for 4-byte elements (`i32` / `f32`), accounting for its size in
+    /// `PSV0` mesh shared-memory bytes.
+    pub fn alloc_extra_lds(&mut self, name: &str, count: u32, ty: Ty) -> V {
+        let arr = self.m.array(count, ty);
+        self.extra_lds_dwords += count;
+        self.m.global(name, arr, 3)
+    }
+
+    /// Declares `SV_CullPrimitive` as a per-primitive mesh output if it fits within
+    /// D3D12's 32 KiB mesh output budget (`MESH_OUTPUT_LIMIT`), returning its
+    /// primitive-signature element ID.
+    pub fn add_cull_primitive(&mut self) -> Option<u32> {
+        let mesh = self.mesh?;
+        if let Some(id) = self.prims.iter().position(|e| e.kind == 30) {
+            return Some(id as u32);
+        }
+        let next_bytes = container::mesh_output_bytes(
+            &self.outputs,
+            &self.prims,
+            mesh.max_vertices,
+            mesh.max_primitives,
+        ) + 4 * u64::from(mesh.max_primitives).next_multiple_of(32);
+        if next_bytes > container::MESH_OUTPUT_LIMIT {
+            return None;
+        }
+        let id = self.prims.len() as u32;
+        self.prims.push(SigElement {
+            name: "SV_CullPrimitive".into(),
+            index: 0,
+            kind: 30,
+            comp: 1,
+            interp: 1,
+            row: None,
+            col: 0,
+            cols: 1,
+            usage: 1,
+            half: false,
+        });
+        Some(id)
+    }
+
+    /// Emits `dx.op.storePrimitiveOutput.i32` for `SV_CullPrimitive` (`culled_i32` is 0 or 1).
+    pub fn store_cull_primitive(&mut self, block: usize, sig_id: u32, prim_index: V, culled_i32: V) {
+        let sig = self.m.i32(sig_id);
+        let row = self.m.i32(0);
+        let col = self.m.i8(0);
+        let void = self.t.void;
+        self.op(
+            block,
+            "storePrimitiveOutput.i32",
+            Attr::NoUnwind,
+            void,
+            172,
+            &[sig, row, col, culled_i32, prim_index],
+        );
     }
 
     /// Calls `dx.op.<name>` (class and overload) with `opcode` and `args`.
@@ -1235,7 +1297,9 @@ impl Shader {
             outputs: &self.outputs,
             prims: &self.prims,
             in_to_out: &in_to_out,
-            mesh: self.mesh.map(|m| (m, self.lds_dwords * 4)),
+            mesh: self
+                .mesh
+                .map(|m| (m, (self.lds_dwords + self.extra_lds_dwords) * 4)),
             geometry: self.geometry.map(|g| g.max_vertices),
             bindings: &bindings,
             threads: self.host_threads().unwrap_or_default(),
@@ -1746,5 +1810,101 @@ mod tests {
         assert_eq!(view, vec![2, 36, 1, 0, 0, 8]);
         let dxbc = s.finish();
         validate_if_available(&dxbc);
+    }
+
+    #[test]
+    fn mesh_shader_with_sv_cull_primitive_and_lds_validates() {
+        use crate::emit::bitcode::{Bin, Cast, pred};
+
+        let mut s = Shader::new(false);
+        s.threads = Some([32, 1, 1]);
+        s.mesh = Some(Mesh {
+            max_vertices: 32,
+            max_primitives: 32,
+            topology: 2,
+        });
+        s.outputs.push(sig_el("SV_Position", 0, 3, 4, 0, 4));
+        let cull_sig = s.add_cull_primitive().expect("SV_CullPrimitive fits");
+        assert_eq!(cull_sig, 0);
+        // Idempotent when called a second time.
+        assert_eq!(s.add_cull_primitive(), Some(0));
+
+        let pos_lds = s.alloc_extra_lds("cull_pos", 32 * 3, s.t.f32);
+        let prim_lds = s.alloc_extra_lds("cull_prim", 32, s.t.i32);
+        assert_eq!(s.extra_lds_dwords, 32 * 3 + 32);
+
+        let b = s.entry;
+        let void = s.t.void;
+        let i32t = s.t.i32;
+        let k3 = s.m.i32(3);
+        let k1 = s.m.i32(1);
+        let k0 = s.m.i32(0);
+        let k2 = s.m.i32(2);
+        let f0 = s.m.f32(0);
+        let f1 = s.m.f32(1.0f32.to_bits());
+
+        let flat = s.op(b, "flattenedThreadIdInGroup.i32", Attr::ReadNone, i32t, 96, &[]);
+        s.op(b, "setMeshOutputCounts", Attr::NoUnwind, void, 168, &[k3, k1]);
+
+        // Write vertex position and mirror into cull_pos LDS without altering SV_Position.
+        let v_sig = s.m.i32(0);
+        let row0 = s.m.i32(0);
+        for (col, val) in [(0u8, f0), (1, f0), (2, f0), (3, f1)] {
+            let c8 = s.m.i8(col);
+            s.op(
+                b,
+                "storeVertexOutput.f32",
+                Attr::NoUnwind,
+                void,
+                171,
+                &[v_sig, row0, c8, val, flat],
+            );
+        }
+        let base = s.m.bin(b, Bin::Mul, flat, k3);
+        let p_ptr = s.m.element(b, pos_lds, base);
+        s.m.store(b, p_ptr, f0);
+        let pr_ptr = s.m.element(b, prim_lds, flat);
+        s.m.store(b, pr_ptr, k0);
+
+        let mode = s.m.i32(1 | 8);
+        s.op(b, "barrier", Attr::NoDuplicate, void, 80, &[mode]);
+
+        // Emit primitive 0 with SV_CullPrimitive = 1 (culled).
+        let is_p0 = s.m.cmp(b, pred::EQ, flat, k0);
+        let p0_blk = s.m.new_block();
+        let end_blk = s.m.new_block();
+        s.m.terminate(b, Term::CondBr(is_p0, p0_blk, end_blk));
+
+        s.op(p0_blk, "emitIndices", Attr::NoUnwind, void, 169, &[k0, k0, k1, k2]);
+        let loaded = s.m.load(p0_blk, pr_ptr);
+        let is_zero = s.m.cmp(p0_blk, pred::EQ, loaded, k0);
+        let cull_i32 = s.m.cast(p0_blk, Cast::ZExt, is_zero, i32t);
+        s.store_cull_primitive(p0_blk, cull_sig, k0, cull_i32);
+        s.m.terminate(p0_blk, Term::Br(end_blk));
+        s.m.terminate(end_blk, Term::Ret);
+
+        // SV_CullPrimitive is unallocated (row = None), so viewIdState primitive count stays 0.
+        let (view, _) = s.view_id_state();
+        assert_eq!(view, vec![0, 4, 0]);
+        let dxbc = s.finish();
+        validate_if_available(&dxbc);
+    }
+
+    #[test]
+    fn add_cull_primitive_respects_32k_budget() {
+        let mut s = Shader::new(false);
+        s.threads = Some([128, 1, 1]);
+        s.mesh = Some(Mesh {
+            max_vertices: 256,
+            max_primitives: 256,
+            topology: 2,
+        });
+        // 8 float4 vertex outputs * 256 vertices * 4 bytes = 32,768 bytes (exact 32 KiB limit).
+        for row in 0..8 {
+            s.outputs.push(sig_el("TEXCOORD", row, 0, 2, row, 4));
+        }
+        // Adding SV_CullPrimitive would push output size to 32,768 + 1,024 > 32,768 -> refused.
+        assert_eq!(s.add_cull_primitive(), None);
+        assert!(s.prims.is_empty());
     }
 }
