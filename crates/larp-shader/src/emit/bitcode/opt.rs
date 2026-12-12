@@ -2239,6 +2239,7 @@ impl Module {
                         _,
                         Some(0),
                     ) => return Some(a),
+                    (Bin::Shl | Bin::LShr | Bin::AShr, Some(0), _) => return Some(a),
                     (Bin::Add | Bin::Or | Bin::Xor, Some(0), _) => return Some(b),
                     (Bin::Mul | Bin::UDiv, _, Some(1)) => return Some(a),
                     (Bin::Mul, Some(1), _) => return Some(b),
@@ -2353,22 +2354,73 @@ impl Module {
                         {
                             return Some(self.bool(op == Bin::Or));
                         }
-                        // Idempotent absorption: `a & (a & b) -> a & b`, `a | (a | b) -> a | b`.
+                        // Idempotent absorption: `a & (a & b) -> a & b`, `a | (a | b) -> a | b`,
+                        // and lattice absorption: `a & (a | b) -> a`, `a | (a & b) -> a`.
+                        let dual = if op == Bin::And { Bin::Or } else { Bin::And };
                         if let Some(&Op::Bin(op2, x, y)) = self.op_of(a)
-                            && op2 == op
                             && (x == b || y == b)
                         {
-                            return Some(a);
+                            if op2 == op {
+                                return Some(a);
+                            }
+                            if op2 == dual {
+                                return Some(b);
+                            }
                         }
                         if let Some(&Op::Bin(op2, x, y)) = self.op_of(b)
-                            && op2 == op
                             && (x == a || y == a)
                         {
-                            return Some(b);
+                            if op2 == op {
+                                return Some(b);
+                            }
+                            if op2 == dual {
+                                return Some(a);
+                            }
                         }
                     }
                     (Bin::Sub | Bin::Xor, _, _) if a == b => return Some(self.k(ty, bits, 0)),
+                    (Bin::Xor, _, _) => {
+                        // Self-cancellation: `(x ^ y) ^ y -> x`, `x ^ (x ^ y) -> y`.
+                        if let Some(&Op::Bin(Bin::Xor, x, y)) = self.op_of(a) {
+                            if x == b {
+                                return Some(y);
+                            }
+                            if y == b {
+                                return Some(x);
+                            }
+                        }
+                        if let Some(&Op::Bin(Bin::Xor, x, y)) = self.op_of(b) {
+                            if x == a {
+                                return Some(y);
+                            }
+                            if y == a {
+                                return Some(x);
+                            }
+                        }
+                    }
+                    (Bin::Sub, _, _) => {
+                        // Modular cancellation: `(x + y) - y -> x`, `(x + y) - x -> y`.
+                        if let Some(&Op::Bin(Bin::Add, x, y)) = self.op_of(a) {
+                            if y == b {
+                                return Some(x);
+                            }
+                            if x == b {
+                                return Some(y);
+                            }
+                        }
+                    }
                     (Bin::Add, None, None) => {
+                        // Modular cancellation: `(x - y) + y -> x`, `y + (x - y) -> x`.
+                        if let Some(&Op::Bin(Bin::Sub, x, y)) = self.op_of(a)
+                            && y == b
+                        {
+                            return Some(x);
+                        }
+                        if let Some(&Op::Bin(Bin::Sub, x, y)) = self.op_of(b)
+                            && y == a
+                        {
+                            return Some(x);
+                        }
                         if let (Some(x1), Some(x2)) =
                             (self.match_mbcnt_clamped_32(a), self.match_mbcnt_excess_32(b))
                             && x1 == x2
@@ -6509,6 +6561,28 @@ impl Module {
                     && args
                         .first()
                         .is_some_and(|&op| self.int_k(op) == Some((32, 118)))
+                    && let Some(&arg) = args.get(1)
+                    && is_u(arg)
+                {
+                    repl[id] = Some(arg);
+                    any_repl = true;
+                } else if name.starts_with("dx.op.waveReadLaneAt.")
+                    && args
+                        .first()
+                        .is_some_and(|&op| self.int_k(op) == Some((32, 117)))
+                    && let Some(&arg) = args.get(1)
+                    && matches!(arg, V::Const(_))
+                {
+                    repl[id] = Some(arg);
+                    any_repl = true;
+                } else if (name == "dx.op.waveAnyTrue"
+                    && args
+                        .first()
+                        .is_some_and(|&op| self.int_k(op) == Some((32, 113)))
+                    || name == "dx.op.waveAllTrue"
+                        && args
+                            .first()
+                            .is_some_and(|&op| self.int_k(op) == Some((32, 114))))
                     && let Some(&arg) = args.get(1)
                     && is_u(arg)
                 {
@@ -13193,5 +13267,111 @@ mod pr3145_tests {
             .any(|&id| matches!(&s.m.insts[id as usize].op, Op::Call(f, args) if s.m.funcs[*f as usize].name == "dx.op.unary.f32" && s.m.int_value(args[0]) == Some(7)));
         assert!(!has_binary_f32, "med3(x, 0.0, 1.0) should collapse all FMin/FMax calls");
         assert!(has_sat, "med3(x, 0.0, 1.0) should fold to Saturate(x)");
+    }
+
+    #[test]
+    fn folds_absorption_xor_add_sub_shift_zero_and_uniform_wave_ops() {
+        let mut s = crate::emit::shader::Shader::new(false);
+        let b = s.entry;
+        let ptr_a = s.m.global("in_a", s.t.i32, 3);
+        let ptr_b = s.m.global("in_b", s.t.i32, 3);
+        let a = s.m.load(b, ptr_a);
+        let bv = s.m.load(b, ptr_b);
+        let z = s.m.i32(0);
+        let k42 = s.m.i32(42);
+
+        // Shift-of-zero: 0 << a, 0 >>u a, 0 >>s a -> 0.
+        let shl0 = s.m.bin(b, Bin::Shl, z, a);
+        let lshr0 = s.m.bin(b, Bin::LShr, z, a);
+        let ashr0 = s.m.bin(b, Bin::AShr, z, a);
+        let shifts = s.m.bin(b, Bin::Or, shl0, lshr0);
+        let shifts = s.m.bin(b, Bin::Or, shifts, ashr0);
+
+        // Lattice absorption: a & (a | b) -> a, a | (a & b) -> a.
+        let or_ab = s.m.bin(b, Bin::Or, a, bv);
+        let abs_and = s.m.bin(b, Bin::And, a, or_ab);
+        let and_ab = s.m.bin(b, Bin::And, a, bv);
+        let abs_or = s.m.bin(b, Bin::Or, a, and_ab);
+
+        // Xor cancellation: (a ^ b) ^ b -> a.
+        let xor_ab = s.m.bin(b, Bin::Xor, a, bv);
+        let xor_cancel = s.m.bin(b, Bin::Xor, xor_ab, bv);
+
+        // Modular add/sub cancellation: (a + b) - b -> a, (a - b) + b -> a.
+        let add_ab = s.m.bin(b, Bin::Add, a, bv);
+        let sub_cancel = s.m.bin(b, Bin::Sub, add_ab, bv);
+        let sub_ab = s.m.bin(b, Bin::Sub, a, bv);
+        let add_cancel = s.m.bin(b, Bin::Add, sub_ab, bv);
+
+        // Uniform wave ops: waveReadLaneAt(42, lane) -> 42; waveAnyTrue(u) / waveAllTrue(u) -> u.
+        let lane = s.op(b, "waveGetLaneIndex", Attr::ReadOnly, s.t.i32, 111, &[]);
+        let rla_const = s.op(b, "waveReadLaneAt.i32", Attr::NoUnwind, s.t.i32, 117, &[k42, lane]);
+        let uni_val = s.op(b, "waveReadLaneFirst.i32", Attr::NoUnwind, s.t.i32, 118, &[a]);
+        let uni_cmp = s.m.cmp(b, pred::NE, uni_val, z);
+        let any_u = s.op(b, "waveAnyTrue", Attr::NoUnwind, s.t.i1, 113, &[uni_cmp]);
+        let all_u = s.op(b, "waveAllTrue", Attr::NoUnwind, s.t.i1, 114, &[uni_cmp]);
+        let any_u_i32 = s.m.cast(b, Cast::ZExt, any_u, s.t.i32);
+        let all_u_i32 = s.m.cast(b, Cast::ZExt, all_u, s.t.i32);
+
+        // Divergent waveAnyTrue(lane != 0) must stay intact.
+        let div_cmp = s.m.cmp(b, pred::NE, lane, z);
+        let any_div = s.op(b, "waveAnyTrue", Attr::NoUnwind, s.t.i1, 113, &[div_cmp]);
+        let any_div_i32 = s.m.cast(b, Cast::ZExt, any_div, s.t.i32);
+
+        let out = s.m.global("out", s.t.i32, 3);
+        for v in [
+            shifts,
+            abs_and,
+            abs_or,
+            xor_cancel,
+            sub_cancel,
+            add_cancel,
+            rla_const,
+            any_u_i32,
+            all_u_i32,
+            any_div_i32,
+        ] {
+            s.m.store(b, out, v);
+        }
+        s.m.terminate(b, Term::Ret);
+
+        s.m.optimise(DEAD | FOLD | REUSE);
+
+        let stored: Vec<V> = s.m.blocks[b]
+            .body
+            .iter()
+            .filter_map(|&id| match s.m.insts[id as usize].op {
+                Op::Store(p, v) if p == out => Some(v),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(stored.len(), 10);
+        assert_eq!(s.m.int_k(stored[0]), Some((32, 0)), "0 << / >> a should fold to 0");
+        assert_eq!(stored[1], a, "a & (a | b) should fold to a");
+        assert_eq!(stored[2], a, "a | (a & b) should fold to a");
+        assert_eq!(stored[3], a, "(a ^ b) ^ b should fold to a");
+        assert_eq!(stored[4], a, "(a + b) - b should fold to a");
+        assert_eq!(stored[5], a, "(a - b) + b should fold to a");
+        assert_eq!(s.m.int_k(stored[6]), Some((32, 42)), "waveReadLaneAt(const, lane) -> const");
+
+        let has_rla = s.m.blocks[b]
+            .body
+            .iter()
+            .any(|&id| matches!(&s.m.insts[id as usize].op, Op::Call(f, _) if s.m.funcs[*f as usize].name == "dx.op.waveReadLaneAt.i32"));
+        assert!(!has_rla, "constant waveReadLaneAt should be eliminated");
+
+        let wave_all_count = s.m.blocks[b]
+            .body
+            .iter()
+            .filter(|&&id| matches!(&s.m.insts[id as usize].op, Op::Call(f, _) if s.m.funcs[*f as usize].name == "dx.op.waveAllTrue"))
+            .count();
+        assert_eq!(wave_all_count, 0, "uniform waveAllTrue should be eliminated");
+
+        let wave_any_count = s.m.blocks[b]
+            .body
+            .iter()
+            .filter(|&&id| matches!(&s.m.insts[id as usize].op, Op::Call(f, _) if s.m.funcs[*f as usize].name == "dx.op.waveAnyTrue"))
+            .count();
+        assert_eq!(wave_any_count, 1, "only divergent waveAnyTrue should remain");
     }
 }

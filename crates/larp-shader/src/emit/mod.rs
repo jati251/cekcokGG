@@ -87,8 +87,8 @@
 //!   primitive maxima its own, triangles only, no wave size required. The
 //!   console numbers groups in x only: the draw path passes the title's
 //!   count as `DispatchMesh(x, 1, 1)`. Per-primitive outputs (`PSG1`) are
-//!   the console's, without `SV_PrimitiveID` and `SV_CullPrimitive` (the
-//!   console never exports them).
+//!   the console's, plus optional `SV_CullPrimitive` (`LARP_SUBPIXEL_CULL`,
+//!   default ON) for hardware primitive culling without altering `SV_Position`.
 //! * **Rectangle lists** ([`rect_list_gs`], `gs_6_6`): the console draws a
 //!   rectangle from three vertices; the host has no such topology. A
 //!   pipeline the title makes for rectangles (topology type 19) gets a
@@ -128,7 +128,10 @@ use crate::native::{HwStage, NativeProgram, RootType};
 use crate::{ShaderError, io, ir, resource, structure};
 
 pub use sampler::StaticSampler;
-pub use lower::{host_float_bits, host_max_wave, host_uses_wave32, set_host_max_wave, host_nvidia, set_host_nvidia};
+pub use lower::{
+    host_float_bits, host_max_wave, host_nvidia, host_uses_wave32, set_host_max_wave,
+    set_host_nvidia, subpixel_cull,
+};
 pub use rect::rect_list_gs;
 pub use shader::{
     BYTES_IN_HEAP, CONSTANTS_IN_HEAP, CONSTANTS_REACH, MEMORY_FAULTS, MEMORY_PAGES, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SHIFT_STRUCTURE, SLOT_SHIFTS, SLOT_STRIDES,
