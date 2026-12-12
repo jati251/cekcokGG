@@ -2609,7 +2609,10 @@ fn root_arg_skip_for(raw: Option<&str>, _pc_optimized: bool) -> bool {
 fn root_arg_skip() -> bool {
     static ENV: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
     let override_val = *ENV.get_or_init(|| parse_root_arg_skip_env(std::env::var("LARP_ROOT_ARG_SKIP").ok().as_deref()));
-    override_val.unwrap_or_else(crate::console::is_pc_optimized)
+    override_val.unwrap_or_else(|| {
+        crate::console::is_pc_optimized()
+            || matches!(crate::console::current(), crate::console::Console::SeriesX)
+    })
 }
 
 #[derive(Default)]

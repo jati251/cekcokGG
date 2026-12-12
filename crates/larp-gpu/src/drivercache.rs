@@ -55,7 +55,8 @@ fn parse_ram_trim(env_val: Option<&str>, default_on: bool) -> RamTrimMode {
 fn ram_trim_mode() -> RamTrimMode {
     static MODE: OnceLock<RamTrimMode> = OnceLock::new();
     *MODE.get_or_init(|| {
-        let default_on = crate::console::is_ultra_light() || crate::console::is_pascal_4gb();
+        let default_on = crate::console::is_pc_optimized()
+            || matches!(crate::console::current(), crate::console::Console::SeriesX);
         parse_ram_trim(std::env::var("LARP_RAM_TRIM").ok().as_deref(), default_on)
     })
 }
@@ -99,7 +100,8 @@ fn parse_switch(env_val: Option<&str>, pc_optimized: bool) -> Option<(u64, bool,
 fn switch() -> Option<(u64, bool, bool)> {
     let continuous = crate::console::is_pc_optimized()
         || crate::console::is_ultra_light()
-        || crate::console::is_pascal_4gb();
+        || crate::console::is_pascal_4gb()
+        || matches!(crate::console::current(), crate::console::Console::SeriesX);
     let base = parse_switch(
         std::env::var("LARP_DRIVER_CACHE_TRIM").ok().as_deref(),
         continuous,
