@@ -359,10 +359,10 @@ const RT_LITE_SOFT_DEFAULTS: &[(&str, &str)] = &[
 /// via `LARP_TURBO=0`). Imperceptible RAGE visual cuts that preserve RTGI,
 /// denoisers, and post-FX art direction.
 const TURBO_SOFT_DEFAULTS: &[(&str, &str)] = &[
-    // Draw-call & geometry culling surgery (slashes 7,200+ draws/frame).
-    ("small_cull_threshold", "4"),
-    ("lod_scale", "0.5"),
-    ("grass_lod", "0.25"),
+    // Draw-call & geometry culling surgery (cuts distant clutter without close road LOD seams).
+    ("small_cull_threshold", "2"),
+    ("lod_scale", "0.75"),
+    ("grass_lod", "0.5"),
     ("tree_quality", "low"),
     ("tree_tessellation_enabled", "off"),
     ("tessellation", "low"),
@@ -395,10 +395,9 @@ const TURBO_SOFT_DEFAULTS: &[(&str, &str)] = &[
     ("water_reflection_res_y", "128"),
     ("ssro_sample_count", "1"),
     ("map_msaa", "off"),
-    ("draw_scale", "70%"),
-    ("crowd_density", "65%"),
+    ("draw_scale", "85%"),
+    ("crowd_density", "75%"),
     ("traffic_density", "75%"),
-    ("upscaler_mode", "balanced"),
     ("deepsurface_quality", "low"),
     ("imposter_quality", "low"),
     ("decal_quality", "low"),
@@ -1844,8 +1843,8 @@ volumetrics_quality = high
         // Layer 3 Turbo soft defaults.
         assert_eq!(opt_by_key(&opts, "tree_tessellation_enabled").written(), Some(0.0));
         assert_eq!(opt_by_key(&opts, "shadow_grass_shadows").written(), Some(0.0));
-        assert_eq!(opt_by_key(&opts, "draw_scale").written(), Some(0.70));
-        assert_eq!(opt_by_key(&opts, "draw_scale").text(None), "default (70%)");
+        assert_eq!(opt_by_key(&opts, "draw_scale").written(), Some(0.85));
+        assert_eq!(opt_by_key(&opts, "draw_scale").text(None), "default (85%)");
         assert_eq!(opt_by_key(&opts, "volumetrics_quality").written(), Some(0.0));
         assert_eq!(opt_by_key(&opts, "hair_simulation_quality").written(), Some(0.0));
         assert_eq!(opt_by_key(&opts, "deepsurface_quality").written(), Some(0.0));
@@ -1887,7 +1886,7 @@ volumetrics_quality = high
             write(b, 0x518, Kind::F32, 1.0); // grass_lod
             write(b, 0x55c, Kind::F32, 0.0); // small_cull_threshold
             let scale = draw_scale_value(&opts);
-            assert_eq!(scale, Some(0.70));
+            assert_eq!(scale, Some(0.85));
             apply_opts_to_block(b, &mut opts, true, scale);
             apply_draw_scale(b, &opts, scale);
             assert_eq!(read(b, 0x5cc, Kind::Bool), 0.0);
@@ -1898,9 +1897,9 @@ volumetrics_quality = high
             assert_eq!(read(b, 0x5d0, Kind::I32), 0.0);
             assert_eq!(read(b, 0x500, Kind::I32), 0.0);
             assert_eq!(read(b, 0x4c0, Kind::I32), 0.0);
-            assert!((read(b, 0x524, Kind::F32) - 0.50).abs() < 1e-4);
-            assert!((read(b, 0x518, Kind::F32) - 0.25).abs() < 1e-4);
-            assert!((read(b, 0x55c, Kind::F32) - 4.0).abs() < 1e-4);
+            assert!((read(b, 0x524, Kind::F32) - 0.75).abs() < 1e-4);
+            assert!((read(b, 0x518, Kind::F32) - 0.50).abs() < 1e-4);
+            assert!((read(b, 0x55c, Kind::F32) - 2.0).abs() < 1e-4);
         }
 
         // Verify explicit LARP_DRAW_SCALE=100% env override wins over Turbo's 85% soft default.
