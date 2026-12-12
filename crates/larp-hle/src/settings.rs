@@ -231,6 +231,12 @@ fn env(s: &Setting) -> Option<(String, f64)> {
                 _ => None,
             }
         }
+        Target::PerformanceProfile => match text.trim().to_ascii_lowercase().as_str() {
+            "0" | "low-end" | "lowend" | "low" | "ultra-light" | "potato" => Some(0.0),
+            "1" | "balanced" | "med" | "medium" => Some(1.0),
+            "2" | "high" | "ultra" => Some(2.0),
+            _ => None,
+        },
         Target::DisplayMode => match text.trim().to_ascii_lowercase().as_str() {
             "windowed" | "window" | "0" => Some(0.0),
             "borderless" | "borderless-fullscreen" | "borderless_fullscreen" | "fullscreen" | "exclusive" | "1" => {
@@ -289,6 +295,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::Hdr => larp_gpu::hdr::ask_hdr(value.is_some_and(|v| v >= 0.5)),
         Target::CrowdDensity => crate::population::set_crowd(value.map(|v| v as f32)),
         Target::TrafficDensity => crate::population::set_traffic(value.map(|v| v as f32)),
+        Target::PerformanceProfile => {}
         Target::Field { .. } | Target::OutputSize { .. } | Target::DrawScale => {}
     }
 }
@@ -310,6 +317,7 @@ fn ours_status(target: Target) -> String {
         Target::TrafficDensity => crate::population::traffic_status(),
         Target::FirstPerson
         | Target::SkipIntro
+        | Target::PerformanceProfile
         | Target::ScreenEffect(_)
         | Target::DrawScale
         | Target::Field { .. }
@@ -574,6 +582,47 @@ const ULTRA_LIGHT_SOFT_DEFAULTS: &[(&str, &str)] = &[
     ("water_reflection_res_y", "128"),
 ];
 
+/// Balanced soft defaults (`performance_profile = balanced` in `settings.ini`
+/// or F10 Picture tab): smooth 60+ FPS with crisp visuals & higher density.
+const BALANCED_SOFT_DEFAULTS: &[(&str, &str)] = &[
+    ("upscaler", "dlss"),
+    ("upscaler_mode", "performance"),
+    ("upscaler_sharpening", "0.4"),
+    ("frame_generator", "dlss"),
+    ("async_compute_enabled", "on"),
+    ("vrs_enabled", "on"),
+    ("draw_scale", "85%"),
+    ("lod_scale", "0.75"),
+    ("grass_lod", "0.5"),
+    ("small_cull_threshold", "2"),
+    ("crowd_density", "75%"),
+    ("traffic_density", "75%"),
+    ("volumetrics_quality", "low"),
+    ("volumetrics_lighting_quality", "low"),
+    ("volumetrics_raymarch_resolution_unclamped", "off"),
+    ("rt_lod_light_shadows", "off"),
+    ("rt_dynamic_shadows", "off"),
+    ("reflection_quality", "low"),
+    ("global_illumination_quality", "low"),
+    ("motion_blur", "off"),
+];
+
+/// High-fidelity soft defaults (`performance_profile = high` in `settings.ini`
+/// or F10 Picture tab): visual priority while keeping pc-optimized stability.
+const HIGH_SOFT_DEFAULTS: &[(&str, &str)] = &[
+    ("upscaler", "dlss"),
+    ("upscaler_mode", "quality"),
+    ("upscaler_sharpening", "0.2"),
+    ("frame_generator", "dlss"),
+    ("async_compute_enabled", "on"),
+    ("vrs_enabled", "on"),
+    ("draw_scale", "100%"),
+    ("lod_scale", "1.0"),
+    ("grass_lod", "0.8"),
+    ("crowd_density", "100%"),
+    ("traffic_density", "100%"),
+];
+
 /// Keys actively taking effect from each soft-default layer (not overridden by
 /// an explicit `settings.ini` choice or `LARP_*` environment variable).
 struct SoftDefaultsApplied {
@@ -609,6 +658,11 @@ fn apply_soft_defaults(
     ultra_light: bool,
     pascal_4gb: bool,
 ) -> SoftDefaultsApplied {
+    let profile_choice = opts
+        .iter()
+        .find(|o| o.def.target == Target::PerformanceProfile)
+        .and_then(|o| o.env.as_ref().map(|e| e.1 as usize).or(o.wanted))
+        .unwrap_or(0);
     let mut pc_opt_applied = Vec::new();
     let mut rt_lite_applied = Vec::new();
     let mut turbo_applied = Vec::new();
@@ -634,20 +688,33 @@ fn apply_soft_defaults(
     if (pc_optimized || turbo || handheld || ultra_light || pascal_4gb) && rage_tuning {
         apply_layer(PC_OPT_SOFT_DEFAULTS, &mut pc_opt_applied);
     }
-    if rt_lite {
-        apply_layer(RT_LITE_SOFT_DEFAULTS, &mut rt_lite_applied);
-    }
-    if turbo {
-        apply_layer(TURBO_SOFT_DEFAULTS, &mut turbo_applied);
-    }
-    if handheld {
-        apply_layer(HANDHELD_SOFT_DEFAULTS, &mut handheld_applied);
-    }
-    if ultra_light && !pascal_4gb {
-        apply_layer(ULTRA_LIGHT_SOFT_DEFAULTS, &mut ultra_light_applied);
-    }
-    if pascal_4gb {
-        apply_layer(PASCAL_4GB_SOFT_DEFAULTS, &mut pascal_4gb_applied);
+    match profile_choice {
+        1 => {
+            // Balanced: smooth 60+ FPS without extreme low-end cuts.
+            apply_layer(BALANCED_SOFT_DEFAULTS, &mut ultra_light_applied);
+        }
+        2 => {
+            // High: visual priority with stability fixes only.
+            apply_layer(HIGH_SOFT_DEFAULTS, &mut ultra_light_applied);
+        }
+        _ => {
+            // Low-End (0, default): brutal super-diet lightweight for potato PCs.
+            if rt_lite {
+                apply_layer(RT_LITE_SOFT_DEFAULTS, &mut rt_lite_applied);
+            }
+            if turbo {
+                apply_layer(TURBO_SOFT_DEFAULTS, &mut turbo_applied);
+            }
+            if handheld {
+                apply_layer(HANDHELD_SOFT_DEFAULTS, &mut handheld_applied);
+            }
+            if ultra_light && !pascal_4gb {
+                apply_layer(ULTRA_LIGHT_SOFT_DEFAULTS, &mut ultra_light_applied);
+            }
+            if pascal_4gb {
+                apply_layer(PASCAL_4GB_SOFT_DEFAULTS, &mut pascal_4gb_applied);
+            }
+        }
     }
     SoftDefaultsApplied {
         pc_opt: pc_opt_applied,
@@ -1143,7 +1210,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::DrawScale
             | Target::CrowdDensity
             | Target::TrafficDensity
-            | Target::SkipIntro => None,
+            | Target::SkipIntro
+            | Target::PerformanceProfile => None,
         }
     }
 }
@@ -1179,7 +1247,8 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::DrawScale
             | Target::CrowdDensity
             | Target::TrafficDensity
-            | Target::SkipIntro => {}
+            | Target::SkipIntro
+            | Target::PerformanceProfile => {}
         }
     }
 }
@@ -2380,5 +2449,26 @@ shadow_long_shadows = on
         assert_eq!(opt_by_key(&opts, "rt_lod_light_shadows").written(), Some(0.0));
         assert_eq!(opt_by_key(&opts, "rt_dynamic_shadows").written(), Some(0.0));
         assert_eq!(opt_by_key(&opts, "volumetrics_quality").written(), Some(0.0));
+    }
+
+    #[test]
+    fn performance_profile_switches_between_low_end_balanced_and_high() {
+        let low = file::File::parse("performance_profile = low-end\n");
+        let (opts_low, _) = build_opts_full(&low, Path::new("settings.ini"), |_| None, true, true, true, true, false, true, false);
+        assert_eq!(opt_by_key(&opts_low, "crowd_density").written(), Some(0.65));
+        assert_eq!(opt_by_key(&opts_low, "upscaler_sharpening").written(), Some(0.6));
+
+        let bal = file::File::parse("performance_profile = balanced\n");
+        let (opts_bal, _) = build_opts_full(&bal, Path::new("settings.ini"), |_| None, true, true, true, true, false, true, false);
+        assert_eq!(opt_by_key(&opts_bal, "draw_scale").written(), Some(0.85));
+        assert_eq!(opt_by_key(&opts_bal, "crowd_density").written(), Some(0.75));
+        assert_eq!(opt_by_key(&opts_bal, "upscaler_sharpening").written(), Some(0.4));
+
+        let high = file::File::parse("performance_profile = high\n");
+        let (opts_high, _) = build_opts_full(&high, Path::new("settings.ini"), |_| None, true, true, true, true, false, true, false);
+        assert_eq!(opt_by_key(&opts_high, "draw_scale").written(), Some(1.0));
+        assert_eq!(opt_by_key(&opts_high, "crowd_density").written(), Some(1.0));
+        assert_eq!(opt_by_key(&opts_high, "upscaler_mode").written(), Some(2.0 / 3.0));
+        assert_eq!(opt_by_key(&opts_high, "upscaler_sharpening").written(), Some(0.2));
     }
 }

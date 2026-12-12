@@ -73,15 +73,14 @@ const pairChoices = (...values: string[]): [string, string][] => values.map(v =>
 export const launchFields: LaunchFieldMeta[] = [
   {
     key: 'console',
-    label: 'Console Profile',
+    label: 'Performance Profile',
     description:
-      'PC-Optimized uses Series S base + adaptive CPU/VRAM shield + Dynamic VRS+ + auto texture relief while preserving original RTGI visuals. Handheld 1080p: 1080p output + Intel XeSS Performance + XeSS-FG 2× + 16 GB UMA memory diet + ChronoRT + extreme RAGE cuts for MSI Claw / handhelds. Series S uses less VRAM; Series X uses higher console presets.',
+      'Low-End (Default): brutal RAGE 9 diet + ChronoRTGI-only (auto-Zero-DXR on GTX 1050 Ti / <=4.5 GB VRAM) for maximum FPS on potato PCs. Balanced: smooth 60+ FPS with higher density. High: visual priority with stability fixes.',
     control: 'select',
     choices: [
-      ['pc-optimized', 'PC-Optimized (cekcokGG)'],
-      ['handheld', 'Handheld 1080p (MSI Claw / Intel Arc UMA)'],
-      ['series-s', 'Series S'],
-      ['series-x', 'Series X'],
+      ['low-end', 'Low-End (Default · Super Diet Potato PC)'],
+      ['balanced', 'Balanced (Smooth 60+ FPS)'],
+      ['high', 'High (Visual Priority)'],
     ],
   },
   {

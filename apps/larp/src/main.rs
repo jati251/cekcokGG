@@ -138,7 +138,7 @@ enum Command {
         /// Actually start the title. Without it, stop after binding.
         #[arg(long)]
         execute: bool,
-        /// The console model or profile the title sees (ultra-light [default], pc-optimized, handheld, pascal-4gb, series-s, series-x).
+        /// The console model or profile the title sees (low-end / ultra-light [default], balanced / pc-optimized, high / series-x, handheld, pascal-4gb, series-s).
         #[arg(long, value_enum, default_value_t = Console::UltraLight)]
         console: Console,
         /// Target in MB for lowering texture and geometry category budgets,
@@ -174,13 +174,15 @@ enum Unimplemented {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum Console {
+    #[value(alias = "high")]
     SeriesX,
     SeriesS,
+    #[value(alias = "balanced")]
     PcOptimized,
     Handheld,
     #[value(name = "pascal-4gb")]
     Pascal4Gb,
-    #[value(name = "ultra-light")]
+    #[value(name = "ultra-light", alias = "low-end")]
     UltraLight,
 }
 
@@ -336,5 +338,18 @@ mod tests {
             panic!("expected Run subcommand");
         };
         assert_eq!(console, Console::UltraLight);
+
+        for (flag, expected) in [
+            ("low-end", Console::UltraLight),
+            ("balanced", Console::PcOptimized),
+            ("high", Console::SeriesX),
+        ] {
+            let cli = Cli::try_parse_from(["cekcokgg", "run", "game.exe", "--console", flag])
+                .expect("profile alias should be accepted");
+            let Command::Run { console, .. } = cli.command else {
+                panic!("expected Run subcommand");
+            };
+            assert_eq!(console, expected);
+        }
     }
 }

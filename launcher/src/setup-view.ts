@@ -9,9 +9,9 @@ export function recommendedPreset(hardware: Hardware | undefined): { console: st
   const sharedGb = (hardware.sharedVramBytes ?? 0) / 2 ** 30
   const isIntel = hardware.vendorId === 0x8086
   const isUma = Boolean(hardware.isUma) || (vramGb < 2 && sharedGb >= 2) || (vramGb > 0 && vramGb < 4 && isIntel)
-  if (isUma || (vramGb > 0 && vramGb < 4)) return { console: 'handheld', texture: '2 levels down' }
+  if (isUma || (vramGb > 0 && vramGb <= 4.5)) return { console: 'low-end', texture: '2 levels down' }
   if (vramGb <= 0) return null
-  if (vramGb < 11) return { console: 'pc-optimized', texture: 'default' }
+  if (vramGb < 11) return { console: 'low-end', texture: 'default' }
   return null
 }
 

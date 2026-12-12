@@ -79,7 +79,7 @@ pub struct LaunchOptions {
 impl Default for LaunchOptions {
     fn default() -> Self {
         Self {
-            console: "pc-optimized".into(),
+            console: "low-end".into(),
             resolution: DEFAULT.into(),
             skip_intro: true,
             stream_budget: None,
@@ -280,7 +280,15 @@ impl Config {
         ensure!(
             matches!(
                 options.console.as_str(),
-                "pc-optimized" | "handheld" | "series-s" | "series-x"
+                "low-end"
+                    | "balanced"
+                    | "high"
+                    | "ultra-light"
+                    | "pascal-4gb"
+                    | "pc-optimized"
+                    | "handheld"
+                    | "series-s"
+                    | "series-x"
             ),
             "Choose a console"
         );
@@ -597,12 +605,22 @@ mod tests {
     #[test]
     fn defaults_and_validates_pc_optimized_and_auto_workers() {
         let mut config = Config::default();
-        assert_eq!(config.launch.console, "pc-optimized");
+        assert_eq!(config.launch.console, "low-end");
         assert_eq!(config.launch.subrender_workers, 0);
         assert!(!config.launch.chrono_rt);
         config.validate().unwrap();
 
-        for profile in ["pc-optimized", "handheld", "series-s", "series-x"] {
+        for profile in [
+            "low-end",
+            "balanced",
+            "high",
+            "ultra-light",
+            "pascal-4gb",
+            "pc-optimized",
+            "handheld",
+            "series-s",
+            "series-x",
+        ] {
             config.launch.console = profile.into();
             config.validate().unwrap();
         }
@@ -611,7 +629,7 @@ mod tests {
             config.validate().unwrap_err().to_string(),
             "Choose a console"
         );
-        config.launch.console = "pc-optimized".into();
+        config.launch.console = "low-end".into();
 
         for workers in [0, 5, 6, 7, 8] {
             config.launch.subrender_workers = workers;

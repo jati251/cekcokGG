@@ -75,6 +75,8 @@ pub enum Target {
     TrafficDensity,
     /// Skips non-looping startup intro Bink movies (`larp_hle::modules::bink`).
     SkipIntro,
+    /// Super-lightweight preset profile (`low-end` [default], `balanced`, `high`).
+    PerformanceProfile,
 }
 
 impl Target {
@@ -99,6 +101,7 @@ impl Target {
             Target::Hdr => Some("off"),
             Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity => Some("100%"),
             Target::SkipIntro => Some("off"),
+            Target::PerformanceProfile => Some("low-end"),
         }
     }
 
@@ -122,7 +125,8 @@ impl Target {
             | Target::Hdr
             | Target::CrowdDensity
             | Target::TrafficDensity
-            | Target::SkipIntro => false,
+            | Target::SkipIntro
+            | Target::PerformanceProfile => false,
         }
     }
 }
@@ -412,6 +416,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("20", 20.0), c("30", 30.0), c("40", 40.0), c("60", 60.0), c("120", 120.0), c("240", 240.0)],
         when: When::Now,
         env: Some("LARP_FRAME_RATE"),
+    },
+    Setting {
+        key: "performance_profile",
+        page: Page::Picture,
+        label: "Performance profile",
+        about: "Brutal RAGE 9 diet preset: low-end (default, potato PC / max FPS), balanced (smooth 60+ FPS), or high (visual priority).",
+        target: Target::PerformanceProfile,
+        choices: &[c("low-end", 0.0), c("balanced", 1.0), c("high", 2.0)],
+        when: When::Start("re-applies all profile soft defaults on next start"),
+        env: Some("LARP_PROFILE"),
     },
     Setting {
         key: "upscaler",

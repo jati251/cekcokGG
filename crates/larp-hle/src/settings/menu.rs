@@ -688,21 +688,18 @@ fn right_span(text: String, tone: Tone) -> Span {
 
 fn active_profile_header() -> (String, String) {
     let profile = match larp_gpu::console::current() {
-        larp_gpu::console::Console::UltraLight => "Ultra-Light",
-        larp_gpu::console::Console::PcOptimized => "PC-Opt",
+        larp_gpu::console::Console::UltraLight => "Low-End",
+        larp_gpu::console::Console::PcOptimized => "Balanced",
         larp_gpu::console::Console::Handheld => "Handheld",
-        larp_gpu::console::Console::Pascal4Gb => "Pascal 4GB",
+        larp_gpu::console::Console::Pascal4Gb => "Pascal4G",
         larp_gpu::console::Console::SeriesS => "Series S",
-        larp_gpu::console::Console::SeriesX => "Series X",
+        larp_gpu::console::Console::SeriesX => "High",
     };
     let mut flags: Vec<&str> = Vec::new();
     if larp_gpu::console::is_pascal_4gb() {
-        flags.push("Zero-DXR");
+        flags.push("ZeroDXR");
     } else if larp_gpu::console::is_ultra_light() {
-        flags.push("RAGE-Diet");
-    }
-    if larp_gpu::console::is_turbo() {
-        flags.push("TURBO");
+        flags.push("Diet");
     }
     if larp_gpu::rt::is_rt_lite() {
         flags.push("RT-Lite");
@@ -912,7 +909,13 @@ fn show(s: &State) {
             sub.push(span(10, &profile, Tone::Heading));
             if !flags.is_empty() {
                 let col = 10 + profile.chars().count() as u16 + 1;
-                sub.push(span(col, format!("· {flags}"), Tone::Value));
+                let badge = scroll_badge(at, top, list.len());
+                let max_len = (COLUMNS.saturating_sub(badge.chars().count() as u16 + 3)).saturating_sub(col) as usize;
+                let text = format!("· {flags}");
+                let clipped: String = text.chars().take(max_len).collect();
+                if !clipped.is_empty() {
+                    sub.push(span(col, clipped, Tone::Value));
+                }
             }
         }
         Page::Untested => {

@@ -27,10 +27,15 @@ export const TITLE_CASE: Values = {
   high: 'High',
   ultra: 'Ultra',
   full: 'Full',
-  'pc-optimized': 'PC-Optimized (cekcokGG)',
+  'low-end': 'Low-End (Default · Super Diet Potato PC)',
+  balanced: 'Balanced (Smooth 60+ FPS)',
+  high: 'High (Visual Priority)',
+  'ultra-light': 'Low-End (Ultra-Light)',
+  'pascal-4gb': 'Low-End (Pascal 4GB)',
+  'pc-optimized': 'Balanced (PC-Optimized)',
   handheld: 'Handheld 1080p (MSI Claw / Intel Arc UMA)',
   'series-s': 'Series S',
-  'series-x': 'Series X',
+  'series-x': 'High (Series X)',
 }
 
 export function el<T extends HTMLElement = HTMLElement>(id: string): T | null {
