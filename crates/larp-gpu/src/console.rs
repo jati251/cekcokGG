@@ -191,6 +191,37 @@ pub fn is_half_rate_rt() -> bool {
     enabled
 }
 
+/// Pure helper resolving Zero-RT Lightweight mode (`LARP_NO_RT_LIGHTWEIGHT`).
+pub fn parse_no_rt_lightweight(raw: Option<&str>, default_on: bool) -> bool {
+    parse_turbo_env(raw).unwrap_or(default_on)
+}
+
+/// Zero-RT Super-Lightweight experimental mode (`LARP_NO_RT_LIGHTWEIGHT`, default ON on
+/// `exp/no-rt-lightweight`, opt-out via `LARP_NO_RT_LIGHTWEIGHT=0`):
+/// skips host BLAS/TLAS builds & sparse RT positions pool (~1 MiB RT VRAM instead of 240+ MiB)
+/// and substitutes 24 heavy RT compute shaders (Shadows, Reflections, ScreenProbes GI, Particle
+/// Collision) with zero-ray clean-miss compute shaders.
+pub fn is_no_rt_lightweight() -> bool {
+    static NO_RT_ENV: OnceLock<Option<bool>> = OnceLock::new();
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    let env_override = *NO_RT_ENV.get_or_init(|| {
+        parse_turbo_env(std::env::var("LARP_NO_RT_LIGHTWEIGHT").ok().as_deref())
+    });
+    let enabled = env_override.unwrap_or(true);
+    if enabled && !LOGGED.swap(true, Ordering::Relaxed) {
+        let via = if env_override == Some(true) {
+            "LARP_NO_RT_LIGHTWEIGHT"
+        } else {
+            "exp/no-rt-lightweight default"
+        };
+        tracing::info!(
+            via,
+            "console: Zero-RT Lightweight mode enabled (0-ray shadows/reflections/GI + BVH/TLAS skip, ~1 MiB RT VRAM)"
+        );
+    }
+    enabled
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

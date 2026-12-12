@@ -955,13 +955,10 @@ fn parse_interleaved_phases_env(raw: Option<&str>) -> Option<InterleavedPhasesMo
     }
 }
 
-fn resolve_interleaved_phases(raw: Option<&str>, pc_optimized: bool, handheld: bool) -> InterleavedPhasesMode {
-    let default = if pc_optimized || handheld {
-        InterleavedPhasesMode::PersistentOnly
-    } else {
-        InterleavedPhasesMode::Off
-    };
-    parse_interleaved_phases_env(raw).unwrap_or(default)
+fn resolve_interleaved_phases(raw: Option<&str>, _pc_optimized: bool, _handheld: bool) -> InterleavedPhasesMode {
+    // Default OFF: interleaving PHASE_REFLECTION_MAP (18) at 30 Hz causes car headlight/taillight
+    // disco flicker at night. Kept opt-in via LARP_INTERLEAVED_PHASES=safe|1.
+    parse_interleaved_phases_env(raw).unwrap_or(InterleavedPhasesMode::Off)
 }
 
 fn interleaved_phases_mode() -> InterleavedPhasesMode {
@@ -3049,12 +3046,12 @@ mod backbuffer_budget_tests {
             PHASE_HAIR_CASCADE, PHASE_REFLECTION_MAP, resolve_interleaved_phases, should_skip_interleaved_phase,
         };
 
-        // Auto / unset: PersistentOnly (envmap 18 only) on pc-optimized or handheld, Off on stock.
+        // Auto / unset: default Off across all profiles to prevent car-light reflection flicker.
         for auto in [None, Some(""), Some("auto"), Some("AUTO"), Some("invalid")] {
             assert_eq!(resolve_interleaved_phases(auto, false, false), InterleavedPhasesMode::Off);
-            assert_eq!(resolve_interleaved_phases(auto, true, false), InterleavedPhasesMode::PersistentOnly);
-            assert_eq!(resolve_interleaved_phases(auto, false, true), InterleavedPhasesMode::PersistentOnly);
-            assert_eq!(resolve_interleaved_phases(auto, true, true), InterleavedPhasesMode::PersistentOnly);
+            assert_eq!(resolve_interleaved_phases(auto, true, false), InterleavedPhasesMode::Off);
+            assert_eq!(resolve_interleaved_phases(auto, false, true), InterleavedPhasesMode::Off);
+            assert_eq!(resolve_interleaved_phases(auto, true, true), InterleavedPhasesMode::Off);
         }
         // Explicit opt-out disables everywhere.
         for off in ["0", "off", "OFF", "false", "no"] {
