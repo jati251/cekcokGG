@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.2 — Audio Sync & Dropout Fix, Crisp Moving Asphalt & Ultra-Light Polish
+
+> **cekcokGG v0.4.2** fixes audio dropouts/desync under `LARP_AUDIO_LITE` and eliminates moving asphalt pixelation in `ultra-light` with **0% shader-cache invalidation**.
+
+- **Audio Sync & Dropout Fix (`crates/larp-hle/src/modules/apu.rs`):** Expanded `LARP_AUDIO_LITE` APU Opus decoder worker cap (`apu_threads_for`) from `1` single thread to `2–3` high-priority decoder threads (`2` on `<= 8` CPUs, `3` on `> 8` CPUs), preventing concurrent Opus streams (dialogue, radio, engine, SFX) from serializing and falling behind while keeping the synchronous convolution reverb DSP bypass in `dsp.rs`.
+- **Crisp Moving Asphalt & Road Surfaces (`crates/larp-gpu/src/vrs.rs`, `crates/larp-hle/src/settings.rs`):** Disabled motion-coarse VRS and restored `100%` `draw_scale` + `medium` `deepsurface` in `ultra-light` to eliminate road/asphalt pixelation in motion.
+
 ## 0.4.1 — Upstream VODKA v0.6.x Optimization Wave: Aiming Inflate Cache, Barrier Merge, Scoped RT UAV, DXIL Shedding, Fat LTO & DLSS Alignment
 
 > **cekcokGG v0.4.1** ports the highest-impact Tier 1 performance, memory, ray-tracing, and anti-stutter optimizations from upstream **VODKA v0.6.0–v0.6.3** (excluding reverted Wave 4 & nightclub volumetric regressions) while preserving all cekcokGG Ultra-Light, PascalForge 4 GB, Intel Arc Handheld, and Top Command Deck features. **0% shader translation cache invalidation.**

@@ -1,13 +1,18 @@
 ![cekcokGG Banner](assets/banner.png)
 
-# cekcokGG v0.4.1
+# cekcokGG v0.4.2
 
 > [!WARNING]
 > **Experimental Project:** `cekcokGG` is an experimental fork of **VODKA** (`larp`) built around **aggressive pass/feature cuts and brutal RAM/VRAM optimizations** (`ultra-light`, `pascal-4gb`, `handheld`, DXIL shedding, working-set trims, DSP bypasses, and emergency DRS). Expect occasional visual trade-offs, hardware-specific quirks, or instability compared to stock upstream builds — use `--console balanced` / `--console series-x` if you prefer conservative defaults.
 
-**cekcokGG** (`v0.4.1`) is a high-efficiency Windows x64 Xbox Series compatibility layer (forked from **VODKA** / `larp`) engineered for maximum frame rates, brutal RAM/VRAM efficiency, entry-level RTX & 4 GB non-DXR GPUs, Intel Arc 16 GB UMA handhelds, and flicker-free PC gameplay.
+**cekcokGG** (`v0.4.2`) is a high-efficiency Windows x64 Xbox Series compatibility layer (forked from **VODKA** / `larp`) engineered for maximum frame rates, brutal RAM/VRAM efficiency, entry-level RTX & 4 GB non-DXR GPUs, Intel Arc 16 GB UMA handhelds, and flicker-free PC gameplay.
 
 > **No game files included.** This repository and its release archives contain no original game files, game code, game assets, saves, caches, or proprietary SDK binaries. Supply your own copy of the Xbox Series title. This project is independent of the game's developer and publisher. Replacement HLSL shaders are written by hand or adapted from the layer's own translation output — see [`shaders/replace/README.md`](shaders/replace/README.md).
+
+## What's New in v0.4.2
+
+- **Audio Sync & Dropout Fix (`crates/larp-hle/src/modules/apu.rs`):** Expanded `LARP_AUDIO_LITE` APU Opus decoder pool from `1` thread to `2–3` high-priority threads (while keeping synchronous DSP convolution reverb bypass in `dsp.rs`), eliminating head-of-line queue stalls that caused audio dropouts and out-of-sync delayed playback.
+- **Crisp Moving Asphalt & Road Surfaces (`crates/larp-gpu/src/vrs.rs`, `crates/larp-hle/src/settings.rs`):** Disabled motion-coarse VRS and restored `100%` `draw_scale` + `medium` `deepsurface` in `ultra-light` to eliminate moving asphalt pixelation.
 
 ## What's New in v0.4.1
 
@@ -24,7 +29,7 @@
 - **Original cekcokGG Top Command Deck UI:** Completely redesigned Tauri Launcher layout (zero left sidebar — integrated `56px` Top Command Bar with horizontal glass pill navigation, full-width centered canvas, and floating bottom glass Command Dock) paired with Obsidian/Ember/Cyan F9/F10 in-game overlays.
 - **CPU, Audio & Draw-Call Turbo:** Root-argument dirty cache (`LARP_ROOT_ARG_SKIP`), L1 `tablefill.rs` descriptor cache, 4-frame staggered compute decimation (`compute_throttle`), safe micro-geometry draw culling (`draw_cull`), `dstorage` worker/scratch RAM diet + `LARP_RAM_TRIM`, and two-stage **Fat LTO + PGO** build scripts.
 
-See [`CHANGELOG.md`](CHANGELOG.md) for the complete `v0.4.1` release notes and full version history.
+See [`CHANGELOG.md`](CHANGELOG.md) for the complete `v0.4.2` release notes and full version history.
 
 ## Console Profiles
 

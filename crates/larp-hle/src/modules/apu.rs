@@ -325,10 +325,16 @@ pub(crate) fn threads_for(cpus: usize, per: usize, most: usize) -> usize {
 }
 
 /// Worker thread count for APU Opus decode (`larp-apu-*`).
-/// Under `LARP_AUDIO_LITE`, caps to 1 high-priority worker thread to free CPU
-/// cores on 4C/6C CPUs.
+/// Under `LARP_AUDIO_LITE`, allows 2–3 high-priority workers so concurrent Opus
+/// streams never serialize behind a single decoder thread (which causes audio
+/// dropouts and late out-of-sync playback), while still trimming thread count
+/// compared to standard mode (4).
 pub(crate) fn apu_threads_for(cpus: usize, lite: bool) -> usize {
-    let most = if lite { 1 } else { 4 };
+    let most = if lite {
+        if cpus <= 8 { 2 } else { 3 }
+    } else {
+        4
+    };
     threads_for(cpus, 4, most)
 }
 
@@ -871,9 +877,15 @@ mod tests {
         assert_eq!(dsp_threads_for(16, false), 2);
         assert_eq!(dsp_threads_for(32, false), 2);
 
-        // LARP_AUDIO_LITE mode: strictly capped to 1 worker on all CPU counts (4C/6C/8C+).
+        // LARP_AUDIO_LITE mode: APU allows 2-3 workers (prevents Opus queue stalls/desync)
+        // while DSP stays strictly capped at 1 worker (convolution is bypassed synchronously).
+        assert_eq!(apu_threads_for(0, true), 1);
+        assert_eq!(apu_threads_for(4, true), 1);
+        assert_eq!(apu_threads_for(8, true), 2);
+        assert_eq!(apu_threads_for(12, true), 3);
+        assert_eq!(apu_threads_for(16, true), 3);
+        assert_eq!(apu_threads_for(32, true), 3);
         for cpus in [0, 1, 2, 4, 6, 8, 12, 16, 24, 32] {
-            assert_eq!(apu_threads_for(cpus, true), 1, "apu lite cap for cpus={cpus}");
             assert_eq!(dsp_threads_for(cpus, true), 1, "dsp lite cap for cpus={cpus}");
         }
 
