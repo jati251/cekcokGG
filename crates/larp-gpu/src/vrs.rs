@@ -377,7 +377,9 @@ pub fn mode() -> Mode {
         Asked::Foveated => Mode::Foveated,
         Asked::FoveatedAggressive => Mode::FoveatedAggressive,
         Asked::Auto => {
-            if crate::console::is_turbo() {
+            if crate::host::is_intel_gpu() {
+                Mode::Off
+            } else if crate::console::is_turbo() {
                 Mode::FoveatedAggressive
             } else if crate::console::is_pc_optimized() {
                 Mode::Foveated

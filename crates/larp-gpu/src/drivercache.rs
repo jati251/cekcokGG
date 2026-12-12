@@ -56,6 +56,9 @@ fn is_driver_cache(path: &str) -> bool {
 pub(crate) fn start() {
     static STARTED: Once = Once::new();
     STARTED.call_once(|| {
+        if crate::host::is_intel_gpu() {
+            return;
+        }
         let Some((every, trim, continuous)) = switch() else {
             return;
         };

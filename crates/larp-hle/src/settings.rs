@@ -410,7 +410,7 @@ const TURBO_SOFT_DEFAULTS: &[(&str, &str)] = &[
 /// `global_illumination_quality = low` ON so interiors never blow out) while
 /// strictly yielding to any explicit `settings.ini` or `LARP_*` override.
 const HANDHELD_SOFT_DEFAULTS: &[(&str, &str)] = &[
-    ("resolution", "1920x1080"),
+    ("resolution", "1280x720"),
     ("upscaler", "xess"),
     ("upscaler_mode", "performance"),
     ("frame_generator", "fsr"),
@@ -660,7 +660,7 @@ pub fn load(path: PathBuf) {
         tracing::info!(
             count = applied.handheld.len(),
             keys = %applied.handheld.join(", "),
-            "settings: Handheld 1080p UMA soft defaults active (1920x1080 + XeSS Performance + XeSS-FG 2x + 2 levels down + RAGE potato cuts; RTGI low preserved)"
+            "settings: Handheld 720p UMA soft defaults active (1280x720 + XeSS Performance + 2 levels down + RAGE handheld cuts; RTGI low preserved)"
         );
     }
     for o in &opts {
@@ -1935,8 +1935,8 @@ volumetrics_quality = high
         assert_eq!(applied.handheld.len(), HANDHELD_SOFT_DEFAULTS.len());
 
         // Every single Layer 4 Handheld soft-default key and resolved value.
-        assert_eq!(opt_by_key(&opts, "resolution").written().map(size_of), Some((1920, 1080)));
-        assert_eq!(opt_by_key(&opts, "resolution").text(None), "default (1920x1080)");
+        assert_eq!(opt_by_key(&opts, "resolution").written().map(size_of), Some((1280, 720)));
+        assert_eq!(opt_by_key(&opts, "resolution").text(None), "default (1280x720)");
         assert_eq!(opt_by_key(&opts, "upscaler").written(), Some(3.0));
         assert_eq!(opt_by_key(&opts, "upscaler").text(None), "default (xess)");
         assert_eq!(opt_by_key(&opts, "upscaler_mode").written(), Some(0.5));
@@ -1983,8 +1983,8 @@ volumetrics_quality = high
             assert_eq!(scale, Some(0.50));
             apply_opts_to_block(b, &mut opts, true, scale);
             apply_draw_scale(b, &opts, scale);
-            assert_eq!(read(b, 0x654, Kind::U32), 1920.0);
-            assert_eq!(read(b, 0x658, Kind::U32), 1080.0);
+            assert_eq!(read(b, 0x654, Kind::U32), 1280.0);
+            assert_eq!(read(b, 0x658, Kind::U32), 720.0);
             assert_eq!(read(b, 0x5f0, Kind::I32), 256.0);
             assert_eq!(read(b, 0x5f4, Kind::I32), 128.0);
             assert_eq!(read(b, 0x5dc, Kind::I32), 1.0);

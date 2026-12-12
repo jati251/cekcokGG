@@ -666,7 +666,7 @@ pub(crate) fn pipeline(
                         first
                     };
                     if first {
-                        tracing::debug!(
+                        tracing::info!(
                             error = %e,
                             "pipeline blobs: the host refused a cached blob (another driver, adapter or vkd3d-proton \
                              build, or a damaged blob), the pipeline is made without it and its entry replaced; the \
@@ -720,7 +720,9 @@ pub(crate) fn pipeline(
     match blob {
         Ok(blob) if !blob.is_empty() => queue(name, blob, replace),
         Ok(_) => {
-            COUNTS.blob_failed.fetch_add(1, Relaxed);
+            if COUNTS.blob_failed.fetch_add(1, Relaxed) == 0 {
+                tracing::warn!("pipeline blobs: the host returned an empty blob for a pipeline (driver does not support GetCachedBlob); pipelines will recompile on next run");
+            }
         }
         Err(e) => {
             if COUNTS.blob_failed.fetch_add(1, Relaxed) == 0 {
@@ -1127,7 +1129,7 @@ fn say(at: &str) {
         .join("; ");
     let loaded: u64 = COUNTS.with_blob.iter().map(Timed::n).sum();
     let made: u64 = COUNTS.without.iter().map(Timed::n).sum();
-    tracing::debug!(
+    tracing::info!(
         at,
         loaded_with_blob = loaded,
         made_without = made,
