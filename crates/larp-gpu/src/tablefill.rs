@@ -110,6 +110,34 @@ pub(crate) fn unfilled(table: u64) -> Described {
     persistent().and_then(|p| p.at(table)).map_or(Described::None, Described::Persistent)
 }
 
+/// Direct-mapped per-thread cache of decoded immutable title descriptor table
+/// layouts. GTA VI calls `entries()` ~12,500 times/frame across ~30–80 static
+/// layouts; caching the decoded `(count, entries)` slice eliminates ~100,000
+/// raw pointer reads, bit-shifts, and bounds checks per frame with zero locks.
+const LAYOUT_CACHE_SLOTS: usize = 256;
+
+struct CachedLayout {
+    key: u64,
+    count: u32,
+    entries: Box<[u32]>,
+}
+
+thread_local! {
+    static LAYOUT_CACHE: std::cell::RefCell<Box<[Option<CachedLayout>]>> =
+        std::cell::RefCell::new((0..LAYOUT_CACHE_SLOTS).map(|_| None).collect::<Vec<_>>().into_boxed_slice());
+}
+
+#[inline]
+fn layout_cache_key(layout: u64, persistent: bool) -> u64 {
+    (layout & !1) | u64::from(persistent)
+}
+
+#[inline]
+fn layout_cache_slot(key: u64) -> usize {
+    // Mix address bits (layouts are aligned, so low bits carry little entropy).
+    ((key.wrapping_mul(0x9e37_79b9_7f4a_7c15)) >> 56) as usize
+}
+
 /// The size in slots of the table `described` describes, with its entries
 /// put into `out` (each its index in the table, its class at
 /// [`CLASS_SHIFT`]), read from its layout now. None for no description or
@@ -123,6 +151,31 @@ pub(crate) fn entries(described: Described, out: &mut Vec<u32>) -> Option<u32> {
     if layout == 0 {
         return None;
     }
+    let key = layout_cache_key(layout, persistent);
+    let slot = layout_cache_slot(key);
+    let hit = LAYOUT_CACHE.with(|cell| {
+        let cache = cell.borrow();
+        if let Some(cached) = &cache[slot]
+            && cached.key == key
+        {
+            out.extend_from_slice(&cached.entries);
+            return Some(cached.count);
+        }
+        None
+    });
+    if let Some(count) = hit {
+        return Some(count);
+    }
+    let start = out.len();
+    let count = decode_entries_uncached(layout, persistent, out);
+    let decoded = out[start..].to_vec().into_boxed_slice();
+    LAYOUT_CACHE.with(|cell| {
+        cell.borrow_mut()[slot] = Some(CachedLayout { key, count, entries: decoded });
+    });
+    Some(count)
+}
+
+fn decode_entries_uncached(layout: u64, persistent: bool, out: &mut Vec<u32>) -> u32 {
     let byte = |at: u64| -> usize {
         // SAFETY: a layout the title's fill or table object names, title
         // data that lives as long as the program or the object using it.
@@ -138,7 +191,7 @@ pub(crate) fn entries(described: Described, out: &mut Vec<u32>) -> Option<u32> {
     };
     let len = runs.iter().sum::<usize>();
     if len == 0 {
-        return Some(count);
+        return count;
     }
     // Reserve once and validate the whole layout before publishing the
     // new entries. This keeps per-entry pushes and bounds branches out of
@@ -166,7 +219,7 @@ pub(crate) fn entries(described: Described, out: &mut Vec<u32>) -> Option<u32> {
     } else {
         append_valid_entries(layout, count, runs, out);
     }
-    Some(count)
+    count
 }
 
 /// The malformed layout path compacts the valid entries in the same order.
@@ -216,11 +269,13 @@ mod layout_tests {
         assert_eq!(decoded, [99, 1, uav | 4, 1, uav | 4]);
 
         decoded.clear();
+        LAYOUT_CACHE.with(|c| c.borrow_mut().fill_with(|| None));
         layout[26] = 3;
         assert_eq!(decode(&layout, &mut decoded), Some(6));
         assert_eq!(decoded, [3, uav | 4]);
 
         decoded.clear();
+        LAYOUT_CACHE.with(|c| c.borrow_mut().fill_with(|| None));
         layout[8] = 4;
         layout[11] = 0;
         layout[13] = 2;

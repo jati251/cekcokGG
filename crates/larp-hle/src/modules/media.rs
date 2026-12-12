@@ -56,7 +56,7 @@ fn local(url: &[u16]) -> Result<Vec<u16>, (String, String)> {
     } else if let Some(rest) = text.strip_prefix(r"\\").or_else(|| text.strip_prefix("//")) {
         return Err(("unc".into(), host_of(rest)));
     } else if drive(&text) {
-        text.clone()
+        text
     } else if let Some((scheme, rest)) = text.split_once(':').filter(|(s, _)| {
         s.len() > 1
             && s.bytes()
