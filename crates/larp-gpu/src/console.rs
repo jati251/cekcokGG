@@ -255,15 +255,17 @@ pub fn is_chrono_rt() -> bool {
         parse_turbo_env(std::env::var("LARP_CHRONO_RT").ok().as_deref())
     });
     let enabled = env_override.unwrap_or_else(|| {
-        is_handheld() && !is_no_rt_lightweight()
+        (is_ultra_light() || is_handheld()) && !is_no_rt_lightweight()
     });
     if enabled && !LOGGED.swap(true, Ordering::Relaxed) {
         let via = if env_override == Some(true) {
             "LARP_CHRONO_RT"
+        } else if is_ultra_light() {
+            "ultra-light default"
         } else {
             "handheld default"
         };
-        tracing::info!(via, "console: ChronoRT half-rate RT mode enabled");
+        tracing::info!(via, "console: ChronoRT lean 120 m RTGI + 0-ray collision enabled");
     }
     enabled
 }
@@ -334,14 +336,17 @@ pub fn is_rtgi_only() -> bool {
     let env_override = *RTGI_ONLY_ENV.get_or_init(|| {
         parse_turbo_env(std::env::var("LARP_RTGI_ONLY").ok().as_deref())
     });
-    // Keep RTGI-Only (0-ray local/tiled RT shadows) on Handheld by default;
-    // desktop RTX keeps authentic RT local/tiled shadows to eliminate shadow &
-    // streetlight flicker (opt-in via LARP_RTGI_ONLY=1).
-    let default_on = is_handheld() && !is_no_rt_lightweight();
+    // Default ON for `ultra-light` (low-end) and `handheld`: cuts secondary RT
+    // shadow/collision rays and clamps RT reflections to 250 m + RTGI to 120 m
+    // with zero temporal checkerboard / frame-skipping (huge FPS gain, flicker-free).
+    // Opt out via `LARP_RTGI_ONLY=0`.
+    let default_on = (is_ultra_light() || is_handheld()) && !is_no_rt_lightweight();
     let enabled = env_override.unwrap_or(default_on);
     if enabled && !LOGGED.swap(true, Ordering::Relaxed) {
         let via = if env_override == Some(true) {
             "LARP_RTGI_ONLY"
+        } else if is_ultra_light() {
+            "ultra-light default"
         } else if is_handheld() {
             "handheld default"
         } else {
