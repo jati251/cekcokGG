@@ -3390,8 +3390,10 @@ fn parse_heap_scatter_env(raw: Option<&str>) -> Option<bool> {
 }
 
 #[cfg(test)]
-fn resolve_heap_scatter(raw: Option<&str>, pc_optimized: bool) -> bool {
-    parse_heap_scatter_env(raw).unwrap_or(pc_optimized)
+fn resolve_heap_scatter(raw: Option<&str>, _pc_optimized: bool) -> bool {
+    // Default OFF: heap_scatter compute upload runs on the graphics queue (~1.44 ms/frame),
+    // whereas standard CopyBufferRegion runs asynchronously on the DMA Copy Engine.
+    parse_heap_scatter_env(raw).unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -3436,9 +3438,9 @@ mod scatter_range_tests {
         assert_eq!(HEAP_SCATTER_MIN_COPIES, 32);
         assert_eq!(HEAP_SCATTER_CHUNK_BYTES % 16, 0);
         // Unset defaults to true in pc-optimized, false otherwise.
-        assert!(resolve_heap_scatter(None, true));
+        assert!(!resolve_heap_scatter(None, true));
         assert!(!resolve_heap_scatter(None, false));
-        assert!(resolve_heap_scatter(Some("  "), true));
+        assert!(!resolve_heap_scatter(Some("  "), true));
         assert!(!resolve_heap_scatter(Some(""), false));
         // Explicit 0/off/false/no always disables even in pc-optimized.
         for off in ["0", "off", "OFF", "false", "no"] {
@@ -3451,7 +3453,7 @@ mod scatter_range_tests {
             assert!(resolve_heap_scatter(Some(on), true), "{on} must enable scatter");
         }
         // Unrecognized value falls back to profile default.
-        assert!(resolve_heap_scatter(Some("bogus"), true));
+        assert!(!resolve_heap_scatter(Some("bogus"), true));
         assert!(!resolve_heap_scatter(Some("bogus"), false));
     }
 
@@ -3545,7 +3547,7 @@ fn heap_scatter_on() -> bool {
     let env_override = *ENV.get_or_init(|| {
         parse_heap_scatter_env(std::env::var("LARP_HEAP_SCATTER").ok().as_deref())
     });
-    env_override.unwrap_or_else(crate::console::is_pc_optimized)
+    env_override.unwrap_or(false)
 }
 
 impl HeapScatter {
