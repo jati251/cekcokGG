@@ -279,6 +279,13 @@ dependencies = [
  "larp-pipeline",
  "larp-shader",
  "larp-tracy",
+ "pascal-fg-offload",
+ "pascal-gi",
+ "pascal-mesh",
+ "pascal-scheduler",
+ "pascal-vram",
+ "pascal-vrs-sw",
+ "rage-diet",
  "smallvec",
  "tracing",
  "windows",
@@ -486,6 +493,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ccd077a3f06e5fc42b04bb59f70d5fe0cdb2c119eef0e240af7e287180ee23ba"
 
 [[package]]
+name = "pascal-fg-offload"
+version = "0.1.0"
+
+[[package]]
+name = "pascal-gi"
+version = "0.1.0"
+
+[[package]]
+name = "pascal-mesh"
+version = "0.1.0"
+
+[[package]]
+name = "pascal-scheduler"
+version = "0.1.0"
+
+[[package]]
+name = "pascal-vram"
+version = "0.1.0"
+
+[[package]]
+name = "pascal-vrs-sw"
+version = "0.1.0"
+
+[[package]]
 name = "pin-project-lite"
 version = "0.2.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -508,6 +539,10 @@ checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
 ]
+
+[[package]]
+name = "rage-diet"
+version = "0.1.0"
 
 [[package]]
 name = "regex-automata"
