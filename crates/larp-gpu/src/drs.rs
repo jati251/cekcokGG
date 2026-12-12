@@ -13,10 +13,11 @@
 //!
 //! Configuration (`LARP_DRS`):
 //! - Unset / `"auto"`: enabled at `30` FPS target on `Console::Pascal4Gb` (floor `0.45`),
-//!   `35` FPS on `Console::Handheld` (floor `0.50`), `60` FPS on `Console::UltraLight`
-//!   (floor `0.50`), and OFF on desktop.
+//!   `35` FPS on `Console::Handheld` (floor `0.50`), `15` FPS emergency floor on
+//!   `Console::UltraLight` (floor `0.50`, only steps down when FPS drops to ~15 FPS),
+//!   and OFF on other desktop profiles.
 //! - `"0"` / `"off"` / `"false"` / `"no"`: disabled everywhere.
-//! - `"<fps>"` (integer `20..=120`, e.g. `LARP_DRS=45` or `LARP_DRS=60`): enabled with
+//! - `"<fps>"` (integer `10..=120`, e.g. `LARP_DRS=15` or `LARP_DRS=60`): enabled with
 //!   that target base FPS on any profile.
 
 use std::sync::{Mutex, OnceLock};
@@ -38,8 +39,9 @@ pub const ULTRA_LIGHT_SCALE_FLOOR: f32 = 0.50;
 /// Default render-scale floor for standard / handheld profiles.
 pub const DEFAULT_SCALE_FLOOR: f32 = 0.50;
 
-/// Default target base FPS for `ultra-light` when `LARP_DRS` is unset/`"auto"`.
-pub const ULTRA_LIGHT_DEFAULT_TARGET_FPS: u32 = 60;
+/// Default emergency target base FPS for `ultra-light` when `LARP_DRS` is unset/`"auto"`:
+/// leaves the user's chosen upscaler mode untouched unless FPS drops to ~15 FPS.
+pub const ULTRA_LIGHT_DEFAULT_TARGET_FPS: u32 = 15;
 
 /// Minimum wall-clock seconds between consecutive scale resets so the title's
 /// `frame_reset_request` never oscillates or causes noticeable hitches.
@@ -111,8 +113,9 @@ pub const fn policy_for(pascal_4gb: bool, ultra_light: bool) -> DrsPolicy {
             step_down_hold_secs: STEP_DOWN_HOLD_SECS,
             step_up_hold_secs: STEP_UP_HOLD_SECS,
             warmup_secs: WARMUP_SECS,
-            slow_fps_ratio: 0.90,
-            fast_fps_ratio: 1.15,
+            // Emergency 15 FPS rescue: trigger right below 15 FPS, recover cleanly above 18 FPS.
+            slow_fps_ratio: 0.98,
+            fast_fps_ratio: 1.20,
         }
     } else {
         DrsPolicy {
@@ -167,21 +170,22 @@ pub fn velocity_scale_relief(angular_vel_rad_s: f32, base_scale: f32, floor: f32
 }
 
 /// Parses `LARP_DRS` into an optional target base FPS (`20..=120`) for all profiles.
-/// Parses `LARP_DRS` into an optional target base FPS (`20..=120`).
-/// Defaults to `30` FPS on `pascal-4gb` and `35` FPS on `handheld`; desktop
-/// `ultra-light` respects the user's chosen upscaler mode by default (opt-in
-/// via `LARP_DRS=60`). Explicit `LARP_DRS` overrides always take precedence.
+/// Parses `LARP_DRS` into an optional target base FPS (`10..=120`).
+/// Defaults to `30` FPS on `pascal-4gb`, `35` FPS on `handheld`, and `15` FPS
+/// emergency rescue on `ultra-light`. Explicit `LARP_DRS` overrides always take precedence.
 pub fn parse_target_fps_for_profile(
     raw: Option<&str>,
     handheld: bool,
     pascal_4gb: bool,
-    _ultra_light: bool,
+    ultra_light: bool,
     _turbo: bool,
 ) -> Option<u32> {
     let default = if pascal_4gb {
         Some(crate::pascal::DEFAULT_TARGET_FPS)
     } else if handheld {
         Some(35)
+    } else if ultra_light {
+        Some(ULTRA_LIGHT_DEFAULT_TARGET_FPS)
     } else {
         None
     };
@@ -196,7 +200,7 @@ pub fn parse_target_fps_for_profile(
     }
     s.parse::<u32>()
         .ok()
-        .filter(|&fps| (20..=120).contains(&fps))
+        .filter(|&fps| (10..=120).contains(&fps))
         .or(default)
 }
 
@@ -402,7 +406,7 @@ pub(crate) fn on_frame() {
 mod tests {
     use super::{
         Controller, DEFAULT_SCALE_FLOOR, PASCAL_4GB_SCALE_FLOOR, TIERS,
-        ULTRA_LIGHT_SCALE_FLOOR, VEL_RELIEF_DEADZONE_RAD_S,
+        ULTRA_LIGHT_DEFAULT_TARGET_FPS, ULTRA_LIGHT_SCALE_FLOOR, VEL_RELIEF_DEADZONE_RAD_S,
         VEL_RELIEF_SATURATION_RAD_S, parse_target_fps, parse_target_fps_for,
         parse_target_fps_for_profile, policy_for, velocity_scale_relief,
     };
@@ -429,15 +433,15 @@ mod tests {
 
     #[test]
     fn parse_target_fps_for_profile_covers_pascal_ultra_light_and_malformed_env() {
-        // Desktop ultra-light respects the user's upscaler mode (None by default);
+        // Desktop ultra-light defaults to 15 FPS emergency rescue;
         // pascal-4gb defaults to 30 FPS and takes precedence.
         assert_eq!(
             parse_target_fps_for_profile(None, false, false, true, true),
-            None
+            Some(ULTRA_LIGHT_DEFAULT_TARGET_FPS)
         );
         assert_eq!(
             parse_target_fps_for_profile(Some("auto"), false, false, true, true),
-            None
+            Some(ULTRA_LIGHT_DEFAULT_TARGET_FPS)
         );
         assert_eq!(
             parse_target_fps_for_profile(None, false, true, true, true),
@@ -465,7 +469,7 @@ mod tests {
         );
 
         // Malformed / out-of-range env values safely fall back to profile default.
-        for bad in ["", "   ", "abc", "-30", "NaN", "inf", "19", "121", "999999"] {
+        for bad in ["", "   ", "abc", "-30", "NaN", "inf", "9", "121", "999999"] {
             assert_eq!(
                 parse_target_fps_for_profile(Some(bad), false, true, false, true),
                 Some(30),
@@ -473,7 +477,7 @@ mod tests {
             );
             assert_eq!(
                 parse_target_fps_for_profile(Some(bad), false, false, true, true),
-                None,
+                Some(ULTRA_LIGHT_DEFAULT_TARGET_FPS),
                 "ultra-light fallback failed for {bad:?}"
             );
             assert_eq!(
