@@ -40,6 +40,14 @@ const SUMMARY_SAMPLERS: u64 = 256;
 const SUMMARY_AFTER: Duration = Duration::from_secs(30);
 /// The most an offset can be (the D3D12 range's size).
 const MAX_OFFSET: f32 = 16.0;
+/// Positive mip-bias bandwidth relief added on top of `auto-soft` in `pascal-4gb`
+/// (cuts GDDR5 texture fetch bandwidth and VRAM streaming pressure during fast pans).
+pub(crate) const PASCAL_4GB_BANDWIDTH_RELIEF_BIAS: f32 = 0.75;
+/// Positive mip-bias bandwidth relief added on top of `auto-soft` in `ultra-light`.
+pub(crate) const ULTRA_LIGHT_BANDWIDTH_RELIEF_BIAS: f32 = 0.35;
+/// Safe clamp bounds for bandwidth-relief mip bias.
+pub(crate) const RELIEF_CLAMP_MIN: f32 = -2.0;
+pub(crate) const RELIEF_CLAMP_MAX: f32 = 2.0;
 
 /// The scene's width over the display's width while DLSS/FSR is active, as f32
 /// bits (`0`: upscaler off or unknown). Updated by `crate::dlss` via [`set_scale`].
@@ -53,6 +61,9 @@ pub(crate) enum Mode {
     Off,
     Auto,
     AutoSoft,
+    /// `auto-soft` (`log2(render/display)`) plus positive bandwidth-relief bias
+    /// (`+0.75` in `pascal-4gb`, `+0.35` in `ultra-light`), clamped to `[-2.0, 2.0]`.
+    AutoSoftWithRelief(f32),
     Offset(f32),
 }
 
@@ -71,26 +82,72 @@ pub(crate) fn parse(value: &str) -> Mode {
     }
 }
 
-/// Resolves the active mode from an explicit `LARP_MIP_BIAS` value, or defaults
-/// to `AutoSoft` under `PcOptimized` (sharper upscaled textures without `Auto`
-/// shimmer) and `Off` otherwise.
-fn mode_for(env_val: Option<&str>, pc_optimized: bool) -> Mode {
+/// Returns the positive mip-bias bandwidth relief for the given profile flags.
+/// `pascal_4gb` takes precedence over `ultra_light` when both are set.
+pub(crate) const fn bandwidth_relief_for(pascal_4gb: bool, ultra_light: bool) -> f32 {
+    if pascal_4gb {
+        PASCAL_4GB_BANDWIDTH_RELIEF_BIAS
+    } else if ultra_light {
+        ULTRA_LIGHT_BANDWIDTH_RELIEF_BIAS
+    } else {
+        0.0
+    }
+}
+
+/// Resolves the active mode from `LARP_MIP_BIAS` and console profile flags.
+///
+/// - When `LARP_MIP_BIAS` is unset or `"auto"` on `pascal-4gb` / `ultra-light`,
+///   activates `AutoSoftWithRelief` (`+0.75` / `+0.35`, clamped to `[-2.0, 2.0]`).
+/// - Under generic `PcOptimized`, unset defaults to `AutoSoft`.
+/// - Explicit `LARP_MIP_BIAS` overrides (numeric offset, `"off"`, `"auto-soft"`,
+///   or empty/malformed values) always win with no relief applied.
+pub(crate) fn mode_for_profile(
+    env_val: Option<&str>,
+    pc_optimized: bool,
+    pascal_4gb: bool,
+    ultra_light: bool,
+) -> Mode {
+    let relief = bandwidth_relief_for(pascal_4gb, ultra_light);
     match env_val {
-        Some(v) => parse(v),
         None => {
-            if pc_optimized {
+            if relief > 0.0 {
+                Mode::AutoSoftWithRelief(relief)
+            } else if pc_optimized {
                 Mode::AutoSoft
             } else {
                 Mode::Off
             }
         }
+        Some(v) => {
+            let trimmed = v.trim();
+            if trimmed.eq_ignore_ascii_case("auto") && relief > 0.0 {
+                Mode::AutoSoftWithRelief(relief)
+            } else {
+                parse(v)
+            }
+        }
     }
+}
+
+/// Resolves the active mode from an explicit `LARP_MIP_BIAS` value, or defaults
+/// to `AutoSoft` under `PcOptimized` (sharper upscaled textures without `Auto`
+/// shimmer) and `Off` otherwise.
+#[cfg(test)]
+fn mode_for(env_val: Option<&str>, pc_optimized: bool) -> Mode {
+    mode_for_profile(env_val, pc_optimized, false, false)
 }
 
 /// The mode configured by `LARP_MIP_BIAS` at startup.
 fn mode() -> Mode {
     static MODE: OnceLock<Mode> = OnceLock::new();
-    *MODE.get_or_init(|| mode_for(std::env::var(SWITCH).ok().as_deref(), crate::console::is_pc_optimized()))
+    *MODE.get_or_init(|| {
+        mode_for_profile(
+            std::env::var(SWITCH).ok().as_deref(),
+            crate::console::is_pc_optimized(),
+            crate::console::is_pascal_4gb(),
+            crate::console::is_ultra_light(),
+        )
+    })
 }
 
 /// Updates the render-to-display width ratio used by `LARP_MIP_BIAS=auto`
@@ -111,6 +168,9 @@ fn describe(mode: Mode) -> String {
         Mode::Off => "off, the title's own bias".into(),
         Mode::Auto => "auto, log2(render/display) - 1 with upscaler on, else 0".into(),
         Mode::AutoSoft => "auto-soft, log2(render/display) with upscaler on, else 0".into(),
+        Mode::AutoSoftWithRelief(relief) => format!(
+            "auto-soft + bandwidth relief ({relief:+.2}), clamped to [{RELIEF_CLAMP_MIN:.1}, {RELIEF_CLAMP_MAX:.1}]"
+        ),
         Mode::Offset(v) => format!("offset {v:+.3}"),
     }
 }
@@ -119,16 +179,40 @@ fn describe(mode: Mode) -> String {
 /// (`None`: upscaler off). Always finite.
 pub(crate) fn offset(mode: Mode, ratio: Option<f32>) -> f32 {
     let log = |ratio: Option<f32>| ratio.filter(|r| r.is_finite() && *r > 0.0).map(f32::log2);
-    let v = match mode {
+    match mode {
         Mode::Off => 0.0,
-        Mode::Auto => log(ratio).map_or(0.0, |l| l - 1.0),
-        Mode::AutoSoft => log(ratio).unwrap_or(0.0),
-        Mode::Offset(v) => v,
-    };
-    if v.is_finite() {
-        v.clamp(-MAX_OFFSET, MAX_OFFSET)
-    } else {
-        0.0
+        Mode::Auto => {
+            let v = log(ratio).map_or(0.0, |l| l - 1.0);
+            if v.is_finite() {
+                v.clamp(-MAX_OFFSET, MAX_OFFSET)
+            } else {
+                0.0
+            }
+        }
+        Mode::AutoSoft => {
+            let v = log(ratio).unwrap_or(0.0);
+            if v.is_finite() {
+                v.clamp(-MAX_OFFSET, MAX_OFFSET)
+            } else {
+                0.0
+            }
+        }
+        Mode::AutoSoftWithRelief(relief) => {
+            let safe_relief = if relief.is_finite() { relief } else { 0.0 };
+            let v = log(ratio).unwrap_or(0.0) + safe_relief;
+            if v.is_finite() {
+                v.clamp(RELIEF_CLAMP_MIN, RELIEF_CLAMP_MAX)
+            } else {
+                0.0
+            }
+        }
+        Mode::Offset(v) => {
+            if v.is_finite() {
+                v.clamp(-MAX_OFFSET, MAX_OFFSET)
+            } else {
+                0.0
+            }
+        }
     }
 }
 
@@ -412,5 +496,94 @@ mod tests {
         assert_eq!(mode_for(Some(""), true), Mode::Off);
         assert_eq!(mode_for(Some("auto"), true), Mode::Auto);
         assert_eq!(mode_for(Some("-0.5"), true), Mode::Offset(-0.5));
+    }
+
+    #[test]
+    fn pascal_and_ultra_light_apply_positive_bandwidth_relief_and_respect_overrides() {
+        // Unset or "auto" activates profile bandwidth relief on top of auto-soft.
+        assert_eq!(
+            mode_for_profile(None, true, true, false),
+            Mode::AutoSoftWithRelief(PASCAL_4GB_BANDWIDTH_RELIEF_BIAS)
+        );
+        assert_eq!(
+            mode_for_profile(Some("auto"), true, true, false),
+            Mode::AutoSoftWithRelief(PASCAL_4GB_BANDWIDTH_RELIEF_BIAS)
+        );
+        assert_eq!(
+            mode_for_profile(Some(" AUTO "), true, true, true),
+            Mode::AutoSoftWithRelief(PASCAL_4GB_BANDWIDTH_RELIEF_BIAS)
+        );
+        assert_eq!(
+            mode_for_profile(None, true, false, true),
+            Mode::AutoSoftWithRelief(ULTRA_LIGHT_BANDWIDTH_RELIEF_BIAS)
+        );
+        assert_eq!(
+            mode_for_profile(Some("auto"), true, false, true),
+            Mode::AutoSoftWithRelief(ULTRA_LIGHT_BANDWIDTH_RELIEF_BIAS)
+        );
+
+        // Explicit LARP_MIP_BIAS overrides always win (numeric, off, auto-soft, malformed).
+        assert_eq!(
+            mode_for_profile(Some("-0.5"), true, true, false),
+            Mode::Offset(-0.5)
+        );
+        assert_eq!(
+            mode_for_profile(Some("1.25"), true, false, true),
+            Mode::Offset(1.25)
+        );
+        assert_eq!(
+            mode_for_profile(Some("auto-soft"), true, true, false),
+            Mode::AutoSoft
+        );
+        for off_or_malformed in ["off", "", "   ", "garbage", "NaN", "inf", "-inf"] {
+            assert_eq!(
+                mode_for_profile(Some(off_or_malformed), true, true, false),
+                Mode::Off,
+                "expected Off for {off_or_malformed:?} on pascal-4gb"
+            );
+            assert_eq!(
+                mode_for_profile(Some(off_or_malformed), true, false, true),
+                Mode::Off,
+                "expected Off for {off_or_malformed:?} on ultra-light"
+            );
+        }
+    }
+
+    #[test]
+    fn bandwidth_relief_offset_adds_to_auto_soft_and_clamps_to_safe_range() {
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        let r = |render: f32, display: f32| Some(render / display);
+
+        // 720p -> 1080p: log2(2/3) ≈ -0.585
+        let pascal_mode = Mode::AutoSoftWithRelief(PASCAL_4GB_BANDWIDTH_RELIEF_BIAS);
+        let ultra_mode = Mode::AutoSoftWithRelief(ULTRA_LIGHT_BANDWIDTH_RELIEF_BIAS);
+        assert!(close(offset(pascal_mode, r(720.0, 1080.0)), -0.585 + 0.75));
+        assert!(close(offset(ultra_mode, r(720.0, 1080.0)), -0.585 + 0.35));
+
+        // 720p -> 1440p: log2(0.5) = -1.0
+        assert!(close(offset(pascal_mode, r(720.0, 1440.0)), -0.25));
+        assert!(close(offset(ultra_mode, r(720.0, 1440.0)), -0.65));
+
+        // Upscaler off or invalid ratio still applies positive relief safely.
+        for bad_ratio in [None, Some(0.0), Some(-1.0), Some(f32::NAN), Some(f32::INFINITY)] {
+            assert!(close(
+                offset(pascal_mode, bad_ratio),
+                PASCAL_4GB_BANDWIDTH_RELIEF_BIAS
+            ));
+            assert!(close(
+                offset(ultra_mode, bad_ratio),
+                ULTRA_LIGHT_BANDWIDTH_RELIEF_BIAS
+            ));
+        }
+
+        // Extreme ratios and extreme/non-finite relief clamp safely to [-2.0, 2.0].
+        assert_eq!(offset(pascal_mode, r(1.0, 16.0)), RELIEF_CLAMP_MIN);
+        assert_eq!(offset(Mode::AutoSoftWithRelief(5.0), None), RELIEF_CLAMP_MAX);
+        assert_eq!(offset(Mode::AutoSoftWithRelief(-5.0), None), RELIEF_CLAMP_MIN);
+        assert_eq!(offset(Mode::AutoSoftWithRelief(f32::NAN), r(720.0, 1440.0)), -1.0);
+        assert_eq!(
+            offset(Mode::AutoSoftWithRelief(f32::INFINITY), r(720.0, 1440.0)),
+            -1.0
+        );
     }
 }
