@@ -1108,15 +1108,21 @@ fn parse_hot_pipelines_env(raw: Option<&str>) -> Option<bool> {
     }
 }
 
+#[cfg(test)]
 fn resolve_hot_pipelines_only(raw: Option<&str>) -> bool {
-    parse_hot_pipelines_env(raw).unwrap_or(false)
+    resolve_hot_pipelines_only_for(raw, false)
+}
+
+fn resolve_hot_pipelines_only_for(raw: Option<&str>, default_on: bool) -> bool {
+    parse_hot_pipelines_env(raw).unwrap_or(default_on)
 }
 
 fn hot_pipelines_only() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         let raw = std::env::var("LARP_HOT_PIPELINES").ok();
-        resolve_hot_pipelines_only(raw.as_deref())
+        let default_on = crate::console::is_ultra_light() || crate::console::is_pascal_4gb();
+        resolve_hot_pipelines_only_for(raw.as_deref(), default_on)
     })
 }
 
@@ -1147,8 +1153,15 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
     CREATED[usize::from(p.computes())].fetch_add(1, Ordering::Relaxed);
     let p = shared(p);
     if !lazy_pipelines() {
+        let skip_bypassed_compute = p.computes()
+            && p.shaders.iter().any(|s| crate::compute_throttle::is_always_bypassed(&s.hash));
+        let skip_unsupported_mesh = crate::pascal::software_mesh_emulation()
+            && p.shaders.iter().any(|s| s.stage == "mesh");
         let hot_only = hot_pipelines_only();
-        if !hot_only || p.computes() || hot_at_start().contains(&p.key) {
+        if !skip_bypassed_compute
+            && !skip_unsupported_mesh
+            && (!hot_only || p.computes() || hot_at_start().contains(&p.key))
+        {
             queue(&p);
         }
     }
@@ -1191,9 +1204,23 @@ fn listed() {
                 .filter_map(|listed| Some(listed.graphics()?.target_set()))
                 .collect()
         };
+        let skip_mesh_on_pascal = crate::pascal::software_mesh_emulation();
         let [mut queued, mut variants, mut without_shader, mut skipped_cold] = [0u64; 4];
         for listed in &list {
             let is_compute = listed.is_compute();
+            if is_compute
+                && listed
+                    .shaders
+                    .iter()
+                    .any(|(_, hash)| crate::compute_throttle::is_always_bypassed(hash))
+            {
+                skipped_cold += 1;
+                continue;
+            }
+            if skip_mesh_on_pascal && listed.shaders.iter().any(|(stage, _)| *stage == "mesh") {
+                skipped_cold += 1;
+                continue;
+            }
             let listed_key = if hot_only && !is_compute { Some(listed.key()) } else { None };
             if let (Some(hot_set), Some(key)) = (hot_set, listed_key.as_deref())
                 && !should_eager_queue(false, key, true, hot_set)
@@ -2278,6 +2305,10 @@ mod tests {
         assert!(!resolve_hot_pipelines_only(Some("0")));
         assert!(resolve_hot_pipelines_only(Some("1")));
         assert!(resolve_hot_pipelines_only(Some("true")));
+        // Ultra-Light / Pascal 4GB default hot-set precompile ON (opt-out with LARP_HOT_PIPELINES=0).
+        assert!(resolve_hot_pipelines_only_for(None, true));
+        assert!(!resolve_hot_pipelines_only_for(Some("0"), true));
+        assert!(resolve_hot_pipelines_only_for(Some("invalid"), true));
     }
 
     #[test]

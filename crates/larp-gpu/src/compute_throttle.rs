@@ -146,6 +146,14 @@ fn matches_mode(m: &Mode, hash: &str) -> bool {
     }
 }
 
+/// Returns `true` when compute shader `hash` is 100% bypassed on every frame
+/// (so startup pipeline precompilation can skip queuing it altogether).
+#[inline]
+pub(crate) fn is_always_bypassed(hash: &str) -> bool {
+    matches!(mode(), Mode::BypassVolumetrics)
+        && VOLUMETRIC_LOCAL_LIGHT_HASHES.binary_search(&hash).is_ok()
+}
+
 /// Returns `true` when compute shader `hash` should be skipped on the current
 /// frame (`BypassVolumetrics` skips every frame; half-rate skips odd frames only).
 #[inline]
