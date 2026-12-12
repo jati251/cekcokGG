@@ -147,10 +147,18 @@ pub fn is_rt_lite() -> bool {
     let env_override = *RT_LITE_ENV.get_or_init(|| {
         parse_rt_lite_env(std::env::var("LARP_RT_LITE").ok().as_deref())
     });
-    let enabled = env_override.unwrap_or_else(crate::console::is_handheld);
+    let enabled = env_override.unwrap_or_else(|| {
+        crate::console::is_handheld()
+            || crate::console::is_ultra_light()
+            || crate::console::is_pascal_4gb()
+    });
     if enabled && !LOGGED.swap(true, Ordering::Relaxed) {
         let via = if env_override == Some(true) {
             "LARP_RT_LITE"
+        } else if crate::console::is_pascal_4gb() {
+            "pascal-4gb (auto)"
+        } else if crate::console::is_ultra_light() {
+            "ultra-light (auto)"
         } else {
             "Handheld (auto)"
         };
@@ -459,9 +467,11 @@ fn off() -> bool {
             }
             "hardware" => false,
             "" => {
-                if crate::console::is_no_rt_lightweight() {
+                if crate::pascal::zero_blas_mode() || crate::console::is_no_rt_lightweight() {
                     tracing::info!(
-                        "host ray tracing: Zero-RT Lightweight active, BVH/TLAS builds skipped (empty TLAS)"
+                        zero_blas_mode = crate::pascal::zero_blas_mode(),
+                        pascal_4gb = crate::console::is_pascal_4gb(),
+                        "host ray tracing: Zero-BLAS / Zero-RT Lightweight active, BVH/TLAS allocations skipped"
                     );
                     true
                 } else {
@@ -508,6 +518,13 @@ fn made() -> Option<&'static Ready> {
 
 fn make_ready() -> Option<Ready> {
     let _zone = larp_tracy::zone!("ray tracing: set-up");
+    if crate::pascal::zero_blas_mode() {
+        tracing::info!(
+            pascal_4gb = crate::console::is_pascal_4gb(),
+            "host ray tracing: zero_blas_mode active — skipping host BLAS/TLAS device & positions pool allocation"
+        );
+        return None;
+    }
     let host = host()?;
     let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS5::default();
     // SAFETY: a plain query into a struct of its size.

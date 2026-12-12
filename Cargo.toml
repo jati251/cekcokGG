@@ -24,6 +24,13 @@ larp-tracy = { path = "crates/larp-tracy" }
 larp-ultrawide = { path = "crates/larp-ultrawide" }
 larp-deflate = { path = "crates/larp-deflate" }
 larp-opus = { path = "crates/larp-opus" }
+pascal-vram = { path = "crates/pascal-vram" }
+pascal-mesh = { path = "crates/pascal-mesh" }
+pascal-gi = { path = "crates/pascal-gi" }
+pascal-vrs-sw = { path = "crates/pascal-vrs-sw" }
+pascal-scheduler = { path = "crates/pascal-scheduler" }
+pascal-fg-offload = { path = "crates/pascal-fg-offload" }
+rage-diet = { path = "crates/rage-diet" }
 
 # External crates
 anyhow = "1.0.104"

@@ -619,15 +619,40 @@ static SHORT: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// `igc-default64.dll` taking 240+ s on a few compute shaders) cannot freeze
 /// command list recording forever. `LARP_PIPELINE_WAIT_TIMEOUT_SECS` overrides
 /// (`0` disables); defaults to 15 s on Intel GPUs and infinite elsewhere.
+/// Pure helper resolving the bounded pipeline-wait timeout from env + profile.
+/// Prevents indefinite render-thread freezes / watchdog crashes when a cold or
+/// driver-unfriendly shader stalls on Pascal, Ultra-Light, or Intel Arc GPUs.
+fn resolve_wait_timeout(
+    raw_env: Option<&str>,
+    is_intel: bool,
+    is_pascal_4gb: bool,
+    is_ultra_light: bool,
+) -> Option<Duration> {
+    if let Some(raw) = raw_env {
+        if let Ok(secs) = raw.trim().parse::<u64>() {
+            return (secs > 0).then(|| Duration::from_secs(secs.min(600)));
+        }
+    }
+    if is_pascal_4gb {
+        Some(Duration::from_secs(3))
+    } else if is_ultra_light {
+        Some(Duration::from_secs(5))
+    } else if is_intel {
+        Some(Duration::from_secs(15))
+    } else {
+        None
+    }
+}
+
 fn wait_timeout() -> Option<Duration> {
     static TIMEOUT: OnceLock<Option<Duration>> = OnceLock::new();
     *TIMEOUT.get_or_init(|| {
-        if let Ok(raw) = std::env::var("LARP_PIPELINE_WAIT_TIMEOUT_SECS") {
-            if let Ok(secs) = raw.trim().parse::<u64>() {
-                return (secs > 0).then(|| Duration::from_secs(secs));
-            }
-        }
-        crate::host::is_intel_gpu().then(|| Duration::from_secs(15))
+        resolve_wait_timeout(
+            std::env::var("LARP_PIPELINE_WAIT_TIMEOUT_SECS").ok().as_deref(),
+            crate::host::is_intel_gpu(),
+            crate::console::is_pascal_4gb(),
+            crate::console::is_ultra_light(),
+        )
     })
 }
 
@@ -670,8 +695,13 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         let (lock, done) = &DONE;
         let mut held = lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut said = Duration::from_secs(60);
+        let wait_slice = if timeout.is_some() {
+            Duration::from_millis(100)
+        } else {
+            Duration::from_secs(1)
+        };
         while p.made.get().is_none() {
-            held = done.wait_timeout(held, Duration::from_secs(1)).unwrap_or_else(|e| e.into_inner()).0;
+            held = done.wait_timeout(held, wait_slice).unwrap_or_else(|e| e.into_inner()).0;
             if timeout.is_some_and(|limit| started.elapsed() >= limit) {
                 if !p.timed_out.swap(true, Ordering::Relaxed) {
                     tracing::warn!(
@@ -2248,5 +2278,22 @@ mod tests {
         assert!(!resolve_hot_pipelines_only(Some("0")));
         assert!(resolve_hot_pipelines_only(Some("1")));
         assert!(resolve_hot_pipelines_only(Some("true")));
+    }
+
+    #[test]
+    fn resolve_wait_timeout_bounds_pascal_ultra_light_intel_and_handles_negative_env() {
+        // Defaults per profile/hardware.
+        assert_eq!(resolve_wait_timeout(None, false, true, false), Some(Duration::from_secs(3)));
+        assert_eq!(resolve_wait_timeout(None, false, false, true), Some(Duration::from_secs(5)));
+        assert_eq!(resolve_wait_timeout(None, true, false, false), Some(Duration::from_secs(15)));
+        assert_eq!(resolve_wait_timeout(None, false, false, false), None);
+
+        // Explicit env overrides including negative/malformed/huge values.
+        assert_eq!(resolve_wait_timeout(Some("0"), true, true, true), None);
+        assert_eq!(resolve_wait_timeout(Some("7"), false, true, false), Some(Duration::from_secs(7)));
+        assert_eq!(resolve_wait_timeout(Some("999999"), false, true, false), Some(Duration::from_secs(600)));
+        assert_eq!(resolve_wait_timeout(Some(""), false, true, false), Some(Duration::from_secs(3)));
+        assert_eq!(resolve_wait_timeout(Some("garbage"), false, false, true), Some(Duration::from_secs(5)));
+        assert_eq!(resolve_wait_timeout(Some("-5"), false, true, false), Some(Duration::from_secs(3)));
     }
 }

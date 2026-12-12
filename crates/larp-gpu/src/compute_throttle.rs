@@ -58,21 +58,37 @@ const VOLUMETRIC_LOCAL_LIGHT_HASHES: &[&str] = &[
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Mode {
     Off,
+    /// Half-rate (skip odd frames): Turbo / Handheld.
     DefaultVolumetrics,
+    /// Full 100% bypass (skip every frame): Ultra-Light / Pascal 4GB playable-first.
+    BypassVolumetrics,
     Custom(Vec<String>),
 }
 
 static SKIPPED_TOTAL: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(test)]
 fn parse_mode(raw: Option<&str>, default_on: bool) -> Mode {
+    parse_mode_with_bypass(raw, default_on, false)
+}
+
+fn parse_mode_with_bypass(raw: Option<&str>, default_on: bool, default_bypass: bool) -> Mode {
+    let default_mode = if default_bypass {
+        Mode::BypassVolumetrics
+    } else if default_on {
+        Mode::DefaultVolumetrics
+    } else {
+        Mode::Off
+    };
     let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
-        return if default_on { Mode::DefaultVolumetrics } else { Mode::Off };
+        return default_mode;
     };
     let lower = s.to_ascii_lowercase();
     match lower.as_str() {
         "0" | "off" | "false" | "no" => Mode::Off,
-        "auto" => if default_on { Mode::DefaultVolumetrics } else { Mode::Off },
-        "1" | "on" | "true" | "yes" => Mode::DefaultVolumetrics,
+        "auto" => default_mode,
+        "1" | "on" | "true" | "yes" | "half" => Mode::DefaultVolumetrics,
+        "bypass" | "full" | "skip" | "2" => Mode::BypassVolumetrics,
         _ => {
             let mut hashes: Vec<String> = lower
                 .split(',')
@@ -83,7 +99,7 @@ fn parse_mode(raw: Option<&str>, default_on: bool) -> Mode {
             hashes.sort();
             hashes.dedup();
             if hashes.is_empty() {
-                if default_on { Mode::DefaultVolumetrics } else { Mode::Off }
+                default_mode
             } else {
                 Mode::Custom(hashes)
             }
@@ -95,9 +111,16 @@ fn mode() -> &'static Mode {
     static MODE: OnceLock<Mode> = OnceLock::new();
     MODE.get_or_init(|| {
         let raw = std::env::var("LARP_COMPUTE_THROTTLE").ok();
-        let default_on = crate::console::is_turbo() || crate::console::is_handheld();
-        let m = parse_mode(raw.as_deref(), default_on);
+        let default_bypass = crate::console::is_ultra_light() || crate::console::is_pascal_4gb();
+        let default_on = crate::console::is_turbo()
+            || crate::console::is_handheld()
+            || default_bypass;
+        let m = parse_mode_with_bypass(raw.as_deref(), default_on, default_bypass);
         match &m {
+            Mode::BypassVolumetrics => tracing::info!(
+                shaders = VOLUMETRIC_LOCAL_LIGHT_HASHES.len(),
+                "compute throttle: 100% volumetric local-light raymarching BYPASS enabled (ultra-light/pascal-4gb)"
+            ),
             Mode::DefaultVolumetrics => tracing::info!(
                 shaders = VOLUMETRIC_LOCAL_LIGHT_HASHES.len(),
                 "compute throttle: temporal half-rate volumetric local-light raymarching enabled (LARP_COMPUTE_THROTTLE)"
@@ -116,20 +139,22 @@ fn mode() -> &'static Mode {
 fn matches_mode(m: &Mode, hash: &str) -> bool {
     match m {
         Mode::Off => false,
-        Mode::DefaultVolumetrics => VOLUMETRIC_LOCAL_LIGHT_HASHES.binary_search(&hash).is_ok(),
+        Mode::DefaultVolumetrics | Mode::BypassVolumetrics => {
+            VOLUMETRIC_LOCAL_LIGHT_HASHES.binary_search(&hash).is_ok()
+        }
         Mode::Custom(list) => list.binary_search_by(|h| h.as_str().cmp(hash)).is_ok(),
     }
 }
 
 /// Returns `true` when compute shader `hash` should be skipped on the current
-/// frame (odd frames only, so even frames always refresh the temporal buffer).
+/// frame (`BypassVolumetrics` skips every frame; half-rate skips odd frames only).
 #[inline]
 pub(crate) fn should_skip(hash: &str) -> bool {
     let m = mode();
     if matches!(m, Mode::Off) {
         return false;
     }
-    if (crate::frame::current() & 1) == 0 {
+    if !matches!(m, Mode::BypassVolumetrics) && (crate::frame::current() & 1) == 0 {
         return false;
     }
     if matches_mode(m, hash) {
@@ -164,6 +189,19 @@ mod tests {
         assert_eq!(parse_mode(Some("0"), true), Mode::Off);
         assert_eq!(parse_mode(Some("off"), true), Mode::Off);
         assert_eq!(parse_mode(Some("1"), false), Mode::DefaultVolumetrics);
+        assert_eq!(parse_mode(Some("bypass"), false), Mode::BypassVolumetrics);
+        assert_eq!(
+            super::parse_mode_with_bypass(None, true, true),
+            Mode::BypassVolumetrics
+        );
+        assert_eq!(
+            super::parse_mode_with_bypass(Some("half"), true, true),
+            Mode::DefaultVolumetrics
+        );
+        assert_eq!(
+            super::parse_mode_with_bypass(Some("0"), true, true),
+            Mode::Off
+        );
         assert_eq!(
             parse_mode(Some("6697dff15287e544, 2dc364df5d3278b8"), false),
             Mode::Custom(vec![

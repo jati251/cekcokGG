@@ -1,0 +1,9 @@
+[package]
+name = "pascal-fg-offload"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+description = "Cross-Adapter iGPU Frame Generation Offload and FSR 3.1 pure-FP32 compute configuration for Pascal GP107 (GTX 1050 Ti 4GB)"
+
+[dependencies]

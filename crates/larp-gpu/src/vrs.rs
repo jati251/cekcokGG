@@ -377,7 +377,9 @@ pub fn mode() -> Mode {
         Asked::Foveated => Mode::Foveated,
         Asked::FoveatedAggressive => Mode::FoveatedAggressive,
         Asked::Auto => {
-            if crate::host::is_intel_gpu() {
+            if crate::host::is_intel_gpu() || crate::console::is_pascal_4gb() {
+                // Intel Arc uses XeSS; Pascal GP107 lacks hardware VRS and routes
+                // foveated shading through software velocity-stencil VRS instead.
                 Mode::Off
             } else if crate::console::is_turbo() {
                 Mode::FoveatedAggressive
@@ -433,7 +435,7 @@ pub fn active_label() -> Option<&'static str> {
         return None;
     }
     let caps = CAPS.get().copied().or_else(|| crate::host::host().map(caps))?;
-    label_for(m, caps)
+    label_for(m, caps).or_else(|| crate::pascal::software_stencil_vrs().then_some("SW-VRS"))
 }
 
 /// Queries and caches host GPU VRS capabilities via `D3D12_FEATURE_D3D12_OPTIONS6`.
