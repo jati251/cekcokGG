@@ -359,11 +359,40 @@ const RT_LITE_SOFT_DEFAULTS: &[(&str, &str)] = &[
 /// via `LARP_TURBO=0`). Imperceptible RAGE visual cuts that preserve RTGI,
 /// denoisers, and post-FX art direction.
 const TURBO_SOFT_DEFAULTS: &[(&str, &str)] = &[
+    // Draw-call & geometry culling surgery (slashes 6,200+ draws/frame).
+    ("small_cull_threshold", "2"),
+    ("lod_scale", "0.75"),
+    ("grass_lod", "0.5"),
+    ("tree_quality", "low"),
     ("tree_tessellation_enabled", "off"),
+    ("tessellation", "low"),
+    ("water_tessellation_quality", "low"),
+    ("water_simulation_quality", "low"),
+    ("water_surface_wave_sim_quality", "low"),
+    // Raster shadow, lighting, and material shader cuts.
+    ("directional_shadow_quality", "low"),
+    ("local_shadow_quality", "low"),
+    ("shadow_soft_shadows", "low"),
+    ("shadow_alpha_shadow_quality", "low"),
+    ("shadow_alpha_tinted_shadows", "off"),
     ("shadow_grass_shadows", "low"),
-    ("draw_scale", "85%"),
+    ("shadow_long_shadows", "off"),
+    ("directional_screen_space_shadow_quality", "1"),
+    ("world_height_shadow_quality", "1"),
+    ("lighting_quality", "low"),
     ("volumetrics_quality", "low"),
+    ("volumetrics_lighting_quality", "low"),
+    ("subsurface_scatter_quality", "low"),
+    ("pom_quality", "low"),
+    ("mirror_quality", "low"),
+    ("alpha_transmission", "low"),
+    ("fur_display_quality", "low"),
     ("hair_simulation_quality", "low"),
+    ("hair_gpu_memory_budget", "low"),
+    ("water_lighting_quality", "low"),
+    ("ssro_sample_count", "1"),
+    ("map_msaa", "off"),
+    ("draw_scale", "85%"),
     ("deepsurface_quality", "low"),
     ("imposter_quality", "low"),
     ("decal_quality", "low"),
@@ -383,13 +412,17 @@ const HANDHELD_SOFT_DEFAULTS: &[(&str, &str)] = &[
     ("frame_generation", "2x"),
     ("texture_detail", "2 levels down"),
     ("draw_scale", "50%"),
+    ("small_cull_threshold", "4"),
+    ("lod_scale", "0.5"),
+    ("grass_lod", "0.25"),
+    ("directional_screen_space_shadow_quality", "0"),
+    ("world_height_shadow_quality", "0"),
+    ("water_reflection_ssr", "off"),
     ("crowd_density", "40%"),
     ("traffic_density", "40%"),
     ("water_reflection_res_x", "256"),
     ("water_reflection_res_y", "128"),
     ("vehicle_hd_count", "1"),
-    ("ssro_sample_count", "1"),
-    ("shadow_long_shadows", "off"),
 ];
 
 /// Keys actively taking effect from each soft-default layer (not overridden by
@@ -1687,7 +1720,7 @@ volumetrics_quality = high
         // Unset keys still get their soft defaults across all 3 layers.
         assert_eq!(opt_by_key(&opts, "shadow_particle_shadows").written(), Some(0.0));
         assert_eq!(opt_by_key(&opts, "bvh_quality").written(), Some(0.0));
-        assert_eq!(opt_by_key(&opts, "ssro_sample_count").written(), Some(2.0));
+        assert_eq!(opt_by_key(&opts, "ssro_sample_count").written(), Some(1.0));
         assert_eq!(opt_by_key(&opts, "water_reflection_res_y").written(), Some(256.0));
         assert_eq!(opt_by_key(&opts, "vehicle_hd_count").written(), Some(3.0));
         assert_eq!(opt_by_key(&opts, "shadow_grass_shadows").written(), Some(0.0));
@@ -1859,9 +1892,9 @@ volumetrics_quality = high
             assert_eq!(read(b, 0x5d0, Kind::I32), 0.0);
             assert_eq!(read(b, 0x500, Kind::I32), 0.0);
             assert_eq!(read(b, 0x4c0, Kind::I32), 0.0);
-            assert!((read(b, 0x524, Kind::F32) - 0.85).abs() < 1e-4);
-            assert!((read(b, 0x518, Kind::F32) - 0.85).abs() < 1e-4);
-            assert!(read(b, 0x55c, Kind::F32) > 0.0);
+            assert!((read(b, 0x524, Kind::F32) - 0.75).abs() < 1e-4);
+            assert!((read(b, 0x518, Kind::F32) - 0.50).abs() < 1e-4);
+            assert!((read(b, 0x55c, Kind::F32) - 2.0).abs() < 1e-4);
         }
 
         // Verify explicit LARP_DRAW_SCALE=100% env override wins over Turbo's 85% soft default.
@@ -1954,7 +1987,8 @@ volumetrics_quality = high
             assert_eq!(read(b, 0x5a8, Kind::Bool), 0.0);
             assert_eq!(read(b, 0x4a8, Kind::I32), 0.0);
             assert!((read(b, 0x524, Kind::F32) - 0.50).abs() < 1e-4);
-            assert!((read(b, 0x518, Kind::F32) - 0.50).abs() < 1e-4);
+            assert!((read(b, 0x518, Kind::F32) - 0.25).abs() < 1e-4);
+            assert!((read(b, 0x55c, Kind::F32) - 4.0).abs() < 1e-4);
         }
 
         // Explicit user `settings.ini` and `LARP_*` env overrides strictly win over Layer 4 Handheld.
@@ -2008,7 +2042,15 @@ shadow_long_shadows = on
         assert_eq!(opt_by_key(&opts_overridden, "ssro_sample_count").written(), Some(1.0));
         assert_eq!(
             applied_overridden.handheld,
-            vec!["water_reflection_res_y", "ssro_sample_count"]
+            vec![
+                "small_cull_threshold",
+                "lod_scale",
+                "grass_lod",
+                "directional_screen_space_shadow_quality",
+                "world_height_shadow_quality",
+                "water_reflection_ssr",
+                "water_reflection_res_y",
+            ]
         );
     }
 }
