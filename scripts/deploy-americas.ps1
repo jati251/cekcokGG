@@ -143,10 +143,12 @@ $exe = $exeCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf 
     Get-Item | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
 if (-not $exe) { throw 'cekcokgg.exe not found. Run with -Build or .\scripts\build-release.ps1 first.' }
 
-$shaderDir = if (Test-Path -LiteralPath (Join-Path $repo 'dist\cekcokgg-win64\shader-replace')) {
-    Join-Path $repo 'dist\cekcokgg-win64\shader-replace'
+$targetShaders = Join-Path $repo 'target\shader-replace'
+$distShaders = Join-Path $repo 'dist\cekcokgg-win64\shader-replace'
+$shaderDir = if ($Build -or $PgoGenerate -or $PgoUse -or (Test-Path -LiteralPath $targetShaders)) {
+    $targetShaders
 } else {
-    Join-Path $repo 'target\shader-replace'
+    $distShaders
 }
 
 $launcherRoot = Join-Path $env:LOCALAPPDATA 'AmericasLauncher'

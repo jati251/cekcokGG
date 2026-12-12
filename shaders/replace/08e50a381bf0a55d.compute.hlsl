@@ -1,3 +1,4 @@
+#include "half_rate_rt.hlsli"
 // 08e50a381bf0a55d, compute: RaytraceVBuffer_RayBinning_ShaderBinning_Shared, the V-buffer of traced
 // hits (32-bit node-test form, no far structure).
 //
@@ -774,7 +775,7 @@ void comp_main()
                                         uint _8248 = 0u;
                                         float3 rq_o = float3(_6698, _6699, _6700);
                                         float3 rq_d = float3(_830, _826, _834);
-                                        float rq_tmax = asfloat(1176256512u);
+                                        float rq_tmax = LARP_RT_REFL_TMAX(asfloat(1176256512u));
                                         if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                         {
                                             RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
@@ -784,7 +785,7 @@ void comp_main()
                                             {
                                                 // The title's stop (console 0x1E4C, v_cmp_le_u32 s67, v21; s67 = cb +0x1AC, _1005): a lane whose count has
                                                 // reached the cap leaves the walk with its committed state.
-                                                if (_1005 <= rq1_n)
+                                                if (LARP_RT_REFL_CAP(_1005) <= rq1_n)
                                                 {
                                                     rq.Abort();
                                                     break;
@@ -2482,7 +2483,7 @@ void comp_main()
                                         uint _2813 = 0u;
                                         float3 rq_o = float3(_1243, _1244, _1245);
                                         float3 rq_d = float3(_830, _826, _834);
-                                        float rq_tmax = asfloat(1176256512u);
+                                        float rq_tmax = LARP_RT_REFL_TMAX(asfloat(1176256512u));
                                         if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                         {
                                             RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
@@ -2492,7 +2493,7 @@ void comp_main()
                                             {
                                                 // The title's stop (console 0x35B4, v_cmp_le_u32 s67, v21; s67 = cb +0x1AC, _1005): a lane whose count has
                                                 // reached the cap leaves the walk with its committed state.
-                                                if (_1005 <= rq2_n)
+                                                if (LARP_RT_REFL_CAP(_1005) <= rq2_n)
                                                 {
                                                     rq.Abort();
                                                     break;
@@ -5264,7 +5265,7 @@ void comp_main()
                                             uint _14406 = 1176256512u;
                                             float3 rq_o = float3(_848, _851, _854);
                                             float3 rq_d = float3(_830, _826, _834);
-                                            float rq_tmax = asfloat(_14404);
+                                            float rq_tmax = LARP_RT_REFL_TMAX(asfloat(_14404));
                                             if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                             {
                                                 RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
@@ -5274,7 +5275,7 @@ void comp_main()
                                                 {
                                                     // The title's stop (console 0x61B4, v_cmp_le_u32 s67, v31; s67 = cb +0x1AC, _1005): a lane whose count has
                                                     // reached the cap leaves the walk with its committed state.
-                                                    if (_1005 <= rq3_n)
+                                                    if (LARP_RT_REFL_CAP(_1005) <= rq3_n)
                                                     {
                                                         rq.Abort();
                                                         break;

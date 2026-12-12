@@ -1,3 +1,4 @@
+#include "half_rate_rt.hlsli"
 // 6d7fe7745ab9c6d8, compute: RaytraceVBuffer_RayBinning_ShaderBinning_Mixed_WithFar, the V-buffer of
 // traced hits (instance, primitive, barycentrics, record index) that the per-material shading reads.
 //
@@ -1007,7 +1008,7 @@ void comp_main()
                                         {
                                             float3 rq_o = float3(asfloat(_12621), asfloat(_12619), asfloat(_12660));
                                             float3 rq_d = float3(asfloat(_768), asfloat(_773), asfloat(_777));
-                                            float rq_tmax = asfloat(_12682);
+                                            float rq_tmax = LARP_RT_REFL_TMAX(asfloat(_12682));
                                             if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                             {
                                                 RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
@@ -2904,7 +2905,7 @@ void comp_main()
                                             {
                                                 float3 rq_o = float3(asfloat(_17043), asfloat(_17093), asfloat(_17046));
                                                 float3 rq_d = float3(asfloat(_768), asfloat(_773), asfloat(_777));
-                                                float rq_tmax = asfloat(_17135);
+                                                float rq_tmax = LARP_RT_REFL_TMAX(asfloat(_17135));
                                                 if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                                 {
                                                     RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
@@ -3770,7 +3771,7 @@ void comp_main()
                                                         {
                                                             float3 rq_o = float3(asfloat(_20284), asfloat(_20287), asfloat(_20327));
                                                             float3 rq_d = float3(asfloat(_768), asfloat(_773), asfloat(_777));
-                                                            float rq_tmax = asfloat(_20356);
+                                                            float rq_tmax = LARP_RT_REFL_TMAX(asfloat(_20356));
                                                             if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                                             {
                                                                 RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
@@ -5709,7 +5710,7 @@ void comp_main()
                                         {
                                             float3 rq_o = float3(asfloat(_1121), asfloat(_1123), asfloat(_1164));
                                             float3 rq_d = float3(asfloat(_768), asfloat(_773), asfloat(_777));
-                                            float rq_tmax = asfloat(_1184);
+                                            float rq_tmax = LARP_RT_REFL_TMAX(asfloat(_1184));
                                             if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                             {
                                                 RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
@@ -7570,7 +7571,7 @@ void comp_main()
                                             {
                                                 float3 rq_o = float3(asfloat(_5504), asfloat(_5457), asfloat(_5454));
                                                 float3 rq_d = float3(asfloat(_768), asfloat(_773), asfloat(_777));
-                                                float rq_tmax = asfloat(_5544);
+                                                float rq_tmax = LARP_RT_REFL_TMAX(asfloat(_5544));
                                                 if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                                 {
                                                     RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
@@ -8367,7 +8368,7 @@ void comp_main()
                                                         {
                                                             float3 rq_o = float3(asfloat(_8521), asfloat(_8524), asfloat(_8564));
                                                             float3 rq_d = float3(asfloat(_768), asfloat(_773), asfloat(_777));
-                                                            float rq_tmax = asfloat(_8591);
+                                                            float rq_tmax = LARP_RT_REFL_TMAX(asfloat(_8591));
                                                             if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                                             {
                                                                 RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
@@ -11249,7 +11250,7 @@ void comp_main()
                                             {
                                                 float3 rq_o = float3(asfloat(_803), asfloat(_807), asfloat(_799));
                                                 float3 rq_d = float3(asfloat(_768), asfloat(_773), asfloat(_777));
-                                                float rq_tmax = asfloat(_26379);
+                                                float rq_tmax = LARP_RT_REFL_TMAX(asfloat(_26379));
                                                 if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                                 {
                                                     RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };

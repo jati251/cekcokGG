@@ -106,4 +106,5 @@ pub const SWITCHES: &[&str] = &[
     "LARP_MESH_EXACT",
     "LARP_SHADER_LOOP_LIMIT",
     "LARP_SHADER_OPT",
+    "LARP_SUBPIXEL_CULL",
 ];
