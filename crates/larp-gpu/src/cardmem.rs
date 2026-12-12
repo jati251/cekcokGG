@@ -330,6 +330,33 @@ pub(crate) fn figures() -> Option<Figures> {
     look().0
 }
 
+/// Whether card memory usage is currently above the target watermark.
+pub(crate) fn under_pressure() -> bool {
+    figures().is_some_and(|f| f.used > f.target())
+}
+
+/// Maps a [`Pool`] and current VRAM pressure state to a DX12 residency class.
+pub(crate) const fn residency_class_for_pool(
+    pool: Pool,
+    under_pressure: bool,
+) -> crate::residency::ResidencyClass {
+    crate::residency::classify_pool(pool, under_pressure)
+}
+
+/// Demotes a committed streaming/copy resource to `LOW` residency priority
+/// when VRAM usage is above target and `LARP_RESIDENCY_PRIORITY` is enabled.
+/// Gracefully no-ops otherwise.
+pub fn demote_resource_under_pressure(
+    device: &windows::Win32::Graphics::Direct3D12::ID3D12Device,
+    resource: &windows::Win32::Graphics::Direct3D12::ID3D12Resource,
+) -> bool {
+    if !under_pressure() {
+        return false;
+    }
+    let class = residency_class_for_pool(Pool::Copies, true);
+    crate::residency::set_resource_priority(device, resource, class)
+}
+
 /// The texture detail the player asked for (`larp_game` `settings.rs`
 /// `Target::TextureDetail`): how many levels below the title's choice every
 /// streamed texture is asked for, 0 to 2. The title's own band choice is
@@ -668,9 +695,22 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
             mb(all.saturating_sub(pooled))
         )
     });
+    let residency = if crate::residency::enabled() {
+        let s = crate::residency::stats();
+        if s.total_assigned() > 0 || s.failed > 0 {
+            format!(
+                "; residency priorities: high {}, normal {}, low {} (err {})",
+                s.high, s.normal, s.low, s.failed
+            )
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
     format!(
         "; the card's budget: target {} of a budget of {}{}, the use {} it by {}; by class: {classes} (what no pool names \
-         is with the required){heaps}; since the last line: {} of {} looks over the target, {} kept textures dropped for \
+         is with the required){heaps}{residency}; since the last line: {} of {} looks over the target, {} kept textures dropped for \
          it ({} MB), {} textures placed in a heap made past it, {} given a heap of their own; of {} streamed textures \
          placed {} on 4 KiB, {} MB less than at 64 KiB",
         mb(f.target()),
@@ -894,5 +934,43 @@ mod tests {
         assert!(figs.target_for(true) <= 3_200 << 20);
         let figs_large = Figures { budget: system_8gb, system: system_8gb, used: 0 };
         assert_eq!(figs_large.target_for(true), 3_200 << 20);
+    }
+
+    #[test]
+    fn ultra_light_keeps_effective_card_budget_uncapped() {
+        // CRITICAL: ultra-light must NEVER cap effective_card_budget on discrete
+        // GPUs (so RTX VRAM budget stays uncapped and VRAM relief -2 never triggers).
+        let system_8gb = 8 * GIB;
+        let system_12gb = 12 * GIB;
+        assert_eq!(
+            effective_card_budget_full(system_8gb, 0, false, false, true, false, Some(16 * GIB)),
+            system_8gb
+        );
+        assert_eq!(
+            effective_card_budget_full(system_12gb, 0, false, false, true, false, Some(32 * GIB)),
+            system_12gb
+        );
+    }
+
+    #[test]
+    fn cardmem_pool_residency_classification_matches_priority_tiers() {
+        use crate::residency::ResidencyClass;
+
+        assert_eq!(
+            residency_class_for_pool(Pool::Textures, false),
+            ResidencyClass::CriticalRenderTarget
+        );
+        assert_eq!(
+            residency_class_for_pool(Pool::Geometry, false),
+            ResidencyClass::ActiveGeometry
+        );
+        assert_eq!(
+            residency_class_for_pool(Pool::Streamed, false),
+            ResidencyClass::ColdStreamingOrCopy
+        );
+        assert_eq!(
+            residency_class_for_pool(Pool::Copies, true),
+            ResidencyClass::ColdStreamingOrCopy
+        );
     }
 }
