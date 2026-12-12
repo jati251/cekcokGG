@@ -9,22 +9,22 @@ import { el } from './utils'
  * space. Design size 1040x700 = 100%. A fixed scale can be picked in Appearance.
  */
 
-const UI_SCALE_KEY = 'vodka.uiScale'
+const UI_SCALE_KEY = 'cekcok.uiScale'
 const UI_SCALE_CHOICES: [string, string][] = [
-  ['auto', 'Auto'],
-  ['0.9', '90%'],
   ['1', '100%'],
+  ['0.9', '90%'],
   ['1.15', '115%'],
   ['1.3', '130%'],
+  ['auto', 'Auto'],
 ]
 let appliedZoom = 0
 
 export function readUiScale(): string {
   try {
     const value = localStorage.getItem(UI_SCALE_KEY)
-    return value && UI_SCALE_CHOICES.some(([v]) => v === value) ? value : 'auto'
+    return value && UI_SCALE_CHOICES.some(([v]) => v === value) ? value : '1'
   } catch {
-    return 'auto'
+    return '1'
   }
 }
 
