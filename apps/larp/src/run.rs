@@ -385,6 +385,12 @@ fn diagnostics() {
 
 /// DLLs the host or our runtime provide are never taken from the title.
 fn title_dll(host: &larp_hle::HostPolicy, dll: &str) -> bool {
+    // `bink2scarlett.dll` is a title DLL that `larp-hle::modules::bink` only
+    // partially wraps (forwarding to its real exports), so it must still be
+    // mapped alongside the title for all unhooked Bink imports.
+    if dll.eq_ignore_ascii_case("bink2scarlett.dll") {
+        return true;
+    }
     !host.allows(dll) && !larp_hle::registry().iter().any(|m| m.serves(dll))
 }
 
