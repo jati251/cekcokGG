@@ -66,12 +66,14 @@ const BLOCK_COMPACT: u64 = 32 << 20;
 const BLOCK_ULTRA_COMPACT: u64 = 16 << 20;
 const BLOCK_HANDHELD: u64 = 8 << 20;
 
-fn select_block_size(
+fn select_block_size_for(
     override_mb: Option<&str>,
     tight_budget: bool,
     ultra_tight_budget: bool,
     pc_optimized: bool,
     handheld: bool,
+    ultra_light: bool,
+    pascal_4gb: bool,
 ) -> u64 {
     if let Some(raw) = override_mb
         && let Ok(mb) = raw.trim().parse::<u64>()
@@ -79,15 +81,34 @@ fn select_block_size(
     {
         return mb << 20;
     }
-    if handheld {
+    if handheld || pascal_4gb {
         BLOCK_HANDHELD
-    } else if pc_optimized && ultra_tight_budget {
+    } else if ultra_light || (pc_optimized && ultra_tight_budget) {
         BLOCK_ULTRA_COMPACT
     } else if tight_budget {
         BLOCK_COMPACT
     } else {
         BLOCK
     }
+}
+
+#[cfg(test)]
+fn select_block_size(
+    override_mb: Option<&str>,
+    tight_budget: bool,
+    ultra_tight_budget: bool,
+    pc_optimized: bool,
+    handheld: bool,
+) -> u64 {
+    select_block_size_for(
+        override_mb,
+        tight_budget,
+        ultra_tight_budget,
+        pc_optimized,
+        handheld,
+        false,
+        false,
+    )
 }
 
 /// The allocator and its pools (the shim's `Heaps`), kept for the run.
@@ -112,12 +133,14 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
     let override_mb = std::env::var("LARP_TEX_BLOCK_MB").ok();
     let tight = crate::cardmem::tight_budget();
     let ultra_tight = crate::cardmem::ultra_tight_budget();
-    let block = select_block_size(
+    let block = select_block_size_for(
         override_mb.as_deref(),
         tight,
         ultra_tight,
         crate::console::is_pc_optimized(),
         crate::console::is_handheld(),
+        crate::console::is_ultra_light(),
+        crate::console::is_pascal_4gb(),
     );
     ALLOCATOR
         .get_or_init(|| {

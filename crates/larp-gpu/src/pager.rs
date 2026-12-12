@@ -178,12 +178,16 @@ const PASCAL_4GB_CATEGORY_TARGET: u64 = 768 << 20;
 /// (`768 MiB`). Under `Console::Handheld`, cap to [`HANDHELD_CATEGORY_TARGET`]
 /// (`960 MiB`). Otherwise, for an adapter under 10 GiB, use a third of the
 /// lesser of its effective memory and the current process budget, rounded to 64 KiB.
+/// Brutal streamed category cap (`1,280 MiB`) under `Console::UltraLight`.
+const ULTRA_LIGHT_CATEGORY_TARGET: u64 = 1_280 << 20;
+
 fn auto_category_target_for(
     asked: u64,
     process_budget: u64,
     physical: u64,
     handheld: bool,
     pascal_4gb: bool,
+    ultra_light: bool,
 ) -> u64 {
     if asked != 0 {
         return asked;
@@ -204,6 +208,14 @@ fn auto_category_target_for(
         };
         return cap & !0xFFFF;
     }
+    if ultra_light {
+        let cap = match (process_budget, physical) {
+            (0, 0) => ULTRA_LIGHT_CATEGORY_TARGET,
+            (p, 0) | (0, p) => (p / 3).min(ULTRA_LIGHT_CATEGORY_TARGET),
+            (p, ph) => (p.min(ph) / 3).min(ULTRA_LIGHT_CATEGORY_TARGET),
+        };
+        return cap & !0xFFFF;
+    }
     if physical == 0 || physical >= (10 << 30) {
         return 0;
     }
@@ -212,7 +224,7 @@ fn auto_category_target_for(
 
 #[cfg(test)]
 fn auto_category_target(asked: u64, process_budget: u64, physical: u64, handheld: bool) -> u64 {
-    auto_category_target_for(asked, process_budget, physical, handheld, false)
+    auto_category_target_for(asked, process_budget, physical, handheld, false, false)
 }
 
 /// The target the launch asked for (`larp run --stream-budget`) lowers
@@ -240,18 +252,21 @@ fn lower_categories() {
     let asked = ASKED.load(Relaxed) & !0xFFFF;
     let handheld = crate::console::is_handheld();
     let pascal_4gb = crate::console::is_pascal_4gb();
+    let ultra_light = crate::console::is_ultra_light();
     let source = if asked != 0 {
         "--stream-budget"
     } else if pascal_4gb {
         "pascal-4gb 4 GB GDDR5 target"
     } else if handheld {
         "handheld 16 GB UMA target"
+    } else if ultra_light {
+        "ultra-light brutal RAM/VRAM diet target"
     } else {
         "auto for this card's memory"
     };
     let physical = crate::host::host().map_or(0, |h| h.adapter_memory());
     let process = crate::cardmem::figures().map_or(0, |f| f.budget);
-    let asked = auto_category_target_for(asked, process, physical, handheld, pascal_4gb);
+    let asked = auto_category_target_for(asked, process, physical, handheld, pascal_4gb, ultra_light);
     if asked == 0 {
         return;
     }
@@ -661,16 +676,22 @@ const ARENA_KEEP_LOW_RAM_MB: u64 = 96;
 const ARENA_KEEP_HANDHELD_MB: u64 = 32;
 const LOW_RAM_TOTAL_BYTES: u64 = 16 << 30;
 
-fn arena_keep_mb(
+const ARENA_KEEP_PASCAL_MB: u64 = 0;
+
+fn arena_keep_mb_for(
     override_val: Option<&str>,
     total_phys: Option<u64>,
     pc_optimized: bool,
     handheld: bool,
+    ultra_light: bool,
+    pascal_4gb: bool,
 ) -> u64 {
     if let Some(mb) = override_val.and_then(|v| v.trim().parse::<u64>().ok()) {
         return mb;
     }
-    if handheld {
+    if pascal_4gb {
+        ARENA_KEEP_PASCAL_MB
+    } else if handheld || ultra_light {
         ARENA_KEEP_HANDHELD_MB
     } else if pc_optimized && total_phys.is_some_and(|b| b <= LOW_RAM_TOTAL_BYTES) {
         ARENA_KEEP_LOW_RAM_MB
@@ -679,19 +700,31 @@ fn arena_keep_mb(
     }
 }
 
+#[cfg(test)]
+fn arena_keep_mb(
+    override_val: Option<&str>,
+    total_phys: Option<u64>,
+    pc_optimized: bool,
+    handheld: bool,
+) -> u64 {
+    arena_keep_mb_for(override_val, total_phys, pc_optimized, handheld, false, false)
+}
+
 /// Up to this many arena pages given back stay committed instead of being
 /// decommitted (`VirtualFree`) and re-committed on the next allocation.
-/// Default 256 MB (32 MB under `Handheld`, or 96 MB under `PcOptimized` on
-/// `<= 16 GiB` RAM); set `LARP_ARENA_KEEP=0` to disable.
+/// Default 256 MB (0 MB under `Pascal4Gb`, 32 MB under `UltraLight`/`Handheld`,
+/// or 96 MB under `PcOptimized` on `<= 16 GiB` RAM); set `LARP_ARENA_KEEP=0` to disable.
 fn keep_pages() -> u32 {
     static PAGES: OnceLock<u32> = OnceLock::new();
     *PAGES.get_or_init(|| {
         let override_val = std::env::var("LARP_ARENA_KEEP").ok();
-        let mb = arena_keep_mb(
+        let mb = arena_keep_mb_for(
             override_val.as_deref(),
             crate::host::total_physical_ram(),
             crate::console::is_pc_optimized(),
             crate::console::is_handheld(),
+            crate::console::is_ultra_light(),
+            crate::console::is_pascal_4gb(),
         );
         let pages = (mb.min(1 << 20) << 20) / PAGE as u64;
         if pages > 0 {
@@ -699,6 +732,8 @@ fn keep_pages() -> u32 {
                 mb,
                 "streamed memory: up to {mb} MB of returned arena pages stay committed (set LARP_ARENA_KEEP=0 to disable)"
             );
+        } else {
+            tracing::info!("streamed memory: returned arena pages are decommitted immediately (0 MB kept)");
         }
         pages as u32
     })
