@@ -688,12 +688,19 @@ fn right_span(text: String, tone: Tone) -> Span {
 
 fn active_profile_header() -> (String, String) {
     let profile = match larp_gpu::console::current() {
+        larp_gpu::console::Console::UltraLight => "Ultra-Light",
         larp_gpu::console::Console::PcOptimized => "PC-Opt",
         larp_gpu::console::Console::Handheld => "Handheld",
+        larp_gpu::console::Console::Pascal4Gb => "Pascal 4GB",
         larp_gpu::console::Console::SeriesS => "Series S",
         larp_gpu::console::Console::SeriesX => "Series X",
     };
     let mut flags: Vec<&str> = Vec::new();
+    if larp_gpu::console::is_pascal_4gb() {
+        flags.push("Zero-DXR");
+    } else if larp_gpu::console::is_ultra_light() {
+        flags.push("RAGE-Diet");
+    }
     if larp_gpu::console::is_turbo() {
         flags.push("TURBO");
     }

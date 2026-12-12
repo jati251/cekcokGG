@@ -430,6 +430,90 @@ const HANDHELD_SOFT_DEFAULTS: &[(&str, &str)] = &[
     ("vehicle_hd_count", "1"),
 ];
 
+/// Layer 5: PascalForge 4 GB VRAM / Zero-DXR soft defaults active when
+/// `Console::Pascal4Gb` (`--console pascal-4gb` or `LARP_PASCAL_MODE=1`) is
+/// enabled. Configures a 50% ped/traffic/LOD diet, analytical height fog /
+/// low volumetrics (paired with 15 Hz decoupled volumetric compute throttle),
+/// FSR 3.1 compute (540p/600p internal) at 30 FPS (40 FPS configurable),
+/// single-queue submission (`async_compute_enabled = off`), RT shadows &
+/// reflections off (0-ray), and Zero-DXR GI fallback (`is_zero_dxr_gi_fallback`).
+const PASCAL_4GB_SOFT_DEFAULTS: &[(&str, &str)] = &[
+    ("upscaler", "fsr"),
+    ("upscaler_mode", "performance"),
+    ("frame_rate", "30"),
+    ("frame_generator", "fsr"),
+    ("frame_generation", "off"),
+    ("async_compute_enabled", "off"),
+    ("vrs_enabled", "off"),
+    ("texture_detail", "2 levels down"),
+    ("draw_scale", "50%"),
+    ("lod_scale", "0.5"),
+    ("grass_lod", "0.25"),
+    ("small_cull_threshold", "4"),
+    ("crowd_density", "50%"),
+    ("traffic_density", "50%"),
+    ("volumetrics_quality", "low"),
+    ("volumetrics_lighting_quality", "low"),
+    ("volumetrics_raymarch_resolution_unclamped", "off"),
+    ("rt_directional_shadows", "low"),
+    ("rt_local_shadows", "low"),
+    ("rt_lod_light_shadows", "off"),
+    ("rt_dynamic_shadows", "off"),
+    ("reflection_quality", "low"),
+    ("global_illumination_quality", "low"),
+    ("water_reflection_ssr", "off"),
+    ("water_reflection_res_x", "256"),
+    ("water_reflection_res_y", "128"),
+    ("vehicle_hd_count", "1"),
+];
+
+/// Layer 4.5: Ultra-Light RAGE 9 Diet soft defaults (DEFAULT profile for
+/// RTX 20 / 30 / 40 via `--console ultra-light`, `LARP_ULTRA_LIGHT=1`, or
+/// `LARP_RAGE_DIET=1`). Strips heavy volumetrics, hair, tessellation, grass
+/// shadows, and post-FX; disables RT shadows & reflections; runs ultra-lean
+/// ChronoRTGI (90 m clamp, or optional Zero-DXR); keeps hardware VRS++,
+/// Mesh Shaders, Async Compute, and DLSS + MFG 2x-4x enabled on RTX.
+const ULTRA_LIGHT_SOFT_DEFAULTS: &[(&str, &str)] = &[
+    ("upscaler", "dlss"),
+    ("upscaler_mode", "performance"),
+    ("frame_generator", "dlss"),
+    ("async_compute_enabled", "on"),
+    ("vrs_enabled", "on"),
+    ("draw_scale", "70%"),
+    ("lod_scale", "0.5"),
+    ("grass_lod", "0.25"),
+    ("small_cull_threshold", "4"),
+    ("crowd_density", "65%"),
+    ("traffic_density", "65%"),
+    ("vehicle_hd_count", "2"),
+    ("volumetrics_quality", "low"),
+    ("volumetrics_lighting_quality", "low"),
+    ("volumetrics_raymarch_resolution_unclamped", "off"),
+    ("hair_simulation_quality", "low"),
+    ("hair_gpu_memory_budget", "low"),
+    ("fur_display_quality", "low"),
+    ("tessellation", "low"),
+    ("tree_tessellation_enabled", "off"),
+    ("water_tessellation_quality", "low"),
+    ("shadow_grass_shadows", "low"),
+    ("shadow_long_shadows", "off"),
+    ("shadow_particle_shadows", "off"),
+    ("shadow_alpha_tinted_shadows", "off"),
+    ("motion_blur", "off"),
+    ("depth_of_field", "off"),
+    ("lens_flares_screen_res_div_exponent", "3"),
+    ("rt_directional_shadows", "low"),
+    ("rt_local_shadows", "low"),
+    ("rt_lod_light_shadows", "off"),
+    ("rt_dynamic_shadows", "off"),
+    ("reflection_quality", "low"),
+    ("global_illumination_quality", "low"),
+    ("bvh_quality", "low"),
+    ("water_reflection_ssr", "off"),
+    ("water_reflection_res_x", "256"),
+    ("water_reflection_res_y", "128"),
+];
+
 /// Keys actively taking effect from each soft-default layer (not overridden by
 /// an explicit `settings.ini` choice or `LARP_*` environment variable).
 struct SoftDefaultsApplied {
@@ -437,6 +521,8 @@ struct SoftDefaultsApplied {
     rt_lite: Vec<&'static str>,
     turbo: Vec<&'static str>,
     handheld: Vec<&'static str>,
+    ultra_light: Vec<&'static str>,
+    pascal_4gb: Vec<&'static str>,
 }
 
 /// Whether `LARP_PC_OPT_RAGE_TUNING` permits Layer 1 soft defaults (enabled by
@@ -448,10 +534,11 @@ fn pc_opt_rage_tuning_enabled(env_val: Option<&str>) -> bool {
 }
 
 /// Applies Layer 1 (`pc-optimized`), Layer 2 (Hybrid `RT Lite`), Layer 3
-/// (`Turbo`), and Layer 4 (`Handheld`) soft defaults to `opts` in strict
-/// precedence order:
-/// `LARP_*` env > explicit `settings.ini`/F10 > Layer 4 Handheld > Layer 3 Turbo
-/// > Layer 2 RT Lite > Layer 1 pc-optimized > stock title.
+/// (`Turbo`), Layer 4 (`Handheld`), and Layer 5 (`Pascal 4GB`) soft defaults
+/// to `opts` in strict precedence order:
+/// `LARP_*` env > explicit `settings.ini`/F10 > Layer 5 Pascal 4GB > Layer 4 Handheld
+/// > Layer 3 Turbo > Layer 2 RT Lite > Layer 1 pc-optimized > stock title.
+#[allow(clippy::too_many_arguments)]
 fn apply_soft_defaults(
     opts: &mut [Opt],
     pc_optimized: bool,
@@ -459,11 +546,15 @@ fn apply_soft_defaults(
     rt_lite: bool,
     turbo: bool,
     handheld: bool,
+    ultra_light: bool,
+    pascal_4gb: bool,
 ) -> SoftDefaultsApplied {
     let mut pc_opt_applied = Vec::new();
     let mut rt_lite_applied = Vec::new();
     let mut turbo_applied = Vec::new();
     let mut handheld_applied = Vec::new();
+    let mut ultra_light_applied = Vec::new();
+    let mut pascal_4gb_applied = Vec::new();
     let mut apply_layer = |entries: &[(&'static str, &'static str)], applied: &mut Vec<&'static str>| {
         for &(key, value) in entries {
             let Some(opt) = opts.iter_mut().find(|o| o.def.key == key) else {
@@ -480,7 +571,7 @@ fn apply_soft_defaults(
             }
         }
     };
-    if (pc_optimized || turbo || handheld) && rage_tuning {
+    if (pc_optimized || turbo || handheld || ultra_light || pascal_4gb) && rage_tuning {
         apply_layer(PC_OPT_SOFT_DEFAULTS, &mut pc_opt_applied);
     }
     if rt_lite {
@@ -492,18 +583,26 @@ fn apply_soft_defaults(
     if handheld {
         apply_layer(HANDHELD_SOFT_DEFAULTS, &mut handheld_applied);
     }
+    if ultra_light && !pascal_4gb {
+        apply_layer(ULTRA_LIGHT_SOFT_DEFAULTS, &mut ultra_light_applied);
+    }
+    if pascal_4gb {
+        apply_layer(PASCAL_4GB_SOFT_DEFAULTS, &mut pascal_4gb_applied);
+    }
     SoftDefaultsApplied {
         pc_opt: pc_opt_applied,
         rt_lite: rt_lite_applied,
         turbo: turbo_applied,
         handheld: handheld_applied,
+        ultra_light: ultra_light_applied,
+        pascal_4gb: pascal_4gb_applied,
     }
 }
 
 /// Builds the full option table from a parsed `settings.ini`, an environment
 /// lookup, and the active soft-default flags.
 #[allow(clippy::too_many_arguments)]
-fn build_opts(
+fn build_opts_full(
     file: &file::File,
     path: &Path,
     env_lookup: impl Fn(&Setting) -> Option<(String, f64)>,
@@ -512,6 +611,8 @@ fn build_opts(
     rt_lite: bool,
     turbo: bool,
     handheld: bool,
+    ultra_light: bool,
+    pascal_4gb: bool,
 ) -> (Vec<Opt>, SoftDefaultsApplied) {
     let mut opts: Vec<Opt> = SETTINGS
         .iter()
@@ -566,11 +667,73 @@ fn build_opts(
             ),
         }
     }
-    let applied = apply_soft_defaults(&mut opts, pc_optimized, rage_tuning, rt_lite, turbo, handheld);
+    let applied = apply_soft_defaults(
+        &mut opts,
+        pc_optimized,
+        rage_tuning,
+        rt_lite,
+        turbo,
+        handheld,
+        ultra_light,
+        pascal_4gb,
+    );
     for o in &mut opts {
         o.running = o.wanted;
     }
     (opts, applied)
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn build_opts_with_pascal(
+    file: &file::File,
+    path: &Path,
+    env_lookup: impl Fn(&Setting) -> Option<(String, f64)>,
+    pc_optimized: bool,
+    rage_tuning: bool,
+    rt_lite: bool,
+    turbo: bool,
+    handheld: bool,
+    pascal_4gb: bool,
+) -> (Vec<Opt>, SoftDefaultsApplied) {
+    build_opts_full(
+        file,
+        path,
+        env_lookup,
+        pc_optimized,
+        rage_tuning,
+        rt_lite,
+        turbo,
+        handheld,
+        false,
+        pascal_4gb,
+    )
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn build_opts(
+    file: &file::File,
+    path: &Path,
+    env_lookup: impl Fn(&Setting) -> Option<(String, f64)>,
+    pc_optimized: bool,
+    rage_tuning: bool,
+    rt_lite: bool,
+    turbo: bool,
+    handheld: bool,
+) -> (Vec<Opt>, SoftDefaultsApplied) {
+    build_opts_full(
+        file,
+        path,
+        env_lookup,
+        pc_optimized,
+        rage_tuning,
+        rt_lite,
+        turbo,
+        handheld,
+        false,
+        false,
+    )
 }
 
 /// Reads the settings file at `path`, writing it with its defaults first
@@ -603,11 +766,13 @@ pub fn load(path: PathBuf) {
     };
     let file = file::File::parse(&text);
     let handheld = larp_gpu::console::is_handheld();
-    let pc_opt = larp_gpu::console::is_pc_optimized() || handheld;
+    let pascal_4gb = larp_gpu::console::is_pascal_4gb();
+    let ultra_light = larp_gpu::console::is_ultra_light() && !pascal_4gb;
+    let pc_opt = larp_gpu::console::is_pc_optimized() || handheld || ultra_light || pascal_4gb;
     let rage_tuning_env = std::env::var("LARP_PC_OPT_RAGE_TUNING").ok();
     let rage_tuning = pc_opt_rage_tuning_enabled(rage_tuning_env.as_deref());
     let turbo = larp_gpu::console::is_turbo()
-        || (handheld
+        || ((handheld || ultra_light || pascal_4gb)
             && larp_gpu::console::parse_turbo_env(
                 std::env::var("LARP_TURBO").ok().as_deref(),
             ) != Some(false));
@@ -617,7 +782,7 @@ pub fn load(path: PathBuf) {
                 std::env::var("LARP_RT_LITE").ok().as_deref(),
                 turbo,
             ));
-    let (opts, applied) = build_opts(
+    let (opts, applied) = build_opts_full(
         &file,
         &path,
         env,
@@ -626,6 +791,8 @@ pub fn load(path: PathBuf) {
         rt_lite,
         turbo,
         handheld,
+        ultra_light,
+        pascal_4gb,
     );
     if (pc_opt || turbo || handheld) && !rage_tuning {
         tracing::info!(
@@ -661,6 +828,21 @@ pub fn load(path: PathBuf) {
             count = applied.handheld.len(),
             keys = %applied.handheld.join(", "),
             "settings: Handheld 720p UMA soft defaults active (1280x720 + XeSS Performance + 2 levels down + RAGE handheld cuts; RTGI low preserved)"
+        );
+    }
+    if ultra_light {
+        tracing::info!(
+            count = applied.ultra_light.len(),
+            keys = %applied.ultra_light.join(", "),
+            "settings: Ultra-Light RAGE 9 Diet soft defaults active (RTX 20/30/40: stripped volumetrics/hair/tessellation/post-FX, RT shadows/reflections off, ChronoRTGI 90m, VRS++, DLSS + Async Compute)"
+        );
+    }
+    if pascal_4gb {
+        tracing::info!(
+            count = applied.pascal_4gb.len(),
+            zero_dxr_gi = larp_gpu::console::is_zero_dxr_gi_fallback(),
+            keys = %applied.pascal_4gb.join(", "),
+            "settings: Pascal 4GB (PascalForge) soft defaults active (50% ped/traffic/LOD diet, FSR 3.1 540p/600p, 30 FPS cap, low volumetrics / 15 Hz throttle, RT off + Zero-DXR GI)"
         );
     }
     for o in &opts {
@@ -1602,6 +1784,8 @@ mod tests {
             .chain(RT_LITE_SOFT_DEFAULTS.iter())
             .chain(TURBO_SOFT_DEFAULTS.iter())
             .chain(HANDHELD_SOFT_DEFAULTS.iter())
+            .chain(ULTRA_LIGHT_SOFT_DEFAULTS.iter())
+            .chain(PASCAL_4GB_SOFT_DEFAULTS.iter())
         {
             let def = SETTINGS
                 .iter()
@@ -2057,5 +2241,80 @@ shadow_long_shadows = on
                 "water_reflection_res_y",
             ]
         );
+    }
+
+    #[test]
+    fn pascal_4gb_layer_5_applies_rage9_diet_and_yields_to_user_overrides() {
+        let f = file::File::parse(&file::default_text());
+        let (opts, applied) = build_opts_with_pascal(
+            &f,
+            Path::new("settings.ini"),
+            |_| None,
+            true,
+            true,
+            false,
+            true,
+            false,
+            true,
+        );
+        assert_eq!(applied.pascal_4gb.len(), PASCAL_4GB_SOFT_DEFAULTS.len());
+        assert_eq!(opt_by_key(&opts, "upscaler").written(), Some(2.0)); // fsr
+        assert_eq!(opt_by_key(&opts, "upscaler_mode").written(), Some(0.5)); // performance (540p/600p)
+        assert_eq!(opt_by_key(&opts, "frame_rate").written(), Some(30.0));
+        assert_eq!(opt_by_key(&opts, "async_compute_enabled").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "vrs_enabled").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "draw_scale").written(), Some(0.5));
+        assert_eq!(opt_by_key(&opts, "crowd_density").written(), Some(0.5));
+        assert_eq!(opt_by_key(&opts, "traffic_density").written(), Some(0.5));
+        assert_eq!(opt_by_key(&opts, "lod_scale").written(), Some(0.5));
+        assert_eq!(opt_by_key(&opts, "volumetrics_quality").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "rt_lod_light_shadows").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "rt_dynamic_shadows").written(), Some(0.0));
+
+        // Explicit settings.ini (e.g. 40 FPS cap) strictly wins over Pascal 4GB Layer 5.
+        let custom = file::File::parse("frame_rate = 40\ncrowd_density = 75%\n");
+        let (opts_custom, applied_custom) = build_opts_with_pascal(
+            &custom,
+            Path::new("settings.ini"),
+            |_| None,
+            true,
+            true,
+            false,
+            true,
+            false,
+            true,
+        );
+        assert_eq!(opt_by_key(&opts_custom, "frame_rate").written(), Some(40.0));
+        assert_eq!(opt_by_key(&opts_custom, "crowd_density").written(), Some(0.75));
+        assert!(!applied_custom.pascal_4gb.contains(&"frame_rate"));
+        assert!(!applied_custom.pascal_4gb.contains(&"crowd_density"));
+    }
+
+    #[test]
+    fn ultra_light_rtx_rage_diet_applies_and_keeps_hw_vrs_dlss_async_compute() {
+        let f = file::File::parse(&file::default_text());
+        let (opts, applied) = build_opts_full(
+            &f,
+            Path::new("settings.ini"),
+            |_| None,
+            true,
+            true,
+            false,
+            true,
+            false,
+            true,
+            false,
+        );
+        assert_eq!(applied.ultra_light.len(), ULTRA_LIGHT_SOFT_DEFAULTS.len());
+        assert!(applied.pascal_4gb.is_empty());
+        assert_eq!(opt_by_key(&opts, "upscaler").written(), Some(1.0)); // dlss
+        assert_eq!(opt_by_key(&opts, "frame_generator").written(), Some(1.0)); // dlss (MFG)
+        assert_eq!(opt_by_key(&opts, "vrs_enabled").written(), Some(1.0)); // HW VRS++ ON
+        assert_eq!(opt_by_key(&opts, "async_compute_enabled").written(), Some(1.0)); // Async Compute ON
+        assert_eq!(opt_by_key(&opts, "motion_blur").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "depth_of_field").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "rt_lod_light_shadows").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "rt_dynamic_shadows").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "volumetrics_quality").written(), Some(0.0));
     }
 }

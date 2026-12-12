@@ -32,8 +32,21 @@ const STEP_UP_HOLD_SECS: f32 = 6.0;
 const WARMUP_SECS: f32 = 10.0;
 
 /// Parses `LARP_DRS` into an optional target base FPS (`20..=120`).
-pub fn parse_target_fps(raw: Option<&str>, handheld: bool, _turbo: bool) -> Option<u32> {
-    let default = handheld.then_some(35);
+/// Defaults to `30` FPS on `pascal-4gb` (stable 30 FPS / 40 FPS configurable)
+/// and `35` FPS on `handheld`.
+pub fn parse_target_fps_for(
+    raw: Option<&str>,
+    handheld: bool,
+    pascal_4gb: bool,
+    _turbo: bool,
+) -> Option<u32> {
+    let default = if pascal_4gb {
+        Some(crate::pascal::DEFAULT_TARGET_FPS)
+    } else if handheld {
+        Some(35)
+    } else {
+        None
+    };
     let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return default;
     };
@@ -49,14 +62,20 @@ pub fn parse_target_fps(raw: Option<&str>, handheld: bool, _turbo: bool) -> Opti
         .or(default)
 }
 
+/// Parses `LARP_DRS` into an optional target base FPS (`20..=120`).
+pub fn parse_target_fps(raw: Option<&str>, handheld: bool, turbo: bool) -> Option<u32> {
+    parse_target_fps_for(raw, handheld, false, turbo)
+}
+
 /// Active DRS target base FPS for this process, or `None` when disabled.
 pub fn target_fps() -> Option<u32> {
     static TARGET: OnceLock<Option<u32>> = OnceLock::new();
     *TARGET.get_or_init(|| {
         let raw = std::env::var("LARP_DRS").ok();
-        let target = parse_target_fps(
+        let target = parse_target_fps_for(
             raw.as_deref(),
             crate::console::is_handheld(),
+            crate::console::is_pascal_4gb(),
             crate::console::is_turbo(),
         );
         if let Some(fps) = target {
@@ -226,6 +245,9 @@ mod tests {
         assert_eq!(parse_target_fps(Some("5"), false, false), None);
         assert_eq!(parse_target_fps(Some("5"), false, true), None);
         assert_eq!(parse_target_fps(Some("5"), true, true), Some(35));
+        assert_eq!(super::parse_target_fps_for(None, false, true, true), Some(30));
+        assert_eq!(super::parse_target_fps_for(Some("40"), false, true, true), Some(40));
+        assert_eq!(super::parse_target_fps_for(Some("off"), false, true, true), None);
     }
 
     #[test]

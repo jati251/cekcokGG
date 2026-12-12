@@ -11,21 +11,28 @@ const GIB: usize = 1 << 30;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Console {
-    #[default]
     SeriesX = 0,
     SeriesS = 1,
     PcOptimized = 2,
     Handheld = 3,
+    Pascal4Gb = 4,
+    #[default]
+    UltraLight = 5,
 }
 
 impl Console {
     /// Title memory in bytes: (GPU-optimal, standard). Series X in the
-    /// advanced configuration; Series S, PC-Optimized, and Handheld expose
-    /// the Series S console-mode range (7,776 MiB) to the guest title.
+    /// advanced configuration; Series S, PC-Optimized, Handheld, Pascal 4GB,
+    /// and Ultra-Light expose the Series S console-mode range (7,776 MiB) to
+    /// the guest title.
     pub const fn title_memory(self) -> (usize, usize) {
         match self {
             Console::SeriesX => (10 * GIB, 7 * GIB / 2),
-            Console::SeriesS | Console::PcOptimized | Console::Handheld => (0, 7_776 << 20),
+            Console::SeriesS
+            | Console::PcOptimized
+            | Console::Handheld
+            | Console::Pascal4Gb
+            | Console::UltraLight => (0, 7_776 << 20),
         }
     }
 
@@ -35,18 +42,30 @@ impl Console {
             Console::SeriesS => "Xbox Series S",
             Console::PcOptimized => "PC-Optimized (cekcokGG)",
             Console::Handheld => "Handheld 1080p (MSI Claw / UMA)",
+            Console::Pascal4Gb => "Pascal 4GB (GTX 1050 Ti / Zero-DXR)",
+            Console::UltraLight => "Ultra-Light (RTX 20/30/40 RAGE Diet)",
         }
     }
 
     /// True for profiles that present Xbox Series S (`0x60`) to the guest title.
     pub const fn is_series_s_guest(self) -> bool {
-        matches!(self, Console::SeriesS | Console::PcOptimized | Console::Handheld)
+        matches!(
+            self,
+            Console::SeriesS
+                | Console::PcOptimized
+                | Console::Handheld
+                | Console::Pascal4Gb
+                | Console::UltraLight
+        )
     }
 
     /// True when the cekcokGG hardware-adaptive PC-Optimized pipeline is active
-    /// (also inherited by `Handheld`).
+    /// (also inherited by `Handheld`, `Pascal4Gb`, and `UltraLight`).
     pub const fn is_pc_optimized(self) -> bool {
-        matches!(self, Console::PcOptimized | Console::Handheld)
+        matches!(
+            self,
+            Console::PcOptimized | Console::Handheld | Console::Pascal4Gb | Console::UltraLight
+        )
     }
 
     /// True when the extreme 16 GB UMA / 1080p Handheld profile (e.g. MSI Claw
@@ -54,21 +73,48 @@ impl Console {
     pub const fn is_handheld(self) -> bool {
         matches!(self, Console::Handheld)
     }
+
+    /// True when the PascalForge 4 GB VRAM / Zero-DXR profile (e.g. GTX 1050 Ti)
+    /// is active.
+    pub const fn is_pascal_4gb(self) -> bool {
+        matches!(self, Console::Pascal4Gb)
+    }
+
+    /// True when the default Ultra-Light RAGE 9 Diet profile (RTX 20/30/40)
+    /// is active.
+    pub const fn is_ultra_light(self) -> bool {
+        matches!(self, Console::UltraLight)
+    }
 }
 
-static CONSOLE: AtomicU8 = AtomicU8::new(Console::SeriesX as u8);
+static CONSOLE: AtomicU8 = AtomicU8::new(Console::UltraLight as u8);
 
 /// Set before the title starts.
 pub fn set(console: Console) {
     CONSOLE.store(console as u8, Ordering::Relaxed);
 }
 
+/// Auto-promotes the default `UltraLight` profile to `Pascal4Gb` when host GPU
+/// probing detects missing DXR / Mesh Shaders or `<= 4.5 GB` dedicated VRAM.
+pub(crate) fn promote_to_pascal_4gb() -> bool {
+    CONSOLE
+        .compare_exchange(
+            Console::UltraLight as u8,
+            Console::Pascal4Gb as u8,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        )
+        .is_ok()
+}
+
 pub fn current() -> Console {
     match CONSOLE.load(Ordering::Relaxed) {
+        0 => Console::SeriesX,
         1 => Console::SeriesS,
         2 => Console::PcOptimized,
         3 => Console::Handheld,
-        _ => Console::SeriesX,
+        4 => Console::Pascal4Gb,
+        _ => Console::UltraLight,
     }
 }
 
@@ -89,6 +135,58 @@ pub fn is_handheld() -> bool {
         parse_turbo_env(std::env::var("LARP_HANDHELD").ok().as_deref())
     });
     env_override.unwrap_or_else(|| current().is_handheld())
+}
+
+/// Pure helper resolving Pascal 4 GB mode (`LARP_PASCAL_MODE`) from env and
+/// the active console profile (`Console::Pascal4Gb`).
+pub fn parse_pascal_mode(raw: Option<&str>, profile_pascal: bool) -> bool {
+    parse_turbo_env(raw).unwrap_or(profile_pascal)
+}
+
+/// Convenience check: true when `Console::Pascal4Gb` (`--console pascal-4gb`)
+/// or `LARP_PASCAL_MODE=1` is active.
+pub fn is_pascal_4gb() -> bool {
+    static PASCAL_ENV: OnceLock<Option<bool>> = OnceLock::new();
+    let env_override = *PASCAL_ENV.get_or_init(|| {
+        parse_turbo_env(std::env::var("LARP_PASCAL_MODE").ok().as_deref())
+    });
+    env_override.unwrap_or_else(|| current().is_pascal_4gb())
+}
+
+/// Pure helper resolving Ultra-Light RAGE Diet mode from `LARP_ULTRA_LIGHT`,
+/// `LARP_RAGE_DIET`, and the active console profile.
+pub fn parse_ultra_light(
+    raw_ultra: Option<&str>,
+    raw_diet: Option<&str>,
+    profile_ultra: bool,
+) -> bool {
+    parse_turbo_env(raw_ultra)
+        .or_else(|| parse_turbo_env(raw_diet))
+        .unwrap_or(profile_ultra)
+}
+
+/// Convenience check: true when `Console::UltraLight` (`--console ultra-light`,
+/// the default profile on RTX 20/30/40) or `LARP_ULTRA_LIGHT=1` / `LARP_RAGE_DIET=1`
+/// is active (and not overridden/promoted to `pascal-4gb`).
+pub fn is_ultra_light() -> bool {
+    static ULTRA_ENV: OnceLock<Option<bool>> = OnceLock::new();
+    let env_override = *ULTRA_ENV.get_or_init(|| {
+        parse_turbo_env(std::env::var("LARP_ULTRA_LIGHT").ok().as_deref())
+            .or_else(|| parse_turbo_env(std::env::var("LARP_RAGE_DIET").ok().as_deref()))
+    });
+    env_override.unwrap_or_else(|| current().is_ultra_light())
+}
+
+/// Zero-DXR Global Illumination fallback flag (`LARP_ZERO_DXR_GI`):
+/// defaults to `true` under `Console::Pascal4Gb` / `LARP_PASCAL_MODE=1`
+/// (replacing hardware DXR ScreenProbes with 2.5D Radiance Cascades + sparse
+/// world-space SH L1 clipmap), and `false` elsewhere unless explicitly enabled.
+pub fn is_zero_dxr_gi_fallback() -> bool {
+    static ZERO_DXR_GI_ENV: OnceLock<Option<bool>> = OnceLock::new();
+    let env_override = *ZERO_DXR_GI_ENV.get_or_init(|| {
+        parse_turbo_env(std::env::var("LARP_ZERO_DXR_GI").ok().as_deref())
+    });
+    env_override.unwrap_or_else(is_pascal_4gb)
 }
 
 /// Parses an explicit `LARP_TURBO` override:
@@ -147,18 +245,23 @@ pub fn parse_chrono_rt(raw: Option<&str>, handheld: bool) -> bool {
 }
 
 /// ChronoRT half-rate / distance-clamped RT mode (`LARP_CHRONO_RT`):
-/// defaults to `true` under `Console::Handheld` (and `false` elsewhere) unless
-/// explicitly overridden via `LARP_CHRONO_RT=1|0`.
+/// defaults to `true` under `Console::Handheld` and `Console::UltraLight`
+/// (ultra-lean ChronoRTGI 90 m clamp on RTX 20/30/40 when Zero-RT is off),
+/// and `false` elsewhere unless explicitly overridden via `LARP_CHRONO_RT=1|0`.
 pub fn is_chrono_rt() -> bool {
     static CHRONO_ENV: OnceLock<Option<bool>> = OnceLock::new();
     static LOGGED: AtomicBool = AtomicBool::new(false);
     let env_override = *CHRONO_ENV.get_or_init(|| {
         parse_turbo_env(std::env::var("LARP_CHRONO_RT").ok().as_deref())
     });
-    let enabled = env_override.unwrap_or_else(is_handheld);
+    let enabled = env_override.unwrap_or_else(|| {
+        (is_handheld() || is_ultra_light()) && !is_no_rt_lightweight()
+    });
     if enabled && !LOGGED.swap(true, Ordering::Relaxed) {
         let via = if env_override == Some(true) {
             "LARP_CHRONO_RT"
+        } else if is_ultra_light() {
+            "ultra-light default (90 m ChronoRTGI)"
         } else {
             "handheld default"
         };
@@ -196,7 +299,8 @@ pub fn parse_no_rt_lightweight(raw: Option<&str>, default_on: bool) -> bool {
     parse_turbo_env(raw).unwrap_or(default_on)
 }
 
-/// Zero-RT Super-Lightweight mode (`LARP_NO_RT_LIGHTWEIGHT=1`, opt-in):
+/// Zero-RT Super-Lightweight mode (`LARP_NO_RT_LIGHTWEIGHT=1`, or automatic
+/// under `Console::Pascal4Gb` / `LARP_PASCAL_MODE=1`):
 /// skips host BLAS/TLAS builds & sparse RT positions pool (~1 MiB RT VRAM) and substitutes
 /// all 24 heavy RT compute shaders (including ScreenProbes RTGI) with zero-ray variants.
 pub fn is_no_rt_lightweight() -> bool {
@@ -205,10 +309,15 @@ pub fn is_no_rt_lightweight() -> bool {
     let env_override = *NO_RT_ENV.get_or_init(|| {
         parse_turbo_env(std::env::var("LARP_NO_RT_LIGHTWEIGHT").ok().as_deref())
     });
-    let enabled = env_override.unwrap_or(false);
+    let enabled = env_override.unwrap_or_else(is_pascal_4gb);
     if enabled && !LOGGED.swap(true, Ordering::Relaxed) {
+        let via = if env_override == Some(true) {
+            "LARP_NO_RT_LIGHTWEIGHT"
+        } else {
+            "pascal-4gb default"
+        };
         tracing::info!(
-            via = "LARP_NO_RT_LIGHTWEIGHT",
+            via,
             "console: Zero-RT Lightweight mode enabled (0-ray shadows/reflections/GI + BVH/TLAS skip, ~1 MiB RT VRAM)"
         );
     }
@@ -274,5 +383,33 @@ mod tests {
         assert_eq!(parse_turbo_env(Some("turbo")), None);
         assert!(parse_turbo(Some("turbo"), true));
         assert!(!parse_turbo(Some("turbo"), false));
+    }
+
+    #[test]
+    fn pascal_4gb_profile_properties_and_env_override() {
+        assert!(Console::Pascal4Gb.is_series_s_guest());
+        assert!(Console::Pascal4Gb.is_pc_optimized());
+        assert!(Console::Pascal4Gb.is_pascal_4gb());
+        assert!(!Console::Pascal4Gb.is_handheld());
+        assert_eq!(Console::Pascal4Gb.title_memory(), (0, 7_776 << 20));
+        assert!(parse_pascal_mode(None, true));
+        assert!(!parse_pascal_mode(None, false));
+        assert!(parse_pascal_mode(Some("1"), false));
+        assert!(!parse_pascal_mode(Some("0"), true));
+    }
+
+    #[test]
+    fn ultra_light_is_default_and_honors_env_overrides() {
+        assert_eq!(Console::default(), Console::UltraLight);
+        assert!(Console::UltraLight.is_series_s_guest());
+        assert!(Console::UltraLight.is_pc_optimized());
+        assert!(Console::UltraLight.is_ultra_light());
+        assert!(!Console::UltraLight.is_pascal_4gb());
+        assert_eq!(Console::UltraLight.title_memory(), (0, 7_776 << 20));
+        assert!(parse_ultra_light(None, None, true));
+        assert!(!parse_ultra_light(None, None, false));
+        assert!(parse_ultra_light(Some("1"), None, false));
+        assert!(parse_ultra_light(None, Some("1"), false));
+        assert!(!parse_ultra_light(Some("0"), Some("1"), true));
     }
 }

@@ -1925,15 +1925,70 @@ fn create() -> windows::core::Result<Host> {
             selected = upload_kind.label(),
             "host device: upload heap path (LARP_GPU_UPLOAD)"
         );
+        let adapter_name = adapter_desc.map_or_else(
+            || String::from("unknown adapter"),
+            |d| {
+                let end = d.Description.iter().position(|&c| c == 0).unwrap_or(d.Description.len());
+                String::from_utf16_lossy(&d.Description[..end])
+            },
+        );
+        let dedicated_mb = adapter_desc.map_or(0, |d| (d.DedicatedVideoMemory as u64) >> 20);
+        // Probe DXR, Mesh Shaders, and VRS tiers without hard-failing so Pascal / legacy
+        // 4 GB GPUs gracefully engage software fallbacks instead of aborting.
+        let mut opts5 = D3D12_FEATURE_DATA_D3D12_OPTIONS5::default();
+        let raytracing_tier = if device
+            .CheckFeatureSupport(
+                D3D12_FEATURE_D3D12_OPTIONS5,
+                (&raw mut opts5).cast(),
+                size_of_val(&opts5) as u32,
+            )
+            .is_ok()
+        {
+            opts5.RaytracingTier.0 as u32
+        } else {
+            0
+        };
+        let mut opts7 = D3D12_FEATURE_DATA_D3D12_OPTIONS7::default();
+        let mesh_shader_tier = if device
+            .CheckFeatureSupport(
+                D3D12_FEATURE_D3D12_OPTIONS7,
+                (&raw mut opts7).cast(),
+                size_of_val(&opts7) as u32,
+            )
+            .is_ok()
+        {
+            opts7.MeshShaderTier.0 as u32
+        } else {
+            0
+        };
+        let mut opts6 = D3D12_FEATURE_DATA_D3D12_OPTIONS6::default();
+        let vrs_tier = if device
+            .CheckFeatureSupport(
+                D3D12_FEATURE_D3D12_OPTIONS6,
+                (&raw mut opts6).cast(),
+                size_of_val(&opts6) as u32,
+            )
+            .is_ok()
+        {
+            match opts6.VariableShadingRateTier {
+                D3D12_VARIABLE_SHADING_RATE_TIER_2 => 2,
+                D3D12_VARIABLE_SHADING_RATE_TIER_1 => 1,
+                _ => 0,
+            }
+        } else {
+            0
+        };
+        crate::pascal::init_host_capabilities(
+            crate::pascal::HostCapabilities {
+                raytracing_tier,
+                mesh_shader_tier,
+                vrs_tier,
+                dedicated_vram_mb: dedicated_mb,
+                uma,
+            },
+            &adapter_name,
+        );
         if intel || uma {
-            let adapter_name = adapter_desc.map_or_else(
-                || String::from("unknown adapter"),
-                |d| {
-                    let end = d.Description.iter().position(|&c| c == 0).unwrap_or(d.Description.len());
-                    String::from_utf16_lossy(&d.Description[..end])
-                },
-            );
-            let dedicated_mb = adapter_desc.map_or(0, |d| (d.DedicatedVideoMemory as u64) >> 20);
             let shared_mb = adapter_desc.map_or(0, |d| (d.SharedSystemMemory as u64) >> 20);
             tracing::info!(
                 adapter = %adapter_name,
@@ -1946,8 +2001,8 @@ fn create() -> windows::core::Result<Host> {
                 "host device: Intel Arc / UMA architecture detected"
             );
         }
-        // Before any swap chain is made (skip Streamline if Intel XeSS FG is requested).
-        if !crate::xefg::on() {
+        // Before any swap chain is made (skip Streamline in XeSS-FG or Pascal 4GB mode).
+        if !crate::xefg::on() && !crate::console::is_pascal_4gb() {
             crate::streamline::init(&device);
         }
         #[cfg(feature = "aftermath")]

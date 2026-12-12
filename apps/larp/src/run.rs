@@ -95,6 +95,8 @@ pub fn run(opts: RunOptions<'_>) -> Result<()> {
         Console::SeriesS => larp_hle::console::Console::SeriesS,
         Console::PcOptimized => larp_hle::console::Console::PcOptimized,
         Console::Handheld => larp_hle::console::Console::Handheld,
+        Console::Pascal4Gb => larp_hle::console::Console::Pascal4Gb,
+        Console::UltraLight => larp_hle::console::Console::UltraLight,
     };
     larp_hle::console::set(console);
     println!("console        {}", console.name());

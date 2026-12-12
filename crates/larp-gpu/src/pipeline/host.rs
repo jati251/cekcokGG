@@ -837,7 +837,12 @@ impl HostPipeline {
             stages
         };
         if mesh.is_some() && !host()?.mesh_shaders() {
-            return refuse("the host GPU has no mesh shaders (or no shader model 6.6)", shaders);
+            let reason = if crate::pascal::software_mesh_emulation() {
+                "host GPU lacks native mesh shaders; routed to pascal software_mesh_emulation fallback"
+            } else {
+                "the host GPU has no mesh shaders (or no shader model 6.6)"
+            };
+            return refuse(reason, shaders);
         }
         fn translation(s: &Shader, quad: bool, fallback: bool) -> Option<&Translated> {
             if quad {
