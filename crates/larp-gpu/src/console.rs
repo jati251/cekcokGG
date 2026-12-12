@@ -173,26 +173,18 @@ pub fn parse_half_rate_rt(raw: Option<&str>, default_on: bool) -> bool {
 }
 
 /// Wave-coherent half-rate RT shadows + distance-clamped RT reflections (`LARP_HALF_RATE_RT`):
-/// defaults to `true` under `Console::PcOptimized` and `Console::Handheld` (and `false` on
-/// `SeriesX`/`SeriesS`), overrideable via `LARP_HALF_RATE_RT=1|0`.
+/// opt-in (`LARP_HALF_RATE_RT=1`), default OFF until double-checkerboard flicker on temporal
+/// shadow passes is resolved.
 pub fn is_half_rate_rt() -> bool {
     static HALF_RATE_ENV: OnceLock<Option<bool>> = OnceLock::new();
     static LOGGED: AtomicBool = AtomicBool::new(false);
     let env_override = *HALF_RATE_ENV.get_or_init(|| {
         parse_turbo_env(std::env::var("LARP_HALF_RATE_RT").ok().as_deref())
     });
-    let default_on = is_pc_optimized() || is_handheld();
-    let enabled = env_override.unwrap_or(default_on);
+    let enabled = env_override.unwrap_or(false);
     if enabled && !LOGGED.swap(true, Ordering::Relaxed) {
-        let via = if env_override == Some(true) {
-            "LARP_HALF_RATE_RT"
-        } else if is_handheld() {
-            "handheld default"
-        } else {
-            "pc-optimized default"
-        };
         tracing::info!(
-            via,
+            via = "LARP_HALF_RATE_RT",
             "console: Half-Rate RT enabled (wave-coherent half-rate RT shadows + 250 m reflection TMax)"
         );
     }
