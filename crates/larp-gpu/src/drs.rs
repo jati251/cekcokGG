@@ -32,8 +32,14 @@ const STEP_UP_HOLD_SECS: f32 = 6.0;
 const WARMUP_SECS: f32 = 10.0;
 
 /// Parses `LARP_DRS` into an optional target base FPS (`20..=120`).
-pub fn parse_target_fps(raw: Option<&str>, handheld: bool) -> Option<u32> {
-    let default = handheld.then_some(35);
+pub fn parse_target_fps(raw: Option<&str>, handheld: bool, turbo: bool) -> Option<u32> {
+    let default = if handheld {
+        Some(35)
+    } else if turbo {
+        Some(45)
+    } else {
+        None
+    };
     let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return default;
     };
@@ -54,7 +60,11 @@ pub fn target_fps() -> Option<u32> {
     static TARGET: OnceLock<Option<u32>> = OnceLock::new();
     *TARGET.get_or_init(|| {
         let raw = std::env::var("LARP_DRS").ok();
-        let target = parse_target_fps(raw.as_deref(), crate::console::is_handheld());
+        let target = parse_target_fps(
+            raw.as_deref(),
+            crate::console::is_handheld(),
+            crate::console::is_turbo(),
+        );
         if let Some(fps) = target {
             tracing::info!(
                 target_fps = fps,
@@ -209,16 +219,19 @@ mod tests {
 
     #[test]
     fn parse_target_fps_honors_handheld_default_and_overrides() {
-        assert_eq!(parse_target_fps(None, false), None);
-        assert_eq!(parse_target_fps(None, true), Some(35));
-        assert_eq!(parse_target_fps(Some("auto"), true), Some(35));
-        assert_eq!(parse_target_fps(Some("0"), true), None);
-        assert_eq!(parse_target_fps(Some("off"), true), None);
-        assert_eq!(parse_target_fps(Some("45"), false), Some(45));
-        assert_eq!(parse_target_fps(Some("60"), true), Some(60));
+        assert_eq!(parse_target_fps(None, false, false), None);
+        assert_eq!(parse_target_fps(None, false, true), Some(45));
+        assert_eq!(parse_target_fps(None, true, true), Some(35));
+        assert_eq!(parse_target_fps(Some("auto"), true, true), Some(35));
+        assert_eq!(parse_target_fps(Some("auto"), false, true), Some(45));
+        assert_eq!(parse_target_fps(Some("0"), true, true), None);
+        assert_eq!(parse_target_fps(Some("off"), false, true), None);
+        assert_eq!(parse_target_fps(Some("50"), false, false), Some(50));
+        assert_eq!(parse_target_fps(Some("60"), true, true), Some(60));
         // Out of range falls back to default.
-        assert_eq!(parse_target_fps(Some("5"), false), None);
-        assert_eq!(parse_target_fps(Some("5"), true), Some(35));
+        assert_eq!(parse_target_fps(Some("5"), false, false), None);
+        assert_eq!(parse_target_fps(Some("5"), false, true), Some(45));
+        assert_eq!(parse_target_fps(Some("5"), true, true), Some(35));
     }
 
     #[test]
