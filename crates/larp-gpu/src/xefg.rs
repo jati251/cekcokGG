@@ -165,8 +165,8 @@ fn env_selects_other_generator(raw: Option<&str>) -> bool {
 /// 3. Explicit disable via `LARP_FRAME_GENERATION=0|off`, `LARP_FRAME_GENERATOR=dlss|fsr`,
 ///    or `settings.ini` `settings_generator != 0` (explicitly configured generator with FG off)
 ///    keeps XeSS-FG off.
-/// 4. Otherwise on Intel GPU + `Console::Handheld` when `libxess_fg.dll` + `libxell.dll`
-///    are present, defaults to `2` (2x XeSS-FG + XeLL).
+/// 4. Otherwise keeps XeSS-FG off unless explicitly requested (prevents 30s+ cold
+///    `igxess_fg.dll` shader-compile watchdog stalls on Intel Arc Alchemist iGPUs).
 #[allow(clippy::too_many_arguments)]
 fn resolve_asked_multiplier(
     xess_fg_env: Option<&str>,
@@ -174,9 +174,9 @@ fn resolve_asked_multiplier(
     frame_gen_backend_env: Option<&str>,
     settings_xess_mult: u32,
     settings_generator: u32,
-    intel_gpu: bool,
-    handheld: bool,
-    xess_fg_dlls_present: bool,
+    _intel_gpu: bool,
+    _handheld: bool,
+    _xess_fg_dlls_present: bool,
 ) -> u32 {
     if let Some(v) = xess_fg_env.map(str::trim).filter(|v| !v.is_empty()) {
         return v
@@ -195,11 +195,7 @@ fn resolve_asked_multiplier(
     {
         return 0;
     }
-    if intel_gpu && handheld && xess_fg_dlls_present {
-        2
-    } else {
-        0
-    }
+    0
 }
 
 fn xess_fg_dlls_present() -> bool {
@@ -735,9 +731,9 @@ mod tests {
     use super::resolve_asked_multiplier;
 
     #[test]
-    fn intel_handheld_auto_selects_2x_when_dlls_present_and_honors_overrides() {
-        // Intel Arc + Handheld + DLLs present + nothing explicitly set -> 2x.
-        assert_eq!(resolve_asked_multiplier(None, None, None, 0, 0, true, true, true), 2);
+    fn intel_handheld_defaults_xess_fg_off_and_honors_explicit_overrides() {
+        // Intel Arc + Handheld + nothing explicitly set -> off (prevents cold igxess_fg watchdog stalls).
+        assert_eq!(resolve_asked_multiplier(None, None, None, 0, 0, true, true, true), 0);
         // Missing DLLs, non-Intel, or non-Handheld -> off.
         assert_eq!(resolve_asked_multiplier(None, None, None, 0, 0, true, true, false), 0);
         assert_eq!(resolve_asked_multiplier(None, None, None, 0, 0, false, true, true), 0);

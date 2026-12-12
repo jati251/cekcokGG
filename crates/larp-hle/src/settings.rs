@@ -413,8 +413,8 @@ const HANDHELD_SOFT_DEFAULTS: &[(&str, &str)] = &[
     ("resolution", "1920x1080"),
     ("upscaler", "xess"),
     ("upscaler_mode", "performance"),
-    ("frame_generator", "xess"),
-    ("frame_generation", "2x"),
+    ("frame_generator", "fsr"),
+    ("frame_generation", "off"),
     ("texture_detail", "2 levels down"),
     ("draw_scale", "50%"),
     ("small_cull_threshold", "4"),
@@ -1941,10 +1941,10 @@ volumetrics_quality = high
         assert_eq!(opt_by_key(&opts, "upscaler").text(None), "default (xess)");
         assert_eq!(opt_by_key(&opts, "upscaler_mode").written(), Some(0.5));
         assert_eq!(opt_by_key(&opts, "upscaler_mode").text(None), "default (performance)");
-        assert_eq!(opt_by_key(&opts, "frame_generator").written(), Some(3.0));
-        assert_eq!(opt_by_key(&opts, "frame_generator").text(None), "default (xess)");
-        assert_eq!(opt_by_key(&opts, "frame_generation").written(), Some(1.0));
-        assert_eq!(opt_by_key(&opts, "frame_generation").text(None), "default (2x)");
+        assert_eq!(opt_by_key(&opts, "frame_generator").written(), Some(2.0));
+        assert_eq!(opt_by_key(&opts, "frame_generator").text(None), "default (fsr)");
+        assert_eq!(opt_by_key(&opts, "frame_generation").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "frame_generation").text(None), "default (off)");
         assert_eq!(opt_by_key(&opts, "texture_detail").written(), Some(2.0));
         assert_eq!(opt_by_key(&opts, "texture_detail").text(None), "default (2 levels down)");
         assert_eq!(opt_by_key(&opts, "draw_scale").written(), Some(0.50));
