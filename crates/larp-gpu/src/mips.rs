@@ -3184,12 +3184,13 @@ mod gpu_detile {
     /// tiny mips stay on the zero-latency CPU path.
     pub(super) const GPU_DETILE_MIN_BYTES: u64 = 256 << 10;
 
-    /// Parses `LARP_GPU_DETILE` (`auto` | `1` | `0`, with common aliases).
+    /// Parses `LARP_GPU_DETILE` (`0` default opt-in | `auto` | `1`, with common aliases).
+    /// Default OFF because synchronous `WaitForSingleObject` on a busy GPU stalls texture streaming.
     pub(super) fn parse_mode(val: Option<&str>) -> GpuDetileMode {
         match val.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-            Some("0" | "off" | "false" | "no" | "disabled") => GpuDetileMode::ForceOff,
+            Some("auto") => GpuDetileMode::Auto,
             Some("1" | "on" | "true" | "yes" | "enabled") => GpuDetileMode::ForceOn,
-            _ => GpuDetileMode::Auto,
+            _ => GpuDetileMode::ForceOff,
         }
     }
 
@@ -3739,7 +3740,7 @@ mod gpu_detile_tests {
 
     #[test]
     fn parse_gpu_detile_mode_handles_auto_on_off() {
-        assert_eq!(parse_mode(None), GpuDetileMode::Auto);
+        assert_eq!(parse_mode(None), GpuDetileMode::ForceOff);
         assert_eq!(parse_mode(Some("auto")), GpuDetileMode::Auto);
         assert_eq!(parse_mode(Some("1")), GpuDetileMode::ForceOn);
         assert_eq!(parse_mode(Some("on")), GpuDetileMode::ForceOn);

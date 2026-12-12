@@ -196,22 +196,41 @@ pub fn parse_no_rt_lightweight(raw: Option<&str>, default_on: bool) -> bool {
     parse_turbo_env(raw).unwrap_or(default_on)
 }
 
-/// Zero-RT Super-Lightweight mode (`LARP_NO_RT_LIGHTWEIGHT`, default ON under `PcOptimized` and
-/// `Handheld`, opt-out via `LARP_NO_RT_LIGHTWEIGHT=0`):
-/// skips host BLAS/TLAS builds & sparse RT positions pool (~1 MiB RT VRAM instead of 240+ MiB)
-/// and substitutes 24 heavy RT compute shaders (Shadows, Reflections, ScreenProbes GI, Particle
-/// Collision) with zero-ray clean-miss compute shaders.
+/// Zero-RT Super-Lightweight mode (`LARP_NO_RT_LIGHTWEIGHT=1`, opt-in):
+/// skips host BLAS/TLAS builds & sparse RT positions pool (~1 MiB RT VRAM) and substitutes
+/// all 24 heavy RT compute shaders (including ScreenProbes RTGI) with zero-ray variants.
 pub fn is_no_rt_lightweight() -> bool {
     static NO_RT_ENV: OnceLock<Option<bool>> = OnceLock::new();
     static LOGGED: AtomicBool = AtomicBool::new(false);
     let env_override = *NO_RT_ENV.get_or_init(|| {
         parse_turbo_env(std::env::var("LARP_NO_RT_LIGHTWEIGHT").ok().as_deref())
     });
-    let default_on = is_pc_optimized() || is_handheld();
+    let enabled = env_override.unwrap_or(false);
+    if enabled && !LOGGED.swap(true, Ordering::Relaxed) {
+        tracing::info!(
+            via = "LARP_NO_RT_LIGHTWEIGHT",
+            "console: Zero-RT Lightweight mode enabled (0-ray shadows/reflections/GI + BVH/TLAS skip, ~1 MiB RT VRAM)"
+        );
+    }
+    enabled
+}
+
+/// RTGI-Only Ultra-Lite mode (`LARP_RTGI_ONLY`, default ON under `PcOptimized` and `Handheld`,
+/// opt-out via `LARP_RTGI_ONLY=0`):
+/// cuts 100% of secondary RT rays (0-ray RT Shadows, 0-ray RT Reflections -> SSR/cubemap,
+/// 0-ray Particle Collision) while keeping ultra-lean ChronoRT ScreenProbes RTGI (cap 8, 120 m)
+/// active so interiors never suffer HDR sky-blowout or pitch-black rooms.
+pub fn is_rtgi_only() -> bool {
+    static RTGI_ONLY_ENV: OnceLock<Option<bool>> = OnceLock::new();
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    let env_override = *RTGI_ONLY_ENV.get_or_init(|| {
+        parse_turbo_env(std::env::var("LARP_RTGI_ONLY").ok().as_deref())
+    });
+    let default_on = (is_pc_optimized() || is_handheld()) && !is_no_rt_lightweight();
     let enabled = env_override.unwrap_or(default_on);
     if enabled && !LOGGED.swap(true, Ordering::Relaxed) {
         let via = if env_override == Some(true) {
-            "LARP_NO_RT_LIGHTWEIGHT"
+            "LARP_RTGI_ONLY"
         } else if is_handheld() {
             "handheld default"
         } else {
@@ -219,7 +238,7 @@ pub fn is_no_rt_lightweight() -> bool {
         };
         tracing::info!(
             via,
-            "console: Zero-RT Lightweight mode enabled (0-ray shadows/reflections/GI + BVH/TLAS skip, ~1 MiB RT VRAM)"
+            "console: RTGI-Only Ultra-Lite mode enabled (0-ray shadows/reflections/collision + lean 120 m RTGI)"
         );
     }
     enabled

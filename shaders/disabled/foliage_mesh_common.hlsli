@@ -809,13 +809,10 @@ void main(
     out vertices MeshVert verts[128],
     out indices  uint3    tris[128])
 {
-    uint  udZero   = (groupId.x == 0xFFFFFFFFu) ? 1u : 0u;
-    uint4 ud2      = ud[2u + udZero];
-    uint4 ud3      = ud[3u + udZero];
-    uint tabA      = ud2.x;
-    uint tabB      = ud2.y;
-    uint tabC      = ud2.z;
-    uint packedCmd = ud3.y;
+    uint tabA      = ud[2].x;
+    uint tabB      = ud[2].y;
+    uint tabC      = ud[2].z;
+    uint packedCmd = ud[3].y;
 
     uint gid       = groupId.x;
     uint packShift = packedCmd >> 29;

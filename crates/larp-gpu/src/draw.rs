@@ -2597,8 +2597,10 @@ fn parse_root_arg_skip_env(raw: Option<&str>) -> Option<bool> {
 }
 
 #[cfg(test)]
-fn root_arg_skip_for(raw: Option<&str>, pc_optimized: bool) -> bool {
-    parse_root_arg_skip_env(raw).unwrap_or(pc_optimized)
+fn root_arg_skip_for(raw: Option<&str>, _pc_optimized: bool) -> bool {
+    // Default OFF: skipping/partial graphics root-constant updates causes stale root
+    // constants and world flicker on NVIDIA mesh pipelines. Opt-in via LARP_ROOT_ARG_SKIP=1.
+    parse_root_arg_skip_env(raw).unwrap_or(false)
 }
 
 /// Whether graphics root-argument redundancy elimination is enabled for the
@@ -9040,9 +9042,9 @@ mod tests {
 
     #[test]
     fn root_arg_skip_env_and_profile_defaults() {
-        assert!(root_arg_skip_for(None, true));
+        assert!(!root_arg_skip_for(None, true));
         assert!(!root_arg_skip_for(None, false));
-        assert!(root_arg_skip_for(Some("auto"), true));
+        assert!(!root_arg_skip_for(Some("auto"), true));
         assert!(!root_arg_skip_for(Some("auto"), false));
         assert!(root_arg_skip_for(Some("1"), false));
         assert!(root_arg_skip_for(Some("on"), false));
