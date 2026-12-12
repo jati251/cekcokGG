@@ -514,16 +514,82 @@ fn dstorage_workers_for(ram_gib: Option<u64>, parallelism: usize) -> usize {
 /// so the P-cores stay free for the title and the shared CPU/GPU memory is not
 /// pressured by per-worker scratch buffers and stacks.
 const HANDHELD_WORKERS: usize = 2;
+/// Default decompression workers under `--console pascal-4gb` (4 GB Pascal):
+/// two, keeping system RAM lean alongside constrained VRAM/host memory.
+const PASCAL_4GB_WORKERS: usize = 2;
+/// Default decompression workers under `--console ultra-light` (low-end RTX):
+/// four, bounding per-worker scratch buffers and thread stacks during streaming.
+const ULTRA_LIGHT_WORKERS: usize = 4;
+/// Allowed bounds for explicit `LARP_DSTORAGE_WORKERS=<1..=16>`.
+const MIN_DSTORAGE_WORKERS: usize = 1;
+const MAX_DSTORAGE_WORKERS: usize = 16;
+
+/// The default worker count: [`dstorage_workers_for`], capped by the active
+/// low-memory console profile (`handheld` / `pascal-4gb` -> 2, `ultra-light` -> 4).
+fn default_workers_for_profile(
+    ram_gib: Option<u64>,
+    parallelism: usize,
+    handheld: bool,
+    pascal_4gb: bool,
+    ultra_light: bool,
+) -> usize {
+    let mut workers = dstorage_workers_for(ram_gib, parallelism);
+    if handheld {
+        workers = workers.min(HANDHELD_WORKERS);
+    }
+    if pascal_4gb {
+        workers = workers.min(PASCAL_4GB_WORKERS);
+    }
+    if ultra_light {
+        workers = workers.min(ULTRA_LIGHT_WORKERS);
+    }
+    workers.max(MIN_DSTORAGE_WORKERS)
+}
 
 /// The default worker count: [`dstorage_workers_for`], capped at
 /// [`HANDHELD_WORKERS`] on the handheld profile.
+#[cfg(test)]
 fn default_workers(ram_gib: Option<u64>, parallelism: usize, handheld: bool) -> usize {
-    let workers = dstorage_workers_for(ram_gib, parallelism);
-    if handheld {
-        workers.min(HANDHELD_WORKERS)
-    } else {
-        workers
+    default_workers_for_profile(ram_gib, parallelism, handheld, false, false)
+}
+
+/// Pure resolver for `LARP_DSTORAGE_WORKERS`: explicit `<1..=16>` always wins
+/// (values above 16 clamp to 16); `0`, negative, empty, or malformed values
+/// fall back cleanly to the profile default.
+fn parse_dstorage_workers(
+    env_val: Option<&str>,
+    ram_gib: Option<u64>,
+    parallelism: usize,
+    handheld: bool,
+    pascal_4gb: bool,
+    ultra_light: bool,
+) -> usize {
+    if let Some(n) = env_val
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .filter(|&n| n >= MIN_DSTORAGE_WORKERS)
+    {
+        return n.min(MAX_DSTORAGE_WORKERS);
     }
+    default_workers_for_profile(ram_gib, parallelism, handheld, pascal_4gb, ultra_light)
+}
+
+/// Cached worker count for the process (`LARP_DSTORAGE_WORKERS` / profile default).
+fn configured_workers() -> usize {
+    static WORKERS: OnceLock<usize> = OnceLock::new();
+    *WORKERS.get_or_init(|| {
+        let env_val = std::env::var("LARP_DSTORAGE_WORKERS")
+            .or_else(|_| std::env::var("DARNER_DSTORAGE_WORKERS"))
+            .ok();
+        let parallelism = std::thread::available_parallelism().map_or(4, |n| n.get());
+        parse_dstorage_workers(
+            env_val.as_deref(),
+            total_ram_gib(),
+            parallelism,
+            larp_gpu::console::is_handheld(),
+            larp_gpu::console::is_pascal_4gb(),
+            larp_gpu::console::is_ultra_light(),
+        )
+    })
 }
 
 /// The scheduler, with its workers started on first use; `None` if not
@@ -552,15 +618,7 @@ fn scheduler() -> Option<&'static Scheduler> {
         })
         .as_ref()?;
     STARTED.call_once(|| {
-        let parallelism = std::thread::available_parallelism().map_or(4, |n| n.get());
-        let workers = std::env::var("LARP_DSTORAGE_WORKERS")
-            .or_else(|_| std::env::var("DARNER_DSTORAGE_WORKERS"))
-            .ok()
-            .and_then(|n| n.trim().parse::<usize>().ok())
-            .map_or_else(
-                || default_workers(total_ram_gib(), parallelism, larp_gpu::console::is_handheld()),
-                |n| n.clamp(1, 64),
-            );
+        let workers = configured_workers();
         let started = (0..workers)
             .filter(|i| {
                 std::thread::Builder::new()
@@ -572,7 +630,7 @@ fn scheduler() -> Option<&'static Scheduler> {
                     .is_ok()
             })
             .count();
-        tracing::debug!(workers = started, "dstorage: workers");
+        tracing::info!(workers = started, "dstorage: workers");
         #[cfg(feature = "diagnostics")]
         larp_gpu::on_report(stats::report);
     });
@@ -617,12 +675,21 @@ fn work(scheduler: &'static Scheduler) {
         );
     }
     let mut lanes = scheduler.lock();
+    let mut scratch_used = false;
     loop {
         let Some(mut job) = lanes.start() else {
+            if scratch_used {
+                drop(lanes);
+                trim_idle_scratch();
+                scratch_used = false;
+                lanes = scheduler.lock();
+                continue;
+            }
             lanes = scheduler.work.wait(lanes).unwrap_or_else(|e| e.into_inner());
             continue;
         };
         drop(lanes);
+        scratch_used = true;
         stats::started(job.queued);
         let result = execute(&job.request, job.into.as_ref());
         // Release source staging budget before synchronous mip landing so another
@@ -1186,19 +1253,38 @@ fn fail(request: &Request, hr: HRESULT, why: &str) -> HRESULT {
     hr
 }
 
-/// Maximum per-worker scratch capacity retained between reads (16 MiB).
-/// Larger one-off reads shrink back after use so transient spikes do not pin
-/// excess memory across every worker thread.
+/// Maximum per-worker scratch capacity retained between reads on non-lean
+/// profiles before the high-water shrink triggers (16 MiB).
+#[cfg(test)]
 const SCRATCH_RETAIN_LIMIT: usize = 16 << 20;
-/// The same under `--console handheld` (16 GB UMA diet): 4 MiB.
-const HANDHELD_SCRATCH_RETAIN_LIMIT: usize = 4 << 20;
+/// High-water mark above which any per-worker scratch buffer shrinks back to
+/// [`LEAN_SCRATCH_RETAIN_LIMIT`] after a large request finishes (8 MiB).
+const SCRATCH_SHRINK_THRESHOLD: usize = 8 << 20;
+/// Lean per-worker scratch cap retained once idle or after large requests (4 MiB).
+const LEAN_SCRATCH_RETAIN_LIMIT: usize = 4 << 20;
+/// Alias for `--console handheld` (16 GB UMA diet): 4 MiB.
+const HANDHELD_SCRATCH_RETAIN_LIMIT: usize = LEAN_SCRATCH_RETAIN_LIMIT;
 
 /// The scratch capacity a worker keeps between reads on the active profile.
+#[cfg(test)]
 fn scratch_retain_limit(handheld: bool) -> usize {
     if handheld {
         HANDHELD_SCRATCH_RETAIN_LIMIT
     } else {
         SCRATCH_RETAIN_LIMIT
+    }
+}
+
+/// `(high_water, retain_cap)` for per-worker scratch buffers:
+/// - Lean profiles (`handheld`, `pascal-4gb`, `ultra-light`): cap at 4 MiB.
+/// - Other profiles: allow up to 8 MiB between active reads, but shrink back
+///   to 4 MiB whenever a large request exceeds 8 MiB so initial-load spikes do
+///   not strand RAM across workers.
+fn scratch_policy(handheld: bool, pascal_4gb: bool, ultra_light: bool) -> (usize, usize) {
+    if handheld || pascal_4gb || ultra_light {
+        (LEAN_SCRATCH_RETAIN_LIMIT, LEAN_SCRATCH_RETAIN_LIMIT)
+    } else {
+        (SCRATCH_SHRINK_THRESHOLD, LEAN_SCRATCH_RETAIN_LIMIT)
     }
 }
 
@@ -1215,11 +1301,32 @@ fn prepare_scratch(buf: &mut Vec<u8>, size: usize) {
     }
 }
 
+#[cfg(test)]
 fn release_scratch(buf: &mut Vec<u8>, retain_limit: usize) {
-    if buf.capacity() > retain_limit {
-        buf.truncate(retain_limit);
-        buf.shrink_to(retain_limit);
+    release_scratch_bounded(buf, retain_limit, retain_limit);
+}
+
+fn release_scratch_bounded(buf: &mut Vec<u8>, high_water: usize, retain_cap: usize) {
+    if buf.capacity() > high_water {
+        let cap = retain_cap.min(high_water);
+        buf.truncate(cap);
+        buf.shrink_to(cap);
     }
+}
+
+/// Shrinks both thread-local decompression scratch buffers down to
+/// [`LEAN_SCRATCH_RETAIN_LIMIT`] when a worker becomes idle.
+fn trim_idle_scratch() {
+    READ_SCRATCH.with(|cell| {
+        if let Ok(mut buf) = cell.try_borrow_mut() {
+            release_scratch_bounded(&mut buf, LEAN_SCRATCH_RETAIN_LIMIT, LEAN_SCRATCH_RETAIN_LIMIT);
+        }
+    });
+    INFLATE_SCRATCH.with(|cell| {
+        if let Ok(mut buf) = cell.try_borrow_mut() {
+            release_scratch_bounded(&mut buf, LEAN_SCRATCH_RETAIN_LIMIT, LEAN_SCRATCH_RETAIN_LIMIT);
+        }
+    });
 }
 
 struct ScratchLease<'a> {
@@ -1228,7 +1335,12 @@ struct ScratchLease<'a> {
 
 impl Drop for ScratchLease<'_> {
     fn drop(&mut self) {
-        release_scratch(&mut self.buf, scratch_retain_limit(larp_gpu::console::is_handheld()));
+        let (high_water, retain_cap) = scratch_policy(
+            larp_gpu::console::is_handheld(),
+            larp_gpu::console::is_pascal_4gb(),
+            larp_gpu::console::is_ultra_light(),
+        );
+        release_scratch_bounded(&mut self.buf, high_water, retain_cap);
     }
 }
 
@@ -1910,5 +2022,82 @@ mod queue_tests {
         release_scratch(&mut buf, SCRATCH_RETAIN_LIMIT);
         assert!(buf.capacity() <= SCRATCH_RETAIN_LIMIT);
         assert_eq!(buf.len(), SCRATCH_RETAIN_LIMIT);
+    }
+
+    #[test]
+    fn parse_dstorage_workers_respects_profiles_and_env_overrides() {
+        // Profile defaults when env is unset:
+        // - Ultra-Light: 4 workers (even on 32 GiB / 16-core host)
+        assert_eq!(parse_dstorage_workers(None, Some(32), 16, false, false, true), 4);
+        // - Pascal 4GB: 2 workers
+        assert_eq!(parse_dstorage_workers(None, Some(32), 16, false, true, false), 2);
+        // - Pascal 4GB wins over Ultra-Light if both flags are active
+        assert_eq!(parse_dstorage_workers(None, Some(32), 16, false, true, true), 2);
+        // - Handheld: 2 workers
+        assert_eq!(parse_dstorage_workers(None, Some(32), 16, true, false, false), 2);
+        // - Non-lean profiles keep existing RAM-tier default
+        assert_eq!(parse_dstorage_workers(None, Some(32), 16, false, false, false), 12);
+        assert_eq!(parse_dstorage_workers(None, Some(16), 16, false, false, false), 4);
+        // - Fewer cores than profile cap still respected, never zero
+        assert_eq!(parse_dstorage_workers(None, Some(32), 1, false, false, true), 1);
+        assert_eq!(parse_dstorage_workers(None, Some(32), 0, false, true, false), 1);
+
+        // Explicit LARP_DSTORAGE_WORKERS=<1..=16> always wins over profile defaults.
+        assert_eq!(parse_dstorage_workers(Some("1"), Some(32), 16, false, false, true), 1);
+        assert_eq!(parse_dstorage_workers(Some("8"), Some(16), 16, false, true, false), 8);
+        assert_eq!(parse_dstorage_workers(Some(" 16 "), Some(16), 16, false, false, true), 16);
+        // Values above 16 clamp cleanly to 16.
+        assert_eq!(parse_dstorage_workers(Some("32"), Some(32), 32, false, false, true), 16);
+
+        // Zero, negative, empty, or malformed values fall back cleanly to profile default.
+        for bad in ["0", "-1", "-12", "", "   ", "abc", "4.5", "four"] {
+            assert_eq!(
+                parse_dstorage_workers(Some(bad), Some(32), 16, false, false, true),
+                4,
+                "ultra-light fallback for {bad:?}"
+            );
+            assert_eq!(
+                parse_dstorage_workers(Some(bad), Some(32), 16, false, true, false),
+                2,
+                "pascal-4gb fallback for {bad:?}"
+            );
+            assert_eq!(
+                parse_dstorage_workers(Some(bad), Some(32), 16, false, false, false),
+                12,
+                "desktop fallback for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn scratch_shrinks_back_to_lean_cap_after_large_requests() {
+        // Lean profiles (handheld, pascal-4gb, ultra-light) use 4 MiB high-water & retain cap.
+        assert_eq!(scratch_policy(true, false, false), (4 << 20, 4 << 20));
+        assert_eq!(scratch_policy(false, true, false), (4 << 20, 4 << 20));
+        assert_eq!(scratch_policy(false, false, true), (4 << 20, 4 << 20));
+        // Other profiles allow up to 8 MiB active, then shrink > 8 MiB spikes to 4 MiB.
+        assert_eq!(scratch_policy(false, false, false), (8 << 20, 4 << 20));
+
+        // Simulate a 12 MiB initial-load spike on a non-lean profile: shrinks back to 4 MiB.
+        let mut buf = Vec::new();
+        prepare_scratch(&mut buf, 12 << 20);
+        assert!(buf.capacity() >= 12 << 20);
+        let (hi, cap) = scratch_policy(false, false, false);
+        release_scratch_bounded(&mut buf, hi, cap);
+        assert!(buf.capacity() <= LEAN_SCRATCH_RETAIN_LIMIT);
+        assert_eq!(buf.len(), LEAN_SCRATCH_RETAIN_LIMIT);
+
+        // A 6 MiB read on non-lean stays warm (<= 8 MiB), then shrinks to 4 MiB on idle.
+        prepare_scratch(&mut buf, 6 << 20);
+        release_scratch_bounded(&mut buf, hi, cap);
+        assert!(buf.capacity() >= 6 << 20);
+        release_scratch_bounded(&mut buf, LEAN_SCRATCH_RETAIN_LIMIT, LEAN_SCRATCH_RETAIN_LIMIT);
+        assert!(buf.capacity() <= LEAN_SCRATCH_RETAIN_LIMIT);
+
+        // On ultra-light / pascal-4gb, even a 6 MiB read shrinks immediately back to 4 MiB.
+        let (lean_hi, lean_cap) = scratch_policy(false, false, true);
+        prepare_scratch(&mut buf, 6 << 20);
+        release_scratch_bounded(&mut buf, lean_hi, lean_cap);
+        assert!(buf.capacity() <= LEAN_SCRATCH_RETAIN_LIMIT);
     }
 }

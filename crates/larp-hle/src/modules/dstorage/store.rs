@@ -62,6 +62,19 @@ const QUEUE_BYTES: u64 = 256 << 20;
 const DEFAULT_CAP_GB: u64 = 256;
 /// Largest thread-local read/write scratch buffer retained between requests.
 const SCRATCH_RETAIN_CAP: usize = 8 << 20;
+/// Leaner thread-local cache-reader scratch cap on RAM-constrained profiles.
+const LEAN_SCRATCH_RETAIN_CAP: usize = 4 << 20;
+
+fn scratch_retain_cap() -> usize {
+    if larp_gpu::console::is_handheld()
+        || larp_gpu::console::is_pascal_4gb()
+        || larp_gpu::console::is_ultra_light()
+    {
+        LEAN_SCRATCH_RETAIN_CAP
+    } else {
+        SCRATCH_RETAIN_CAP
+    }
+}
 /// Payloads up to this size are merged with their record header into one write.
 const WRITE_MERGE_MAX: usize = 16 << 10;
 /// Records read per chunk when loading `index.bin` at startup (~64 KiB).
@@ -417,7 +430,7 @@ fn append_entry(
         write_all_at(&files.data, bytes, loc.offset + head_len as u64)?;
     }
     write_all_at(&files.index, &record, files.index_end)?;
-    if write_buf.capacity() > SCRATCH_RETAIN_CAP {
+    if write_buf.capacity() > scratch_retain_cap() {
         *write_buf = Vec::new();
     }
     files.data_end += loc.record_len();
@@ -597,7 +610,7 @@ impl Reader {
     }
 
     fn return_scratch(&mut self, buf: Vec<u8>) {
-        if buf.capacity() <= SCRATCH_RETAIN_CAP && buf.capacity() > self.scratch.capacity() {
+        if buf.capacity() <= scratch_retain_cap() && buf.capacity() > self.scratch.capacity() {
             self.scratch = buf;
         }
     }
@@ -624,7 +637,7 @@ impl Stored {
 impl Drop for Stored {
     fn drop(&mut self) {
         let buf = std::mem::take(&mut self.record);
-        if buf.capacity() <= SCRATCH_RETAIN_CAP && !buf.is_empty() {
+        if buf.capacity() <= scratch_retain_cap() && !buf.is_empty() {
             let _ = READER.try_with(|cell| {
                 if let Ok(mut reader) = cell.try_borrow_mut() {
                     reader.return_scratch(buf);

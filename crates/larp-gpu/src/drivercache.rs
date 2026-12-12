@@ -1,6 +1,6 @@
 //! Trims cold NVIDIA DXCache mappings from the Windows working set.
 
-use std::sync::Once;
+use std::sync::{Once, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Warmup looks for views; non-`PcOptimized` (or explicit env overrides) end
@@ -13,6 +13,75 @@ const STEADY_CADENCE_SECS: u64 = 180;
 /// Faster steady-state cadence under `PcOptimized` when free RAM < 4 GiB.
 const LOW_RAM_CADENCE_SECS: u64 = 60;
 const LOW_RAM_BYTES: u64 = 4 << 30;
+/// Earliest background look eligible for working-set trimming (after initial warmup).
+const RAM_TRIM_MIN_LOOK: u32 = 2;
+/// Minimum interval (seconds) between gentle process working-set trims.
+const RAM_TRIM_CADENCE_SECS: u64 = 60;
+/// Safe working-set threshold (5.5 GiB) above which `LARP_RAM_TRIM=auto`
+/// trims cold unreferenced pages without disrupting hot gameplay pages.
+const RAM_TRIM_THRESHOLD_BYTES: u64 = (5 * (1 << 30)) + (512 << 20);
+
+/// Mode for gentle Windows working-set trimming (`LARP_RAM_TRIM`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RamTrimMode {
+    Off,
+    Auto,
+    Force,
+}
+
+/// Pure parser for `LARP_RAM_TRIM`.
+/// - Default ON (`Auto`) in `ultra-light` and `pascal-4gb`, OFF elsewhere.
+/// - Opt-out via `0`, `off`, `false`, or `no` (case-insensitive).
+/// - `force` trims on cadence regardless of the 5.5 GiB threshold.
+/// - `1`, `on`, `true`, `yes`, or `auto` enables threshold-gated trimming.
+/// - Empty or unrecognized values fall back cleanly to the profile default.
+fn parse_ram_trim(env_val: Option<&str>, default_on: bool) -> RamTrimMode {
+    let default = if default_on {
+        RamTrimMode::Auto
+    } else {
+        RamTrimMode::Off
+    };
+    let Some(raw) = env_val else {
+        return default;
+    };
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "0" | "off" | "false" | "no" => RamTrimMode::Off,
+        "force" => RamTrimMode::Force,
+        "1" | "on" | "true" | "yes" | "auto" => RamTrimMode::Auto,
+        _ => default,
+    }
+}
+
+fn ram_trim_mode() -> RamTrimMode {
+    static MODE: OnceLock<RamTrimMode> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        let default_on = crate::console::is_ultra_light() || crate::console::is_pascal_4gb();
+        parse_ram_trim(std::env::var("LARP_RAM_TRIM").ok().as_deref(), default_on)
+    })
+}
+
+/// Pure decision helper for whether to invoke `SetProcessWorkingSetSizeEx` on
+/// this background look.
+fn should_trim_working_set(
+    mode: RamTrimMode,
+    look: u32,
+    elapsed_since_last_secs: Option<u64>,
+    working_set_bytes: u64,
+) -> bool {
+    if mode == RamTrimMode::Off || look < RAM_TRIM_MIN_LOOK {
+        return false;
+    }
+    if let Some(elapsed) = elapsed_since_last_secs
+        && elapsed < RAM_TRIM_CADENCE_SECS
+    {
+        return false;
+    }
+    match mode {
+        RamTrimMode::Off => false,
+        RamTrimMode::Force => true,
+        RamTrimMode::Auto => working_set_bytes >= RAM_TRIM_THRESHOLD_BYTES,
+    }
+}
 
 /// Seconds between looks, whether views are taken out, and whether trimming
 /// continues indefinitely at low cadence after the warmup looks; `None` off.
@@ -67,15 +136,18 @@ fn is_driver_cache(path: &str) -> bool {
 pub(crate) fn start() {
     static STARTED: Once = Once::new();
     STARTED.call_once(|| {
-        if crate::host::is_intel_gpu() {
+        let ram_trim = ram_trim_mode();
+        let cache_cfg = if crate::host::is_intel_gpu() {
+            None
+        } else {
+            switch()
+        };
+        if cache_cfg.is_none() && ram_trim == RamTrimMode::Off {
             return;
         }
-        let Some((every, trim, continuous)) = switch() else {
-            return;
-        };
         if let Err(error) = std::thread::Builder::new()
             .name("larp-driver-cache".into())
-            .spawn(move || run(every, trim, continuous))
+            .spawn(move || run(cache_cfg, ram_trim))
         {
             tracing::warn!(%error, "could not start the driver cache trimmer");
         }
@@ -89,89 +161,154 @@ struct CacheView {
     path: String,
 }
 
-fn run(every: u64, trim: bool, continuous: bool) {
+fn run(cache_cfg: Option<(u64, bool, bool)>, ram_trim: RamTrimMode) {
     use windows::Win32::System::Threading::{
         GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_IDLE,
     };
     // SAFETY: sets the priority of this background maintenance worker to IDLE
-    // so VirtualQuery / VirtualUnlock address-space walks never preempt title
-    // or D3D12 threads on 6C/12T CPUs.
+    // so VirtualQuery / VirtualUnlock address-space walks and working-set trims
+    // never preempt title or D3D12 threads on 6C/12T CPUs.
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE);
     }
     let mut done: Vec<CacheView> = Vec::new();
     let mut look: u32 = 0;
+    let mut last_ram_trim: Option<Instant> = None;
     loop {
         look = look.saturating_add(1);
-        let avail_phys = if look > LOOKS {
-            crate::host::available_physical_ram()
-        } else {
-            None
-        };
-        let Some(delay) = next_delay_secs(look, every, continuous, avail_phys) else {
+        let cache_delay = cache_cfg.and_then(|(every, _, continuous)| {
+            let avail_phys = if look > LOOKS {
+                crate::host::available_physical_ram()
+            } else {
+                None
+            };
+            next_delay_secs(look, every, continuous, avail_phys)
+        });
+        let Some(delay) = cache_delay.or((ram_trim != RamTrimMode::Off).then_some(RAM_TRIM_CADENCE_SECS)) else {
             break;
         };
         std::thread::sleep(Duration::from_secs(delay));
-        let t0 = Instant::now();
-        let views = find();
-        done.retain(|view| views.contains(view));
-        let mapped: u64 = views.iter().map(|v| v.len as u64).sum();
-        let fresh: Vec<_> = if look > LOOKS {
-            views.iter().collect()
-        } else {
-            views.iter().filter(|v| !done.contains(v)).collect()
-        };
-        // `resident()` issues hundreds of `K32QueryWorkingSetEx` syscalls across
-        // gigabytes of DXCache mappings, holding the process working-set lock
-        // for ~15-19 seconds per look. Only query working-set residency in
-        // diagnostic `report` mode where no trimming occurs.
-        let back: u64 = if !trim {
-            done.iter().map(|v| resident(v.base, v.len)).sum()
-        } else {
-            0
-        };
-        let before: u64 = if !trim {
-            fresh.iter().map(|v| resident(v.base, v.len)).sum()
-        } else {
-            0
-        };
-        let mut skipped = 0;
-        if trim && !fresh.is_empty() {
-            for &view in &fresh {
-                let missed = take_out(view);
-                skipped += missed;
-                if missed == 0 && !done.contains(view) {
-                    done.push(view.clone());
+        if let (Some(_), Some((_, trim, _))) = (cache_delay, cache_cfg) {
+            let t0 = Instant::now();
+            let views = find();
+            done.retain(|view| views.contains(view));
+            let mapped: u64 = views.iter().map(|v| v.len as u64).sum();
+            let fresh: Vec<_> = if look > LOOKS {
+                views.iter().collect()
+            } else {
+                views.iter().filter(|v| !done.contains(v)).collect()
+            };
+            // `resident()` issues hundreds of `K32QueryWorkingSetEx` syscalls across
+            // gigabytes of DXCache mappings, holding the process working-set lock
+            // for ~15-19 seconds per look. Only query working-set residency in
+            // diagnostic `report` mode where no trimming occurs.
+            let back: u64 = if !trim {
+                done.iter().map(|v| resident(v.base, v.len)).sum()
+            } else {
+                0
+            };
+            let before: u64 = if !trim {
+                fresh.iter().map(|v| resident(v.base, v.len)).sum()
+            } else {
+                0
+            };
+            let mut skipped = 0;
+            if trim && !fresh.is_empty() {
+                for &view in &fresh {
+                    let missed = take_out(view);
+                    skipped += missed;
+                    if missed == 0 && !done.contains(view) {
+                        done.push(view.clone());
+                    }
                 }
             }
-        }
-        let mb = |b: u64| b >> 20;
-        let label = if look <= LOOKS {
-            format!("look {look} of {LOOKS}")
-        } else {
-            format!("look {look} (continuous, next {delay}s)")
-        };
-        tracing::info!(
-            "driver shader cache (LARP_DRIVER_CACHE_TRIM), {label}: {} views of {} MB mapped; views {} \
-             {}; pieces skipped as the range was no longer that view {} (must be 0); {} ms",
-            views.len(),
-            mb(mapped),
-            fresh.len(),
-            if trim {
-                if fresh.is_empty() {
-                    "already trimmed".to_owned()
-                } else {
-                    "trimmed from working set".to_owned()
-                }
+            let mb = |b: u64| b >> 20;
+            let label = if look <= LOOKS {
+                format!("look {look} of {LOOKS}")
             } else {
-                format!(
-                    "with {} MB in the working set (report: left in); earlier views {} MB resident",
-                    mb(before),
-                    mb(back),
-                )
-            },
-            skipped,
-            t0.elapsed().as_millis(),
+                format!("look {look} (continuous, next {delay}s)")
+            };
+            tracing::info!(
+                "driver shader cache (LARP_DRIVER_CACHE_TRIM), {label}: {} views of {} MB mapped; views {} \
+                 {}; pieces skipped as the range was no longer that view {} (must be 0); {} ms",
+                views.len(),
+                mb(mapped),
+                fresh.len(),
+                if trim {
+                    if fresh.is_empty() {
+                        "already trimmed".to_owned()
+                    } else {
+                        "trimmed from working set".to_owned()
+                    }
+                } else {
+                    format!(
+                        "with {} MB in the working set (report: left in); earlier views {} MB resident",
+                        mb(before),
+                        mb(back),
+                    )
+                },
+                skipped,
+                t0.elapsed().as_millis(),
+            );
+        }
+        maybe_trim_working_set(ram_trim, look, &mut last_ram_trim);
+    }
+}
+
+/// Current process working set size in bytes via `K32GetProcessMemoryInfo`.
+fn process_working_set_bytes() -> Option<u64> {
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    // SAFETY: POD struct zero-initialized with `cb` set to its byte size.
+    let mut pmc: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
+    pmc.cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+    // SAFETY: queries memory counters for the current process into `pmc`.
+    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut pmc, pmc.cb) };
+    (ok != 0).then_some(pmc.WorkingSetSize as u64)
+}
+
+/// Gently asks Windows to move cold unreferenced pages out of the current
+/// process's working set (`SetProcessWorkingSetSizeEx(-1, -1, 0)`).
+fn trim_working_set() -> bool {
+    use windows_sys::Win32::System::Memory::SetProcessWorkingSetSizeEx;
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    // SAFETY: passing `(usize::MAX, usize::MAX, 0)` on the current process
+    // trims cold pages from the working set into standby/modified lists without
+    // unmapping memory or disrupting hot active pages.
+    unsafe { SetProcessWorkingSetSizeEx(GetCurrentProcess(), usize::MAX, usize::MAX, 0) != 0 }
+}
+
+/// Runs on the background `larp-driver-cache` worker thread (never the render
+/// thread) to trim cold working-set pages when enabled and eligible.
+fn maybe_trim_working_set(mode: RamTrimMode, look: u32, last_trim: &mut Option<Instant>) {
+    if mode == RamTrimMode::Off || look < RAM_TRIM_MIN_LOOK {
+        return;
+    }
+    let elapsed_secs = last_trim.map(|t| t.elapsed().as_secs());
+    let before = match process_working_set_bytes() {
+        Some(bytes) => bytes,
+        None if mode == RamTrimMode::Force => 0,
+        None => return,
+    };
+    if !should_trim_working_set(mode, look, elapsed_secs, before) {
+        return;
+    }
+    if trim_working_set() {
+        *last_trim = Some(Instant::now());
+        let after = process_working_set_bytes().unwrap_or(before);
+        let trimmed_mb = before.saturating_sub(after) >> 20;
+        tracing::info!(
+            look,
+            before_mb = before >> 20,
+            after_mb = after >> 20,
+            trimmed_mb,
+            mode = ?mode,
+            "ram trim (LARP_RAM_TRIM): trimmed {} MB from working set ({} MB -> {} MB)",
+            trimmed_mb,
+            before >> 20,
+            after >> 20,
         );
     }
 }
@@ -409,5 +546,61 @@ mod tests {
         assert_eq!(next_delay_secs(6, 60, true, Some(8 << 30)), Some(STEADY_CADENCE_SECS));
         assert_eq!(next_delay_secs(6, 60, true, None), Some(STEADY_CADENCE_SECS));
         assert_eq!(next_delay_secs(6, 60, true, Some(3 << 30)), Some(LOW_RAM_CADENCE_SECS));
+    }
+
+    #[test]
+    fn parse_ram_trim_defaults_and_overrides() {
+        // Default ON (Auto) in ultra-light / pascal-4gb; OFF elsewhere.
+        assert_eq!(parse_ram_trim(None, true), RamTrimMode::Auto);
+        assert_eq!(parse_ram_trim(None, false), RamTrimMode::Off);
+
+        // Opt-out values disable even when profile default is ON.
+        for off in ["0", "off", "OFF", "false", "False", "no", " NO "] {
+            assert_eq!(parse_ram_trim(Some(off), true), RamTrimMode::Off, "opt-out {off:?}");
+            assert_eq!(parse_ram_trim(Some(off), false), RamTrimMode::Off, "opt-out {off:?}");
+        }
+
+        // Explicit enable values turn Auto ON even when profile default is OFF.
+        for on in ["1", "on", "ON", "true", "yes", "auto", " AUTO "] {
+            assert_eq!(parse_ram_trim(Some(on), false), RamTrimMode::Auto, "opt-in {on:?}");
+            assert_eq!(parse_ram_trim(Some(on), true), RamTrimMode::Auto, "opt-in {on:?}");
+        }
+
+        // Force mode trims regardless of working-set threshold.
+        assert_eq!(parse_ram_trim(Some("force"), false), RamTrimMode::Force);
+        assert_eq!(parse_ram_trim(Some(" FORCE "), true), RamTrimMode::Force);
+
+        // Empty / malformed values fall back cleanly to the profile default.
+        for bad in ["", "   ", "maybe", "-1", "2"] {
+            assert_eq!(parse_ram_trim(Some(bad), true), RamTrimMode::Auto, "fallback {bad:?}");
+            assert_eq!(parse_ram_trim(Some(bad), false), RamTrimMode::Off, "fallback {bad:?}");
+        }
+    }
+
+    #[test]
+    fn should_trim_working_set_enforces_warmup_cadence_and_threshold() {
+        let below = RAM_TRIM_THRESHOLD_BYTES - (1 << 20);
+        let at_threshold = RAM_TRIM_THRESHOLD_BYTES;
+        let above = RAM_TRIM_THRESHOLD_BYTES + (512 << 20);
+
+        // Off never trims.
+        assert!(!should_trim_working_set(RamTrimMode::Off, 5, None, above));
+
+        // Warmup look < 2 never trims (even in Force mode).
+        assert!(!should_trim_working_set(RamTrimMode::Auto, 0, None, above));
+        assert!(!should_trim_working_set(RamTrimMode::Auto, 1, None, above));
+        assert!(!should_trim_working_set(RamTrimMode::Force, 1, None, above));
+
+        // Look >= 2 with no prior trim: Auto requires working set >= 5.5 GiB; Force always trims.
+        assert!(!should_trim_working_set(RamTrimMode::Auto, 2, None, below));
+        assert!(should_trim_working_set(RamTrimMode::Auto, 2, None, at_threshold));
+        assert!(should_trim_working_set(RamTrimMode::Auto, 2, None, above));
+        assert!(should_trim_working_set(RamTrimMode::Force, 2, None, below));
+
+        // Gentle cadence: skip if < 60s since last trim, allow once >= 60s.
+        assert!(!should_trim_working_set(RamTrimMode::Auto, 3, Some(30), above));
+        assert!(!should_trim_working_set(RamTrimMode::Force, 3, Some(59), above));
+        assert!(should_trim_working_set(RamTrimMode::Auto, 4, Some(60), above));
+        assert!(should_trim_working_set(RamTrimMode::Force, 4, Some(60), below));
     }
 }
