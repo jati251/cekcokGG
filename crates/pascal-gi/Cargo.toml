@@ -1,0 +1,10 @@
+[package]
+name = "pascal-gi"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "GPL-3.0-or-later"
+publish = false
+description = "PascalForge (GTX 1050 Ti) Zero-DXR global illumination: 2.5D Screen-Space Radiance Cascades, 32x16x32 SH L1 toroidal clipmap, and RAGE CSM/SSR fallback bridge."
+
+[dependencies]
