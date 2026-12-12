@@ -1,3 +1,4 @@
+#include "half_rate_rt.hlsli"
 // 306e8053bb5c7b83, compute: ScreenProbes_TraceRays_RayBinning_BVH_Shared_ShaderBinning_WithFar.
 //
 // The layer's translation of the console program with its walks left in, turned into HLSL

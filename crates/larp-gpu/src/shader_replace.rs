@@ -242,6 +242,50 @@ const HALF_RATE_RT_OVERRIDES: &[(ReplacementHash, ReplacementHash)] = &[
     (ReplacementHash(0x7ec1_22fc_9eed_f367), ReplacementHash(0xc4c1_0000_0000_0024)),
 ];
 
+/// Compute-stage Zero-RT Super-Lightweight (`LARP_NO_RT_LIGHTWEIGHT=1`) substitutions:
+/// maps 24 heavy RT compute shaders (Local/Tiled RT Shadows, RT Reflections, ScreenProbes RTGI,
+/// and Particle Collision) to zero-ray clean-miss compute shaders with all RayQuery / TraceRayInline
+/// loops dead-code-eliminated by DXC.
+const NO_RT_LIGHTWEIGHT_OVERRIDES: &[(ReplacementHash, ReplacementHash)] = &[
+    // CollisionRaytraced -> zero-ray no-op.
+    (ReplacementHash(0xcaf9_6a32_2914_5fa6), ReplacementHash(0xc4c0_0000_0000_0001)),
+    // Local-light RT shadows (5).
+    (ReplacementHash(0x07c9_3bfb_77fe_cebb), ReplacementHash(0xc4c2_0000_0000_0001)),
+    (ReplacementHash(0x002e_93a6_cc2a_a355), ReplacementHash(0xc4c2_0000_0000_0002)),
+    (ReplacementHash(0x0e64_f14f_ae06_0d04), ReplacementHash(0xc4c2_0000_0000_0003)),
+    (ReplacementHash(0x96cc_b14e_f981_fd85), ReplacementHash(0xc4c2_0000_0000_0004)),
+    (ReplacementHash(0xdbdb_f362_9872_7135), ReplacementHash(0xc4c2_0000_0000_0005)),
+    // RT reflections (6 -> clean miss, fallback to SSR + cubemap).
+    (ReplacementHash(0x08e5_0a38_1bf0_a55d), ReplacementHash(0xc4c2_0000_0000_0011)),
+    (ReplacementHash(0x0fa0_a1fc_b90a_8d21), ReplacementHash(0xc4c2_0000_0000_0012)),
+    (ReplacementHash(0x381e_f164_94cc_782d), ReplacementHash(0xc4c2_0000_0000_0013)),
+    (ReplacementHash(0x41d9_4341_5588_0e8a), ReplacementHash(0xc4c2_0000_0000_0014)),
+    (ReplacementHash(0x6d7f_e774_5ab9_c6d8), ReplacementHash(0xc4c2_0000_0000_0015)),
+    (ReplacementHash(0x8e5d_070d_8d47_93ea), ReplacementHash(0xc4c2_0000_0000_0016)),
+    // Tiled temporal RT shadows (4 -> clean miss, rely on raster shadow maps).
+    (ReplacementHash(0x1250_dc06_56b3_c091), ReplacementHash(0xc4c2_0000_0000_0021)),
+    (ReplacementHash(0xffd9_788b_a9fe_c033), ReplacementHash(0xc4c2_0000_0000_0022)),
+    (ReplacementHash(0x693d_1d78_7d4a_22eb), ReplacementHash(0xc4c2_0000_0000_0023)),
+    (ReplacementHash(0x7ec1_22fc_9eed_f367), ReplacementHash(0xc4c2_0000_0000_0024)),
+    // ScreenProbes RTGI (8 -> zero-ray sky/hemisphere miss, no pitch-black rooms).
+    (ReplacementHash(0xca91_c139_2fd0_98a4), ReplacementHash(0xc4c2_0000_0000_0031)),
+    (ReplacementHash(0xd5f6_125b_5272_3fc9), ReplacementHash(0xc4c2_0000_0000_0032)),
+    (ReplacementHash(0x306e_8053_bb5c_7b83), ReplacementHash(0xc4c2_0000_0000_0033)),
+    (ReplacementHash(0xf22a_76fc_b967_ee59), ReplacementHash(0xc4c2_0000_0000_0034)),
+    (ReplacementHash(0x0f93_82de_7390_1605), ReplacementHash(0xc4c2_0000_0000_0035)),
+    (ReplacementHash(0xf76a_be01_1ea6_78b3), ReplacementHash(0xc4c2_0000_0000_0036)),
+    (ReplacementHash(0x3adb_6fc8_6da1_1a5b), ReplacementHash(0xc4c2_0000_0000_0037)),
+    (ReplacementHash(0x9ac4_b1d1_24bf_5473), ReplacementHash(0xc4c2_0000_0000_0038)),
+];
+
+/// Returns the Zero-RT Lightweight replacement hash for `(hash, stage)`, if one is defined.
+fn no_rt_lightweight_override(hash: ReplacementHash, stage: &str) -> Option<ReplacementHash> {
+    if stage != "compute" {
+        return None;
+    }
+    NO_RT_LIGHTWEIGHT_OVERRIDES.iter().find_map(|&(src, dst)| (src == hash).then_some(dst))
+}
+
 /// Returns the ChronoRT replacement hash for `(hash, stage)`, if one is defined.
 fn chrono_rt_override(hash: ReplacementHash, stage: &str) -> Option<ReplacementHash> {
     if stage != "compute" {
@@ -258,13 +302,19 @@ fn half_rate_rt_override(hash: ReplacementHash, stage: &str) -> Option<Replaceme
     HALF_RATE_RT_OVERRIDES.iter().find_map(|&(src, dst)| (src == hash).then_some(dst))
 }
 
-/// The usable file for program `hash` of `stage`, honoring `console::is_chrono_rt()`
-/// and `console::is_half_rate_rt()` overrides when active and the corresponding variant
-/// `.dxil` is present.
+/// The usable file for program `hash` of `stage`, honoring `console::is_no_rt_lightweight()`,
+/// `console::is_chrono_rt()`, and `console::is_half_rate_rt()` overrides when active and the
+/// corresponding variant `.dxil` is present.
 fn file(hash: &str, stage: &str) -> Option<&'static File> {
     let stage = STAGES.iter().find(|s| s.0 == stage)?.0;
     let parsed = ReplacementHash::parse(hash)?;
     let map = files();
+    if crate::console::is_no_rt_lightweight()
+        && let Some(override_hash) = no_rt_lightweight_override(parsed, stage)
+        && let Some(override_file) = map.get(&(override_hash, stage))
+    {
+        return Some(override_file);
+    }
     if crate::console::is_chrono_rt()
         && let Some(override_hash) = chrono_rt_override(parsed, stage)
         && let Some(override_file) = map.get(&(override_hash, stage))
@@ -293,9 +343,9 @@ fn files() -> &'static HashMap<ReplacementKey, File> {
 }
 
 /// Combines the base replacements folder digest with active RT shader mode switches so
-/// `pipeline::manifest` never serves a stale warm PSO across ChronoRT / Half-Rate RT switches.
-fn identity_with_rt_modes(base: [u8; 32], chrono_rt: bool, half_rate_rt: bool) -> [u8; 32] {
-    if !chrono_rt && !half_rate_rt {
+/// `pipeline::manifest` never serves a stale warm PSO across ChronoRT / Half-Rate / Zero-RT switches.
+fn identity_with_rt_modes(base: [u8; 32], chrono_rt: bool, half_rate_rt: bool, no_rt: bool) -> [u8; 32] {
+    if !chrono_rt && !half_rate_rt && !no_rt {
         return base;
     }
     let mut hash = blake3::Hasher::new();
@@ -305,6 +355,9 @@ fn identity_with_rt_modes(base: [u8; 32], chrono_rt: bool, half_rate_rt: bool) -
     }
     if half_rate_rt {
         hash.update(b"half_rate_rt=1");
+    }
+    if no_rt {
+        hash.update(b"no_rt_lightweight=1");
     }
     *hash.finalize().as_bytes()
 }
@@ -357,7 +410,12 @@ pub(crate) fn identity() -> [u8; 32] {
         }
         *hash.finalize().as_bytes()
     });
-    identity_with_rt_modes(base, crate::console::is_chrono_rt(), crate::console::is_half_rate_rt())
+    identity_with_rt_modes(
+        base,
+        crate::console::is_chrono_rt(),
+        crate::console::is_half_rate_rt(),
+        crate::console::is_no_rt_lightweight(),
+    )
 }
 
 /// The replacements' folder: `LARP_SHADER_REPLACE` when set, else the
@@ -1039,7 +1097,10 @@ pub(crate) fn report() {
 
 #[cfg(test)]
 mod tests {
-    use super::{ReplacementHash, chrono_rt_override, half_rate_rt_override, identity_with_rt_modes, key, retired};
+    use super::{
+        ReplacementHash, chrono_rt_override, half_rate_rt_override, identity_with_rt_modes, key,
+        no_rt_lightweight_override, retired,
+    };
 
     #[test]
     fn retired_replacements_match_whole_names_only() {
@@ -1103,17 +1164,38 @@ mod tests {
     }
 
     #[test]
+    fn no_rt_lightweight_overrides_cover_shadows_reflections_and_screen_probes() {
+        let sp = ReplacementHash::parse("ca91c1392fd098a4").unwrap();
+        assert_eq!(
+            no_rt_lightweight_override(sp, "compute"),
+            Some(ReplacementHash(0xc4c2_0000_0000_0031))
+        );
+        let shadow = ReplacementHash::parse("1250dc0656b3c091").unwrap();
+        assert_eq!(
+            no_rt_lightweight_override(shadow, "compute"),
+            Some(ReplacementHash(0xc4c2_0000_0000_0021))
+        );
+        let refl = ReplacementHash::parse("08e50a381bf0a55d").unwrap();
+        assert_eq!(
+            no_rt_lightweight_override(refl, "compute"),
+            Some(ReplacementHash(0xc4c2_0000_0000_0011))
+        );
+    }
+
+    #[test]
     fn identity_with_rt_modes_distinguishes_all_combinations() {
         let base = [0x42u8; 32];
-        assert_eq!(identity_with_rt_modes(base, false, false), base);
-        let chrono_only = identity_with_rt_modes(base, true, false);
-        let half_only = identity_with_rt_modes(base, false, true);
-        let both = identity_with_rt_modes(base, true, true);
+        assert_eq!(identity_with_rt_modes(base, false, false, false), base);
+        let chrono_only = identity_with_rt_modes(base, true, false, false);
+        let half_only = identity_with_rt_modes(base, false, true, false);
+        let no_rt_only = identity_with_rt_modes(base, false, false, true);
+        let all = identity_with_rt_modes(base, true, true, true);
         assert_ne!(chrono_only, base);
         assert_ne!(half_only, base);
-        assert_ne!(both, base);
+        assert_ne!(no_rt_only, base);
+        assert_ne!(all, base);
         assert_ne!(chrono_only, half_only);
-        assert_ne!(both, chrono_only);
-        assert_ne!(both, half_only);
+        assert_ne!(no_rt_only, half_only);
+        assert_ne!(all, no_rt_only);
     }
 }
