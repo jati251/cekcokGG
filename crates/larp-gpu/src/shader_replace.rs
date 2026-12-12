@@ -291,13 +291,13 @@ const RTGI_ONLY_OVERRIDES: &[(ReplacementHash, ReplacementHash)] = &[
     (ReplacementHash(0x0e64_f14f_ae06_0d04), ReplacementHash(0xc4c2_0000_0000_0003)),
     (ReplacementHash(0x96cc_b14e_f981_fd85), ReplacementHash(0xc4c2_0000_0000_0004)),
     (ReplacementHash(0xdbdb_f362_9872_7135), ReplacementHash(0xc4c2_0000_0000_0005)),
-    // RT reflections (6 -> 0-ray clean miss, fallback to SSR + cubemap).
-    (ReplacementHash(0x08e5_0a38_1bf0_a55d), ReplacementHash(0xc4c2_0000_0000_0011)),
-    (ReplacementHash(0x0fa0_a1fc_b90a_8d21), ReplacementHash(0xc4c2_0000_0000_0012)),
-    (ReplacementHash(0x381e_f164_94cc_782d), ReplacementHash(0xc4c2_0000_0000_0013)),
-    (ReplacementHash(0x41d9_4341_5588_0e8a), ReplacementHash(0xc4c2_0000_0000_0014)),
-    (ReplacementHash(0x6d7f_e774_5ab9_c6d8), ReplacementHash(0xc4c2_0000_0000_0015)),
-    (ReplacementHash(0x8e5d_070d_8d47_93ea), ReplacementHash(0xc4c2_0000_0000_0016)),
+    // RT reflections (6 -> lean 250 m TMax + cap-12 rays; avoids indoor glossy-floor sky leak and reflection streaks).
+    (ReplacementHash(0x08e5_0a38_1bf0_a55d), ReplacementHash(0xc4c1_0000_0000_0011)),
+    (ReplacementHash(0x0fa0_a1fc_b90a_8d21), ReplacementHash(0xc4c1_0000_0000_0012)),
+    (ReplacementHash(0x381e_f164_94cc_782d), ReplacementHash(0xc4c1_0000_0000_0013)),
+    (ReplacementHash(0x41d9_4341_5588_0e8a), ReplacementHash(0xc4c1_0000_0000_0014)),
+    (ReplacementHash(0x6d7f_e774_5ab9_c6d8), ReplacementHash(0xc4c1_0000_0000_0015)),
+    (ReplacementHash(0x8e5d_070d_8d47_93ea), ReplacementHash(0xc4c1_0000_0000_0016)),
     // Tiled temporal RT shadows (4 -> 0-ray clean miss, rely on raster CSM).
     (ReplacementHash(0x1250_dc06_56b3_c091), ReplacementHash(0xc4c2_0000_0000_0021)),
     (ReplacementHash(0xffd9_788b_a9fe_c033), ReplacementHash(0xc4c2_0000_0000_0022)),
