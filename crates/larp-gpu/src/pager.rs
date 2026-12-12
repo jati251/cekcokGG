@@ -169,14 +169,32 @@ pub fn install(title: Title, in_flight: fn(usize, usize) -> bool, budget: Option
 /// Lean category streaming target (960 MiB) for `Console::Handheld` (16 GB UMA)
 /// when `--stream-budget` is unset.
 const HANDHELD_CATEGORY_TARGET: u64 = 960 << 20;
+/// Tight category streaming target (768 MiB) for `Console::Pascal4Gb` (4 GB GDDR5)
+/// when `--stream-budget` is unset.
+const PASCAL_4GB_CATEGORY_TARGET: u64 = 768 << 20;
 
 /// The target for scaling streaming categories. Use the explicit target when
-/// present. Under `Console::Handheld`, cap to [`HANDHELD_CATEGORY_TARGET`]
-/// (`1,400 MiB`). Otherwise, for an adapter under 10 GiB, use a third of the
+/// present. Under `Console::Pascal4Gb`, cap to [`PASCAL_4GB_CATEGORY_TARGET`]
+/// (`768 MiB`). Under `Console::Handheld`, cap to [`HANDHELD_CATEGORY_TARGET`]
+/// (`960 MiB`). Otherwise, for an adapter under 10 GiB, use a third of the
 /// lesser of its effective memory and the current process budget, rounded to 64 KiB.
-fn auto_category_target(asked: u64, process_budget: u64, physical: u64, handheld: bool) -> u64 {
+fn auto_category_target_for(
+    asked: u64,
+    process_budget: u64,
+    physical: u64,
+    handheld: bool,
+    pascal_4gb: bool,
+) -> u64 {
     if asked != 0 {
         return asked;
+    }
+    if pascal_4gb {
+        let cap = match (process_budget, physical) {
+            (0, 0) => PASCAL_4GB_CATEGORY_TARGET,
+            (p, 0) | (0, p) => (p / 3).min(PASCAL_4GB_CATEGORY_TARGET),
+            (p, ph) => (p.min(ph) / 3).min(PASCAL_4GB_CATEGORY_TARGET),
+        };
+        return cap & !0xFFFF;
     }
     if handheld {
         let cap = match (process_budget, physical) {
@@ -190,6 +208,11 @@ fn auto_category_target(asked: u64, process_budget: u64, physical: u64, handheld
         return 0;
     }
     (process_budget.min(physical) / 3) & !0xFFFF
+}
+
+#[cfg(test)]
+fn auto_category_target(asked: u64, process_budget: u64, physical: u64, handheld: bool) -> u64 {
+    auto_category_target_for(asked, process_budget, physical, handheld, false)
 }
 
 /// The target the launch asked for (`larp run --stream-budget`) lowers
@@ -216,8 +239,11 @@ fn auto_category_target(asked: u64, process_budget: u64, physical: u64, handheld
 fn lower_categories() {
     let asked = ASKED.load(Relaxed) & !0xFFFF;
     let handheld = crate::console::is_handheld();
+    let pascal_4gb = crate::console::is_pascal_4gb();
     let source = if asked != 0 {
         "--stream-budget"
+    } else if pascal_4gb {
+        "pascal-4gb 4 GB GDDR5 target"
     } else if handheld {
         "handheld 16 GB UMA target"
     } else {
@@ -225,7 +251,7 @@ fn lower_categories() {
     };
     let physical = crate::host::host().map_or(0, |h| h.adapter_memory());
     let process = crate::cardmem::figures().map_or(0, |f| f.budget);
-    let asked = auto_category_target(asked, process, physical, handheld);
+    let asked = auto_category_target_for(asked, process, physical, handheld, pascal_4gb);
     if asked == 0 {
         return;
     }

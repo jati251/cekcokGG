@@ -138,8 +138,8 @@ enum Command {
         /// Actually start the title. Without it, stop after binding.
         #[arg(long)]
         execute: bool,
-        /// The console model or profile the title sees (pc-optimized, handheld, series-s, series-x).
-        #[arg(long, value_enum, default_value_t = Console::PcOptimized)]
+        /// The console model or profile the title sees (ultra-light [default], pc-optimized, handheld, pascal-4gb, series-s, series-x).
+        #[arg(long, value_enum, default_value_t = Console::UltraLight)]
         console: Console,
         /// Target in MB for lowering texture and geometry category budgets,
         /// relative to the console's streaming pool. The native total pool
@@ -178,6 +178,10 @@ enum Console {
     SeriesS,
     PcOptimized,
     Handheld,
+    #[value(name = "pascal-4gb")]
+    Pascal4Gb,
+    #[value(name = "ultra-light")]
+    UltraLight,
 }
 
 fn main() -> Result<()> {
@@ -304,5 +308,33 @@ mod tests {
             panic!("expected Run subcommand");
         };
         assert_eq!(console, Console::Handheld);
+    }
+
+    #[test]
+    fn cli_parses_pascal_4gb_console_flag() {
+        let cli = Cli::try_parse_from(["cekcokgg", "run", "game.exe", "--console", "pascal-4gb"])
+            .expect("pascal-4gb should be accepted by --console");
+        let Command::Run { console, .. } = cli.command else {
+            panic!("expected Run subcommand");
+        };
+        assert_eq!(console, Console::Pascal4Gb);
+    }
+
+    #[test]
+    fn cli_defaults_to_ultra_light_and_parses_explicit_flag() {
+        let default_cli = Cli::try_parse_from(["cekcokgg", "run", "game.exe"])
+            .expect("default run invocation should succeed");
+        let Command::Run { console: default_console, .. } = default_cli.command else {
+            panic!("expected Run subcommand");
+        };
+        assert_eq!(default_console, Console::UltraLight);
+
+        let explicit_cli =
+            Cli::try_parse_from(["cekcokgg", "run", "game.exe", "--console", "ultra-light"])
+                .expect("ultra-light should be accepted by --console");
+        let Command::Run { console, .. } = explicit_cli.command else {
+            panic!("expected Run subcommand");
+        };
+        assert_eq!(console, Console::UltraLight);
     }
 }
