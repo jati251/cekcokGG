@@ -190,9 +190,6 @@ const HANDHELD_UMA_BUDGET_CAP: u64 = 4_800 << 20;
 /// Tight hard VRAM ceiling (3,450 MiB) for `Console::Pascal4Gb` (4 GB GDDR5)
 /// when `--card-budget` is unset.
 const PASCAL_4GB_BUDGET_CAP: u64 = crate::pascal::VRAM_HARD_CEILING_BYTES;
-/// Lean VRAM ceiling (5,120 MiB = 5.0 GiB) for `Console::UltraLight` when
-/// `--card-budget` is unset so RTX 20/30/40 stay brutally lean on VRAM.
-const ULTRA_LIGHT_BUDGET_CAP: u64 = 5_120 << 20;
 
 fn cached_total_physical_ram() -> Option<u64> {
     static RAM: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
@@ -204,7 +201,7 @@ fn effective_card_budget_full(
     asked: u64,
     handheld: bool,
     pascal_4gb: bool,
-    ultra_light: bool,
+    _ultra_light: bool,
     uma: bool,
     total_phys: Option<u64>,
 ) -> u64 {
@@ -217,8 +214,6 @@ fn effective_card_budget_full(
     let uma_16gb = uma && total_phys.is_some_and(|ram| ram <= UMA_16GB_MAX_PHYS_BYTES);
     if handheld || uma_16gb {
         system.min(HANDHELD_UMA_BUDGET_CAP)
-    } else if ultra_light {
-        system.min(ULTRA_LIGHT_BUDGET_CAP)
     } else {
         system
     }

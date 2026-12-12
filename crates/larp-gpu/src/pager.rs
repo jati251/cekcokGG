@@ -252,7 +252,7 @@ fn lower_categories() {
     let asked = ASKED.load(Relaxed) & !0xFFFF;
     let handheld = crate::console::is_handheld();
     let pascal_4gb = crate::console::is_pascal_4gb();
-    let ultra_light = crate::console::is_ultra_light();
+    let ultra_light = false;
     let source = if asked != 0 {
         "--stream-budget"
     } else if pascal_4gb {

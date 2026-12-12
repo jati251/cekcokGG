@@ -310,14 +310,12 @@ pub fn is_no_rt_lightweight() -> bool {
     let env_override = *NO_RT_ENV.get_or_init(|| {
         parse_turbo_env(std::env::var("LARP_NO_RT_LIGHTWEIGHT").ok().as_deref())
     });
-    let enabled = env_override.unwrap_or_else(|| is_pascal_4gb() || is_ultra_light());
+    let enabled = env_override.unwrap_or_else(is_pascal_4gb);
     if enabled && !LOGGED.swap(true, Ordering::Relaxed) {
         let via = if env_override == Some(true) {
             "LARP_NO_RT_LIGHTWEIGHT"
-        } else if is_pascal_4gb() {
-            "pascal-4gb default"
         } else {
-            "ultra-light default (playable-first zero-RT bypass)"
+            "pascal-4gb default"
         };
         tracing::info!(
             via,

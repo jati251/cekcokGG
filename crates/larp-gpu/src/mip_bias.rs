@@ -43,8 +43,8 @@ const MAX_OFFSET: f32 = 16.0;
 /// Positive mip-bias bandwidth relief added on top of `auto-soft` in `pascal-4gb`
 /// (cuts GDDR5 texture fetch bandwidth and VRAM streaming pressure during fast pans).
 pub(crate) const PASCAL_4GB_BANDWIDTH_RELIEF_BIAS: f32 = 0.75;
-/// Positive mip-bias bandwidth relief added on top of `auto-soft` in `ultra-light`.
-pub(crate) const ULTRA_LIGHT_BANDWIDTH_RELIEF_BIAS: f32 = 0.35;
+/// No positive mip-bias blur in `ultra-light` (keeps crisp DLSS textures on RTX).
+pub(crate) const ULTRA_LIGHT_BANDWIDTH_RELIEF_BIAS: f32 = 0.0;
 /// Safe clamp bounds for bandwidth-relief mip bias.
 pub(crate) const RELIEF_CLAMP_MIN: f32 = -2.0;
 pub(crate) const RELIEF_CLAMP_MAX: f32 = 2.0;
@@ -513,14 +513,8 @@ mod tests {
             mode_for_profile(Some(" AUTO "), true, true, true),
             Mode::AutoSoftWithRelief(PASCAL_4GB_BANDWIDTH_RELIEF_BIAS)
         );
-        assert_eq!(
-            mode_for_profile(None, true, false, true),
-            Mode::AutoSoftWithRelief(ULTRA_LIGHT_BANDWIDTH_RELIEF_BIAS)
-        );
-        assert_eq!(
-            mode_for_profile(Some("auto"), true, false, true),
-            Mode::AutoSoftWithRelief(ULTRA_LIGHT_BANDWIDTH_RELIEF_BIAS)
-        );
+        assert_eq!(mode_for_profile(None, true, false, true), Mode::AutoSoft);
+        assert_eq!(mode_for_profile(Some("auto"), true, false, true), Mode::Auto);
 
         // Explicit LARP_MIP_BIAS overrides always win (numeric, off, auto-soft, malformed).
         assert_eq!(
@@ -558,11 +552,11 @@ mod tests {
         let pascal_mode = Mode::AutoSoftWithRelief(PASCAL_4GB_BANDWIDTH_RELIEF_BIAS);
         let ultra_mode = Mode::AutoSoftWithRelief(ULTRA_LIGHT_BANDWIDTH_RELIEF_BIAS);
         assert!(close(offset(pascal_mode, r(720.0, 1080.0)), -0.585 + 0.75));
-        assert!(close(offset(ultra_mode, r(720.0, 1080.0)), -0.585 + 0.35));
+        assert!(close(offset(ultra_mode, r(720.0, 1080.0)), -0.585));
 
         // 720p -> 1440p: log2(0.5) = -1.0
         assert!(close(offset(pascal_mode, r(720.0, 1440.0)), -0.25));
-        assert!(close(offset(ultra_mode, r(720.0, 1440.0)), -0.65));
+        assert!(close(offset(ultra_mode, r(720.0, 1440.0)), -1.0));
 
         // Upscaler off or invalid ratio still applies positive relief safely.
         for bad_ratio in [None, Some(0.0), Some(-1.0), Some(f32::NAN), Some(f32::INFINITY)] {

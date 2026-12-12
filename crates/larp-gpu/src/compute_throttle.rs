@@ -177,11 +177,13 @@ fn mode() -> &'static Mode {
     static MODE: OnceLock<Mode> = OnceLock::new();
     MODE.get_or_init(|| {
         let raw = std::env::var("LARP_COMPUTE_THROTTLE").ok();
-        let default_bypass = crate::console::is_ultra_light() || crate::console::is_pascal_4gb();
         let default_on = crate::console::is_turbo()
             || crate::console::is_handheld()
-            || default_bypass;
-        let m = parse_mode_with_bypass(raw.as_deref(), default_on, default_bypass);
+            || crate::console::is_ultra_light()
+            || crate::console::is_pascal_4gb();
+        // Use temporal half-rate (`DefaultVolumetrics`) by default: 100%
+        // volumetric bypass leaves stale/blocky cloud & froxel tiles on sky.
+        let m = parse_mode_with_bypass(raw.as_deref(), default_on, false);
         match &m {
             Mode::BypassVolumetrics => tracing::info!(
                 shaders = VOLUMETRIC_LOCAL_LIGHT_HASHES.len(),
@@ -205,8 +207,9 @@ fn stagger_mode() -> &'static StaggerMode {
     static STAGGER_MODE: OnceLock<StaggerMode> = OnceLock::new();
     STAGGER_MODE.get_or_init(|| {
         let raw = std::env::var("LARP_STAGGER_COMPUTE").ok();
-        let default_on = crate::console::is_ultra_light() || crate::console::is_pascal_4gb();
-        let m = parse_stagger_mode(raw.as_deref(), default_on);
+        // Opt-in only (`LARP_STAGGER_COMPUTE=1`): staggering raymarch/denoiser
+        // passes 1-in-4 frames causes blocky sky/cloud artifacts.
+        let m = parse_stagger_mode(raw.as_deref(), false);
         match &m {
             StaggerMode::DefaultStagger => tracing::info!(
                 shaders = STAGGERED_COMPUTE_HASHES.len(),

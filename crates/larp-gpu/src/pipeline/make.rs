@@ -1116,8 +1116,7 @@ fn hot_pipelines_only() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         let raw = std::env::var("LARP_HOT_PIPELINES").ok();
-        let default_on = crate::console::is_ultra_light() || crate::console::is_pascal_4gb();
-        resolve_hot_pipelines_only_for(raw.as_deref(), default_on)
+        resolve_hot_pipelines_only_for(raw.as_deref(), false)
     })
 }
 
