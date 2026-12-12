@@ -18,7 +18,7 @@
 //!
 //! A BCPack request from a file is served from the decoded-result store
 //! when it holds the same request's bytes, and its decoded bytes are kept
-//! there when not ([`store`]); every other request is decoded.
+//! there when not ([`store`]). Plain zlib reads may reuse decoded bytes in RAM.
 //! Diagnostics builds count the requests and their time ([`stats`]).
 #![allow(non_snake_case)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
@@ -34,6 +34,7 @@ use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 use larp_formats::bcpack::{self, Tables};
 use larp_gpu::mips::Destination;
 
+mod inflate_cache;
 mod stats;
 mod store;
 
@@ -271,6 +272,7 @@ static FACTORY_VTABLE: Methods<16> = Methods([
 // Files.
 
 struct File {
+    generation: u64,
     file: std::fs::File,
     /// Per-worker reopened handles so concurrent `seek_read` calls don't
     /// serialize on Windows' kernel `FILE_OBJECT` lock (#3951, ~4x faster).
@@ -283,7 +285,9 @@ struct File {
 
 impl File {
     fn new(file: std::fs::File, id: Option<store::FileId>) -> Self {
+        static NEXT_OPEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self {
+            generation: NEXT_OPEN.fetch_add(1, Ordering::Relaxed),
             file,
             readers: Mutex::new(Vec::new()),
             no_readers: AtomicBool::new(false),
@@ -509,6 +513,21 @@ fn dstorage_workers_for(ram_gib: Option<u64>, parallelism: usize) -> usize {
     parallelism.max(1).min(memory_cap(ram_gib))
 }
 
+// On smaller CPUs a burst of ordinary reads can occupy every logical
+// processor alongside title recording and list translation. Keep normal
+// priority for audio and streaming progress, and leave dedicated E-core
+// placement and explicit worker overrides alone. Two workers on a 6C/12T
+// host kept the camera transition smooth even on the initial cache miss.
+fn streaming_workers(base: usize, parallelism: usize, ecores: usize) -> usize {
+    if ecores >= 4 {
+        base.min(ecores)
+    } else if parallelism <= 12 {
+        base.min(2)
+    } else {
+        base
+    }
+}
+
 /// Default decompression workers under `--console handheld` (16 GB UMA, e.g.
 /// MSI Claw): two, pinned to the E-cores by `placement::background_thread()`,
 /// so the P-cores stay free for the title and the shared CPU/GPU memory is not
@@ -533,7 +552,7 @@ fn default_workers_for_profile(
     pascal_4gb: bool,
     ultra_light: bool,
 ) -> usize {
-    let mut workers = dstorage_workers_for(ram_gib, parallelism);
+    let mut workers = streaming_workers(dstorage_workers_for(ram_gib, parallelism), parallelism, 0);
     if handheld {
         workers = workers.min(HANDHELD_WORKERS);
     }
@@ -1415,6 +1434,16 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
         .map(|()| Served::Plain)
         .map_err(|hr| fail(hr, "copying"));
     }
+    if let Some(result) = inflate_cache::serve(request) {
+        let data = result?;
+        stats::timed(Phase::Write, || {
+            into_destination(request, into, size, |out| {
+                out[..data.len()].copy_from_slice(&data);
+                Ok(data.len())
+            })
+        })?;
+        return Ok(Served::Decoded);
+    }
     let tables = if bc != 0 { Some(bcpack_tables()?) } else { None };
     // The store: a BCPack request from a file it holds is written from
     // there, through the same destination path as a decode.
@@ -1703,8 +1732,15 @@ fn into_destination(
             // SAFETY: the buffer holds the request's `destination_size`
             // bytes, at least `len`, and the request's hold keeps them until
             // it has run.
-            let out = unsafe { std::slice::from_raw_parts_mut(request.destination.cast::<u8>(), len) };
-            return fill(out).map(drop);
+            let whole = request.destination_size as usize;
+            let out = unsafe { std::slice::from_raw_parts_mut(request.destination.cast::<u8>(), whole) };
+            let written = fill(&mut out[..len])?;
+            // Every byte of the destination is written: those the request
+            // does not bring are zeros. The buffer's bytes are not zeroed
+            // when it is made (`larp_gpu::mips`, a pooled buffer holds an
+            // earlier read's), and its detiling reads every byte.
+            zero_rest(out, written);
+            return Ok(());
         }
         // (None: a page destination, which `execute` fails before.)
         Some(Destination::Refused) | None => return Err(E_INVALIDARG),
@@ -1723,6 +1759,13 @@ fn into_destination(
     // nothing to tell it again. (After a failure too: part may be written.)
     larp_gpu::kernel_wrote(request.destination as usize, len);
     done.map(drop)
+}
+
+/// Zeroes `out` from `written` on (nothing when the bytes written fill it).
+fn zero_rest(out: &mut [u8], written: usize) {
+    if let Some(rest) = out.get_mut(written..) {
+        rest.fill(0);
+    }
 }
 
 /// Slots by the 2020 order, which the argument shapes at
@@ -1754,8 +1797,29 @@ pub(crate) fn module() -> HleModule {
 mod queue_tests {
     use super::*;
 
+    /// A mip buffer's destination is written whole: what the request does
+    /// not bring is zeros, whatever the buffer held before.
+    #[test]
+    fn the_rest_of_a_buffer_destination_is_zeroed() {
+        let mut out = [0xA5u8; 16];
+        zero_rest(&mut out, 10);
+        assert_eq!(out[..10], [0xA5; 10]);
+        assert_eq!(out[10..], [0; 6]);
+        let mut full = [0xA5u8; 4];
+        zero_rest(&mut full, 4);
+        assert_eq!(full, [0xA5; 4]);
+        zero_rest(&mut full, 9);
+        assert_eq!(full, [0xA5; 4]);
+    }
+
     #[test]
     fn dstorage_workers_are_capped_by_installed_memory() {
+        assert_eq!(streaming_workers(12, 12, 0), 2);
+        assert_eq!(streaming_workers(4, 8, 0), 2);
+        assert_eq!(streaming_workers(1, 1, 0), 1);
+        assert_eq!(streaming_workers(2, 2, 0), 2);
+        assert_eq!(streaming_workers(12, 12, 6), 6);
+        assert_eq!(streaming_workers(12, 16, 0), 12);
         assert_eq!(dstorage_workers_for(Some(15), 16), 4);
         assert_eq!(dstorage_workers_for(Some(16), 16), 4);
         assert_eq!(dstorage_workers_for(Some(17), 16), 6);
