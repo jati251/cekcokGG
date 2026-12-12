@@ -1566,3 +1566,32 @@ pub(crate) mod check {
         );
     }
 }
+
+/// Active upload heap strategy used by write-combined heap staging arenas
+/// (`crate::host::upload_heap_kind`).
+#[allow(dead_code)]
+pub(crate) fn upload_heap_label() -> &'static str {
+    crate::host::upload_heap_kind().label()
+}
+
+#[cfg(test)]
+mod upload_heap_tests {
+    use crate::host::{GpuUploadMode, UploadHeapKind, resolve_upload_heap, should_use_fast_upload};
+    use crate::hostmem::Pool;
+
+    #[test]
+    fn wcheap_staging_arenas_qualify_for_rebar_and_uma_fast_upload() {
+        const ARENA_BYTES: u64 = 16 << 20;
+        let rebar = resolve_upload_heap(GpuUploadMode::Auto, true, false, false);
+        assert_eq!(rebar, UploadHeapKind::GpuUpload);
+        assert!(should_use_fast_upload(rebar, Pool::Upload, ARENA_BYTES));
+
+        let uma = resolve_upload_heap(GpuUploadMode::Auto, false, true, true);
+        assert_eq!(uma, UploadHeapKind::UmaL0 { write_back: true });
+        assert!(should_use_fast_upload(uma, Pool::Upload, ARENA_BYTES));
+
+        let off = resolve_upload_heap(GpuUploadMode::ForceOff, true, true, true);
+        assert_eq!(off, UploadHeapKind::Standard);
+        assert!(!should_use_fast_upload(off, Pool::Upload, ARENA_BYTES));
+    }
+}

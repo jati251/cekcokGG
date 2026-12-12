@@ -1666,7 +1666,9 @@ pub(crate) fn fill(shadow: &Arc<Shadow>) -> bool {
         RANGE[1].store(end as u64, Ordering::Release);
         drop(feed);
         drop(made);
+        let upload_heap = crate::host::upload_heap_kind().label();
         tracing::info!(
+            upload_heap,
             "the title's graphics heap {start:#x}+{len:#x}: one buffer in the card's memory, fed from title memory at the \
              title's announcements through the copy queue; nothing compared, nothing fetched back, no guards"
         );

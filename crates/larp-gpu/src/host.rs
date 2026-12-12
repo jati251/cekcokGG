@@ -1641,7 +1641,150 @@ fn vkd3d_reports_faults() -> Option<String> {
 /// Cached host adapter architecture flags populated once in [`create`] right
 /// after `D3D12CreateDevice` (before `xefg::on()` / `streamline::init()`).
 static HOST_UMA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static HOST_CACHE_COHERENT_UMA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static HOST_GPU_UPLOAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static HOST_INTEL_GPU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Tripped if a `D3D12_HEAP_TYPE_GPU_UPLOAD` or UMA L0 upload allocation fails
+/// with a non-OOM driver error so we fall back permanently to standard upload.
+static GPU_UPLOAD_FALLBACK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// User preference for `LARP_GPU_UPLOAD=auto|1|0`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GpuUploadMode {
+    /// Use ReBAR (`D3D12_HEAP_TYPE_GPU_UPLOAD`) when supported, else UMA L0 on
+    /// UMA adapters, else standard `D3D12_HEAP_TYPE_UPLOAD`.
+    Auto,
+    /// Prefer ReBAR / UMA L0 when the adapter reports support; gracefully falls
+    /// back to standard upload if unsupported.
+    ForceOn,
+    /// Always use standard `D3D12_HEAP_TYPE_UPLOAD`.
+    ForceOff,
+}
+
+/// Resolved heap strategy for CPU-written upload/staging buffers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UploadHeapKind {
+    /// Standard `D3D12_HEAP_TYPE_UPLOAD` (system RAM, write-combined).
+    Standard,
+    /// ReBAR `D3D12_HEAP_TYPE_GPU_UPLOAD` (`D3D12_OPTIONS16::GPUUploadHeapSupported`).
+    GpuUpload,
+    /// UMA zero-copy `D3D12_HEAP_TYPE_CUSTOM` in `D3D12_MEMORY_POOL_L0`.
+    UmaL0 { write_back: bool },
+}
+
+impl UploadHeapKind {
+    /// Human-readable label for logs and diagnostics.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            UploadHeapKind::Standard => "standard UPLOAD",
+            UploadHeapKind::GpuUpload => "ReBAR GPU_UPLOAD",
+            UploadHeapKind::UmaL0 { write_back: true } => "UMA L0 write-back",
+            UploadHeapKind::UmaL0 { write_back: false } => "UMA L0 write-combine",
+        }
+    }
+}
+
+/// Minimum buffer size (256 KiB) for the committed ReBAR / UMA L0 fast upload
+/// path so tiny per-draw bind buffers continue using the placed upload suballocator.
+const FAST_UPLOAD_MIN_BYTES: u64 = 256 << 10;
+
+/// Parses `LARP_GPU_UPLOAD` (`auto` | `1` | `0`, with common boolean aliases).
+pub(crate) fn parse_gpu_upload_mode(val: Option<&str>) -> GpuUploadMode {
+    match val.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("0" | "off" | "false" | "no" | "disabled") => GpuUploadMode::ForceOff,
+        Some("1" | "on" | "true" | "yes" | "rebar" | "enabled") => GpuUploadMode::ForceOn,
+        _ => GpuUploadMode::Auto,
+    }
+}
+
+/// Cached `LARP_GPU_UPLOAD` setting.
+pub(crate) fn gpu_upload_mode() -> GpuUploadMode {
+    static MODE: OnceLock<GpuUploadMode> = OnceLock::new();
+    *MODE.get_or_init(|| parse_gpu_upload_mode(std::env::var("LARP_GPU_UPLOAD").ok().as_deref()))
+}
+
+/// Resolves the upload heap kind from user preference and adapter capabilities.
+/// Never selects an unsupported heap type (graceful fallback to `Standard`).
+pub(crate) fn resolve_upload_heap(
+    mode: GpuUploadMode,
+    gpu_upload_supported: bool,
+    uma: bool,
+    cache_coherent_uma: bool,
+) -> UploadHeapKind {
+    match mode {
+        GpuUploadMode::ForceOff => UploadHeapKind::Standard,
+        GpuUploadMode::Auto | GpuUploadMode::ForceOn => {
+            if gpu_upload_supported {
+                UploadHeapKind::GpuUpload
+            } else if uma {
+                UploadHeapKind::UmaL0 { write_back: cache_coherent_uma }
+            } else {
+                UploadHeapKind::Standard
+            }
+        }
+    }
+}
+
+/// Whether an upload allocation of `(pool, size)` should use the direct ReBAR /
+/// UMA L0 fast path rather than the placed standard upload heap.
+pub(crate) fn should_use_fast_upload(kind: UploadHeapKind, pool: Pool, size: u64) -> bool {
+    if kind == UploadHeapKind::Standard || size == 0 {
+        return false;
+    }
+    matches!(pool, Pool::Upload | Pool::FedHeap) && size >= FAST_UPLOAD_MIN_BYTES
+}
+
+/// Returns `(D3D12_HEAP_PROPERTIES, initial_state)` for `kind`.
+///
+/// `D3D12_HEAP_TYPE_GPU_UPLOAD` and `D3D12_HEAP_TYPE_CUSTOM` (UMA L0) use
+/// `D3D12_RESOURCE_STATE_COMMON` so buffers implicitly promote to `COPY_SOURCE`
+/// on the Copy queue and `GENERIC_READ` / SRV on Direct & Compute queues and
+/// decay back to `COMMON` at queue boundaries without `DXGI_ERROR_INVALID_CALL`.
+pub(crate) fn upload_heap_props(kind: UploadHeapKind) -> (D3D12_HEAP_PROPERTIES, D3D12_RESOURCE_STATES) {
+    match kind {
+        UploadHeapKind::Standard => (
+            D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_UPLOAD, ..Default::default() },
+            D3D12_RESOURCE_STATE_GENERIC_READ,
+        ),
+        UploadHeapKind::GpuUpload => (
+            D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_GPU_UPLOAD, ..Default::default() },
+            D3D12_RESOURCE_STATE_COMMON,
+        ),
+        UploadHeapKind::UmaL0 { write_back } => (
+            D3D12_HEAP_PROPERTIES {
+                Type: D3D12_HEAP_TYPE_CUSTOM,
+                CPUPageProperty: if write_back {
+                    D3D12_CPU_PAGE_PROPERTY_WRITE_BACK
+                } else {
+                    D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE
+                },
+                MemoryPoolPreference: D3D12_MEMORY_POOL_L0,
+                ..Default::default()
+            },
+            D3D12_RESOURCE_STATE_COMMON,
+        ),
+    }
+}
+
+/// Whether the host D3D12 adapter supports `D3D12_HEAP_TYPE_GPU_UPLOAD`
+/// (`D3D12_FEATURE_DATA_D3D12_OPTIONS16::GPUUploadHeapSupported`).
+pub fn gpu_upload_supported() -> bool {
+    HOST_GPU_UPLOAD.load(Ordering::Acquire)
+}
+
+/// The active upload heap kind for the host device (respecting `LARP_GPU_UPLOAD`
+/// and runtime fallback state).
+pub(crate) fn upload_heap_kind() -> UploadHeapKind {
+    if GPU_UPLOAD_FALLBACK.load(Ordering::Acquire) {
+        return UploadHeapKind::Standard;
+    }
+    resolve_upload_heap(
+        gpu_upload_mode(),
+        gpu_upload_supported(),
+        HOST_UMA.load(Ordering::Acquire),
+        HOST_CACHE_COHERENT_UMA.load(Ordering::Acquire),
+    )
+}
 
 /// Whether the host D3D12 adapter uses a Unified Memory Architecture
 /// (`D3D12_FEATURE_DATA_ARCHITECTURE1::UMA`).
@@ -1759,8 +1902,29 @@ fn create() -> windows::core::Result<Host> {
             .is_ok()
             && arch1.UMA.as_bool();
         let cache_coherent_uma = uma && arch1.CacheCoherentUMA.as_bool();
+        let mut opts16 = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
+        let gpu_upload_supported = device
+            .CheckFeatureSupport(
+                D3D12_FEATURE_D3D12_OPTIONS16,
+                (&raw mut opts16).cast(),
+                size_of_val(&opts16) as u32,
+            )
+            .is_ok()
+            && opts16.GPUUploadHeapSupported.as_bool();
         HOST_UMA.store(uma, Ordering::Release);
+        HOST_CACHE_COHERENT_UMA.store(cache_coherent_uma, Ordering::Release);
+        HOST_GPU_UPLOAD.store(gpu_upload_supported, Ordering::Release);
         HOST_INTEL_GPU.store(intel, Ordering::Release);
+        let upload_mode = gpu_upload_mode();
+        let upload_kind = resolve_upload_heap(upload_mode, gpu_upload_supported, uma, cache_coherent_uma);
+        tracing::info!(
+            mode = ?upload_mode,
+            gpu_upload_supported,
+            uma,
+            cache_coherent_uma,
+            selected = upload_kind.label(),
+            "host device: upload heap path (LARP_GPU_UPLOAD)"
+        );
         if intel || uma {
             let adapter_name = adapter_desc.map_or_else(
                 || String::from("unknown adapter"),
@@ -13918,12 +14082,86 @@ impl Host {
         }
     }
 
+    /// Attempts to allocate a mapped upload buffer using the ReBAR
+    /// (`D3D12_HEAP_TYPE_GPU_UPLOAD`) or UMA L0 (`D3D12_MEMORY_POOL_L0`) path.
+    /// Returns `None` on failure so the caller gracefully falls back to standard
+    /// `D3D12_HEAP_TYPE_UPLOAD` without panicking or regressing.
+    fn try_fast_upload_buffer(
+        &self,
+        pool: Pool,
+        size: u64,
+        kind: UploadHeapKind,
+    ) -> Option<(ID3D12Resource, *mut u8)> {
+        let (heap, initial_state) = upload_heap_props(kind);
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+            Width: size.max(1),
+            Height: 1,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+            ..Default::default()
+        };
+        let mut buffer: Option<ID3D12Resource> = None;
+        let mut data = std::ptr::null_mut();
+        // SAFETY: plain committed buffer creation and persistent CPU mapping on
+        // a CPU-visible heap (`GPU_UPLOAD` or UMA `L0`) in `COMMON` state.
+        let made = unsafe {
+            self.device
+                .CreateCommittedResource(
+                    &heap,
+                    D3D12_HEAP_FLAG_NONE,
+                    &desc,
+                    initial_state,
+                    None,
+                    &mut buffer,
+                )
+                .and_then(|()| {
+                    let b = buffer.as_ref().ok_or_else(windows::core::Error::empty)?;
+                    b.Map(0, None, Some(&mut data))
+                })
+        };
+        match made {
+            Ok(()) => {
+                let b = buffer?;
+                crate::hostmem::committed(pool, &heap, &b);
+                note_buffer(kind.label(), &b, size);
+                Some((b, data.cast()))
+            }
+            Err(e) => {
+                // Out-of-memory falls back for this allocation only; any
+                // invalid-call / unsupported error disables the fast path for
+                // the rest of the session so we never spam or regress.
+                let oom = e.code() == windows::Win32::Foundation::E_OUTOFMEMORY;
+                if !oom && !GPU_UPLOAD_FALLBACK.swap(true, Ordering::AcqRel) {
+                    tracing::warn!(
+                        error = %e,
+                        size,
+                        kind = kind.label(),
+                        "host buffers: fast upload heap failed; falling back to standard D3D12_HEAP_TYPE_UPLOAD"
+                    );
+                }
+                None
+            }
+        }
+    }
+
     /// A buffer in the upload heap, mapped for writing, counted in `pool`
-    /// (`crate::hostmem`).
+    /// (`crate::hostmem`). Uses ReBAR (`D3D12_HEAP_TYPE_GPU_UPLOAD`) or UMA
+    /// `MEMORY_POOL_L0` for qualifying staging/upload buffers when supported
+    /// (`LARP_GPU_UPLOAD=auto|1|0`), with automatic graceful fallback to
+    /// standard `D3D12_HEAP_TYPE_UPLOAD`.
     #[track_caller]
     pub(crate) fn upload_buffer(&self, pool: Pool, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
         MADE[0].fetch_add(1, Ordering::Relaxed);
         MADE[1].fetch_add(size, Ordering::Relaxed);
+        let fast_kind = upload_heap_kind();
+        if should_use_fast_upload(fast_kind, pool, size)
+            && let Some(fast) = self.try_fast_upload_buffer(pool, size, fast_kind)
+        {
+            return Some(fast);
+        }
         // A piece of a heap of ours (`crate::heaps`): the CPU fills what it
         // sends, so what the piece held before does not matter.
         if let Some(buffer) = crate::heaps::buffer(
@@ -17091,5 +17329,78 @@ mod uma_adapter_memory_tests {
         assert_eq!(effective_adapter_memory(6 * GIB, 5 * GIB, 0, true), 6 * GIB);
         // Zeroed query returns 0.
         assert_eq!(effective_adapter_memory(0, 0, 0, false), 0);
+    }
+}
+
+#[cfg(test)]
+mod gpu_upload_tests {
+    use super::*;
+
+    #[test]
+    fn parse_gpu_upload_mode_handles_auto_on_off_and_aliases() {
+        assert_eq!(parse_gpu_upload_mode(None), GpuUploadMode::Auto);
+        assert_eq!(parse_gpu_upload_mode(Some("")), GpuUploadMode::Auto);
+        assert_eq!(parse_gpu_upload_mode(Some("auto")), GpuUploadMode::Auto);
+        assert_eq!(parse_gpu_upload_mode(Some("AUTO")), GpuUploadMode::Auto);
+        assert_eq!(parse_gpu_upload_mode(Some("1")), GpuUploadMode::ForceOn);
+        assert_eq!(parse_gpu_upload_mode(Some("on")), GpuUploadMode::ForceOn);
+        assert_eq!(parse_gpu_upload_mode(Some("true")), GpuUploadMode::ForceOn);
+        assert_eq!(parse_gpu_upload_mode(Some("rebar")), GpuUploadMode::ForceOn);
+        assert_eq!(parse_gpu_upload_mode(Some("0")), GpuUploadMode::ForceOff);
+        assert_eq!(parse_gpu_upload_mode(Some("off")), GpuUploadMode::ForceOff);
+        assert_eq!(parse_gpu_upload_mode(Some("false")), GpuUploadMode::ForceOff);
+        assert_eq!(parse_gpu_upload_mode(Some("no")), GpuUploadMode::ForceOff);
+    }
+
+    #[test]
+    fn resolve_upload_heap_selects_rebar_uma_or_standard_gracefully() {
+        // ReBAR preferred when supported in Auto or ForceOn.
+        assert_eq!(resolve_upload_heap(GpuUploadMode::Auto, true, false, false), UploadHeapKind::GpuUpload);
+        assert_eq!(resolve_upload_heap(GpuUploadMode::Auto, true, true, true), UploadHeapKind::GpuUpload);
+        assert_eq!(resolve_upload_heap(GpuUploadMode::ForceOn, true, false, false), UploadHeapKind::GpuUpload);
+        // UMA L0 zero-copy when ReBAR is absent on UMA adapters.
+        assert_eq!(
+            resolve_upload_heap(GpuUploadMode::Auto, false, true, true),
+            UploadHeapKind::UmaL0 { write_back: true }
+        );
+        assert_eq!(
+            resolve_upload_heap(GpuUploadMode::Auto, false, true, false),
+            UploadHeapKind::UmaL0 { write_back: false }
+        );
+        // ForceOn without hardware support still falls back safely to Standard.
+        assert_eq!(resolve_upload_heap(GpuUploadMode::ForceOn, false, false, false), UploadHeapKind::Standard);
+        // ForceOff always forces Standard regardless of capabilities.
+        assert_eq!(resolve_upload_heap(GpuUploadMode::ForceOff, true, true, true), UploadHeapKind::Standard);
+    }
+
+    #[test]
+    fn fast_upload_threshold_and_heap_properties_match_d3d12_rules() {
+        assert!(!should_use_fast_upload(UploadHeapKind::Standard, Pool::Upload, 16 << 20));
+        assert!(!should_use_fast_upload(UploadHeapKind::GpuUpload, Pool::Upload, 0));
+        assert!(!should_use_fast_upload(UploadHeapKind::GpuUpload, Pool::Upload, FAST_UPLOAD_MIN_BYTES - 1));
+        assert!(should_use_fast_upload(UploadHeapKind::GpuUpload, Pool::Upload, FAST_UPLOAD_MIN_BYTES));
+        assert!(should_use_fast_upload(UploadHeapKind::UmaL0 { write_back: true }, Pool::FedHeap, 16 << 20));
+        // Small bind buffers stay on the placed upload suballocator.
+        assert!(!should_use_fast_upload(UploadHeapKind::GpuUpload, Pool::Bind, 16 << 20));
+
+        let (rebar_props, rebar_state) = upload_heap_props(UploadHeapKind::GpuUpload);
+        assert_eq!(rebar_props.Type, D3D12_HEAP_TYPE_GPU_UPLOAD);
+        assert_eq!(rebar_state, D3D12_RESOURCE_STATE_COMMON);
+
+        let (uma_wb_props, uma_wb_state) = upload_heap_props(UploadHeapKind::UmaL0 { write_back: true });
+        assert_eq!(uma_wb_props.Type, D3D12_HEAP_TYPE_CUSTOM);
+        assert_eq!(uma_wb_props.CPUPageProperty, D3D12_CPU_PAGE_PROPERTY_WRITE_BACK);
+        assert_eq!(uma_wb_props.MemoryPoolPreference, D3D12_MEMORY_POOL_L0);
+        assert_eq!(uma_wb_state, D3D12_RESOURCE_STATE_COMMON);
+
+        let (uma_wc_props, uma_wc_state) = upload_heap_props(UploadHeapKind::UmaL0 { write_back: false });
+        assert_eq!(uma_wc_props.Type, D3D12_HEAP_TYPE_CUSTOM);
+        assert_eq!(uma_wc_props.CPUPageProperty, D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE);
+        assert_eq!(uma_wc_props.MemoryPoolPreference, D3D12_MEMORY_POOL_L0);
+        assert_eq!(uma_wc_state, D3D12_RESOURCE_STATE_COMMON);
+
+        let (std_props, std_state) = upload_heap_props(UploadHeapKind::Standard);
+        assert_eq!(std_props.Type, D3D12_HEAP_TYPE_UPLOAD);
+        assert_eq!(std_state, D3D12_RESOURCE_STATE_GENERIC_READ);
     }
 }

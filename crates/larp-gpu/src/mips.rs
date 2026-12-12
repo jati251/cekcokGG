@@ -1439,6 +1439,20 @@ fn detile(
     if parts.is_empty() {
         return d;
     }
+    // GPU compute detiling fast path (`LARP_GPU_DETILE=auto|1|0`) for eligible
+    // 2D Xbox 64KB swizzled textures; falls back seamlessly to CPU detiling on
+    // any unsupported format/dimension/edge case or runtime failure.
+    if gpu_detile::eligible(gpu_detile::mode(), layout, total, cpu, hashes)
+        && let Some((gpu_buf, gpu_copies)) =
+            gpu_detile::try_detile(layout, shift, offset, bytes, whole, total, &parts)
+    {
+        for &(level, slice, _, f, rows, _) in &parts {
+            d.done.push((level, slice));
+            add(count, u64::from(f.Footprint.RowPitch) * u64::from(rows) * u64::from(f.Footprint.Depth));
+        }
+        d.upload = Some(Op::Upload { into: hosted.clone(), buffer: gpu_buf, copies: gpu_copies });
+        return d;
+    }
     let Some((buffer, at, data)) = crate::texevents::upload_memory(total) else {
         add(NO_UPLOAD, 1);
         return d;
@@ -2275,7 +2289,7 @@ fn loaded_detile(texture: usize, shape: &Arc<Shape>, hosted: &Arc<Hosted>, bytes
     }
     let unsent = if let Some(Op::Upload { buffer, copies, .. }) = &d.upload {
         made_ahead(hosted);
-        Some(Unsent { _buffer: buffer.clone(), base: d.base, copies: copies.clone() })
+        (!d.base.is_null()).then(|| Unsent { _buffer: buffer.clone(), base: d.base, copies: copies.clone() })
     } else {
         None
     };
@@ -3134,5 +3148,694 @@ mod kept_limit_tests {
 
         // Explicit LARP_KEPT_MIPS_MB always wins even at target pressure.
         assert_eq!(kept_limit_for(at_target, Some(256 << 20), true, false), 256 << 20);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// GPU compute texture detiling (`LARP_GPU_DETILE=auto|1|0`).
+
+mod gpu_detile {
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Mutex, OnceLock};
+
+    use larp_formats::texture::{Desc, Dimension, Layout, Swizzle};
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
+    use windows::Win32::Graphics::Direct3D::ID3DBlob;
+    use windows::Win32::Graphics::Direct3D12::*;
+    use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
+    use windows::core::Interface;
+
+    /// User preference for `LARP_GPU_DETILE=auto|1|0`.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) enum GpuDetileMode {
+        /// Enable GPU compute detiling for eligible 2D 64KB swizzled textures
+        /// at or above [`GPU_DETILE_MIN_BYTES`] (256 KiB).
+        Auto,
+        /// Enable GPU compute detiling for all eligible 2D 64KB swizzled
+        /// textures regardless of size.
+        ForceOn,
+        /// Always use the CPU detiler.
+        ForceOff,
+    }
+
+    /// Minimum total linear output bytes for GPU detiling in `Auto` mode so
+    /// tiny mips stay on the zero-latency CPU path.
+    pub(super) const GPU_DETILE_MIN_BYTES: u64 = 256 << 10;
+
+    /// Parses `LARP_GPU_DETILE` (`auto` | `1` | `0`, with common aliases).
+    pub(super) fn parse_mode(val: Option<&str>) -> GpuDetileMode {
+        match val.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("0" | "off" | "false" | "no" | "disabled") => GpuDetileMode::ForceOff,
+            Some("1" | "on" | "true" | "yes" | "enabled") => GpuDetileMode::ForceOn,
+            _ => GpuDetileMode::Auto,
+        }
+    }
+
+    /// Cached `LARP_GPU_DETILE` setting.
+    pub(super) fn mode() -> GpuDetileMode {
+        static MODE: OnceLock<GpuDetileMode> = OnceLock::new();
+        *MODE.get_or_init(|| {
+            let m = parse_mode(std::env::var("LARP_GPU_DETILE").ok().as_deref());
+            tracing::info!(mode = ?m, "mips: GPU compute detiling mode (LARP_GPU_DETILE)");
+            m
+        })
+    }
+
+    /// Whether a texture read is eligible for the GPU compute 64KB 2D detiler.
+    /// Any ineligible texture falls back transparently to the CPU detiler.
+    pub(super) fn eligible(
+        mode: GpuDetileMode,
+        layout: &Layout,
+        total_output_bytes: u64,
+        cpu_read: bool,
+        hashes: bool,
+    ) -> bool {
+        if mode == GpuDetileMode::ForceOff || cpu_read || hashes || total_output_bytes == 0 {
+            return false;
+        }
+        let min_bytes = if mode == GpuDetileMode::ForceOn { 1 } else { GPU_DETILE_MIN_BYTES };
+        if total_output_bytes < min_bytes || total_output_bytes > u64::from(u32::MAX) {
+            return false;
+        }
+        layout.desc.dimension == Dimension::Tex2d
+            && !layout.thick
+            && layout.desc.samples == 1
+            && layout.alignment == 65_536
+            && !layout.desc.swizzle.xor()
+            && matches!(layout.desc.element_bytes, 4 | 8 | 16)
+            && layout.addressable()
+    }
+
+    /// Root constants passed to [`DETILE_64KB_CS`] (12 `u32` words).
+    #[derive(Clone, Copy, Debug)]
+    #[repr(C)]
+    pub(super) struct DispatchParams {
+        pub(super) src_base: u32,
+        pub(super) dst_base: u32,
+        pub(super) width_elems: u32,
+        pub(super) height_elems: u32,
+        pub(super) elem_bytes: u32,
+        pub(super) dst_row_pitch: u32,
+        pub(super) block_w_log2: u32,
+        pub(super) block_h_log2: u32,
+        pub(super) blocks_per_row: u32,
+        pub(super) lut_y_offset: u32,
+        pub(super) tail_x: u32,
+        pub(super) tail_y: u32,
+    }
+
+    /// Builds the packed `[x_lut[0..bw], y_lut[0..bh]]` intra-64KB-block byte
+    /// offset LUT for `(swizzle, element_bytes)` directly from `larp_formats`.
+    pub(super) fn build_axis_lut(swizzle: Swizzle, element_bytes: u32) -> Option<(Vec<u32>, u32)> {
+        if swizzle.xor() || swizzle.block_log2() != Some(16) || !matches!(element_bytes, 4 | 8 | 16) {
+            return None;
+        }
+        let probe = Layout::new(&Desc {
+            dimension: Dimension::Tex2d,
+            width: 1,
+            height: 1,
+            depth: 1,
+            mips: 1,
+            element_bytes,
+            block: 1,
+            samples: 1,
+            swizzle,
+        })
+        .ok()?;
+        let [bw, bh, _] = probe.block;
+        let full = Layout::new(&Desc {
+            dimension: Dimension::Tex2d,
+            width: bw,
+            height: bh,
+            depth: 1,
+            mips: 1,
+            element_bytes,
+            block: 1,
+            samples: 1,
+            swizzle,
+        })
+        .ok()?;
+        let mut lut = Vec::with_capacity((bw + bh) as usize);
+        for x in 0..bw {
+            lut.push(full.offset(0, x, 0, 0).ok()? as u32);
+        }
+        for y in 0..bh {
+            lut.push(full.offset(0, 0, y, 0).ok()? as u32);
+        }
+        Some((lut, bw))
+    }
+
+    /// HLSL compute shader for 2D 64KB Xbox swizzled texture detiling.
+    /// Uses root constants + root SRV/UAVs (zero descriptor heap allocations).
+    const DETILE_64KB_CS: &str = r#"
+cbuffer Params : register(b0) {
+    uint src_base;
+    uint dst_base;
+    uint width_elems;
+    uint height_elems;
+    uint elem_bytes;
+    uint dst_row_pitch;
+    uint block_w_log2;
+    uint block_h_log2;
+    uint blocks_per_row;
+    uint lut_y_offset;
+    uint tail_x;
+    uint tail_y;
+};
+
+ByteAddressBuffer src_tiled : register(t0);
+StructuredBuffer<uint> axis_lut : register(t1);
+RWByteAddressBuffer dst_linear : register(u0);
+
+[numthreads(8, 8, 1)]
+void main(uint3 tid : SV_DispatchThreadID) {
+    if (tid.x >= width_elems || tid.y >= height_elems) {
+        return;
+    }
+    uint ex = tid.x + tail_x;
+    uint ey = tid.y + tail_y;
+    uint bw_mask = (1u << block_w_log2) - 1u;
+    uint bh_mask = (1u << block_h_log2) - 1u;
+    uint bx = ex >> block_w_log2;
+    uint by = ey >> block_h_log2;
+    uint block_idx = by * blocks_per_row + bx;
+    uint local_off = axis_lut[ex & bw_mask] | axis_lut[lut_y_offset + (ey & bh_mask)];
+    uint src_off = src_base + (block_idx << 16) + local_off;
+    uint dst_off = dst_base + tid.y * dst_row_pitch + tid.x * elem_bytes;
+    if (elem_bytes == 16u) {
+        dst_linear.Store4(dst_off, src_tiled.Load4(src_off));
+    } else if (elem_bytes == 8u) {
+        dst_linear.Store2(dst_off, src_tiled.Load2(src_off));
+    } else {
+        dst_linear.Store(dst_off, src_tiled.Load(src_off));
+    }
+}
+"#;
+
+    /// Tripped if compute detiler execution fails at runtime so we fall back
+    /// permanently to the CPU detiler without spamming errors.
+    static FAILED: AtomicBool = AtomicBool::new(false);
+
+    struct GpuDetiler {
+        queue: ID3D12CommandQueue,
+        allocator: ID3D12CommandAllocator,
+        list: ID3D12GraphicsCommandList,
+        fence: ID3D12Fence,
+        fence_value: u64,
+        event: HANDLE,
+        root: ID3D12RootSignature,
+        pso: ID3D12PipelineState,
+        /// Cached read-only LUT buffers keyed by `(swizzle_id, element_bytes)`.
+        luts: HashMap<(u32, u32), (ID3D12Resource, u32)>,
+        /// Reusable mapped staging buffer for swizzled input bytes.
+        staging: Option<(ID3D12Resource, *mut u8, u64)>,
+    }
+
+    // SAFETY: protected by `Mutex`; D3D12 objects are free-threaded and
+    // `staging` / `event` are only accessed while holding the mutex.
+    unsafe impl Send for GpuDetiler {}
+
+    impl Drop for GpuDetiler {
+        fn drop(&mut self) {
+            if !self.event.is_invalid() {
+                // SAFETY: owned Win32 event handle created by `CreateEventW`.
+                unsafe {
+                    let _ = CloseHandle(self.event);
+                }
+            }
+        }
+    }
+
+    impl GpuDetiler {
+        fn new(device: &ID3D12Device) -> windows::core::Result<Self> {
+            let mut code: Option<ID3DBlob> = None;
+            let mut errors: Option<ID3DBlob> = None;
+            // SAFETY: valid UTF-8 HLSL source and static entry/target strings.
+            let compiled = unsafe {
+                D3DCompile(
+                    DETILE_64KB_CS.as_ptr().cast(),
+                    DETILE_64KB_CS.len(),
+                    windows::core::s!("mips_gpu_detile"),
+                    None,
+                    None,
+                    windows::core::s!("main"),
+                    windows::core::s!("cs_5_1"),
+                    0,
+                    0,
+                    &mut code,
+                    Some(&mut errors),
+                )
+            };
+            if let Err(e) = compiled {
+                if let Some(err) = errors {
+                    // SAFETY: valid COM error blob returned by `D3DCompile`.
+                    let msg = unsafe {
+                        std::slice::from_raw_parts(err.GetBufferPointer().cast::<u8>(), err.GetBufferSize())
+                    };
+                    tracing::warn!(error = %e, msg = %String::from_utf8_lossy(msg), "mips: GPU detile shader compile failed; using CPU fallback");
+                }
+                return Err(e);
+            }
+            let code = code.ok_or_else(windows::core::Error::empty)?;
+            let params = [
+                D3D12_ROOT_PARAMETER {
+                    ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
+                    Anonymous: D3D12_ROOT_PARAMETER_0 {
+                        Constants: D3D12_ROOT_CONSTANTS {
+                            ShaderRegister: 0,
+                            RegisterSpace: 0,
+                            Num32BitValues: (size_of::<DispatchParams>() / 4) as u32,
+                        },
+                    },
+                    ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+                },
+                D3D12_ROOT_PARAMETER {
+                    ParameterType: D3D12_ROOT_PARAMETER_TYPE_SRV,
+                    Anonymous: D3D12_ROOT_PARAMETER_0 {
+                        Descriptor: D3D12_ROOT_DESCRIPTOR { ShaderRegister: 0, RegisterSpace: 0 },
+                    },
+                    ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+                },
+                D3D12_ROOT_PARAMETER {
+                    ParameterType: D3D12_ROOT_PARAMETER_TYPE_SRV,
+                    Anonymous: D3D12_ROOT_PARAMETER_0 {
+                        Descriptor: D3D12_ROOT_DESCRIPTOR { ShaderRegister: 1, RegisterSpace: 0 },
+                    },
+                    ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+                },
+                D3D12_ROOT_PARAMETER {
+                    ParameterType: D3D12_ROOT_PARAMETER_TYPE_UAV,
+                    Anonymous: D3D12_ROOT_PARAMETER_0 {
+                        Descriptor: D3D12_ROOT_DESCRIPTOR { ShaderRegister: 0, RegisterSpace: 0 },
+                    },
+                    ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+                },
+            ];
+            let rs_desc = D3D12_ROOT_SIGNATURE_DESC {
+                NumParameters: params.len() as u32,
+                pParameters: params.as_ptr(),
+                NumStaticSamplers: 0,
+                pStaticSamplers: std::ptr::null(),
+                Flags: D3D12_ROOT_SIGNATURE_FLAG_NONE,
+            };
+            let mut rs_blob: Option<ID3DBlob> = None;
+            // SAFETY: valid root signature description and D3D12 device calls.
+            unsafe {
+                D3D12SerializeRootSignature(&rs_desc, D3D_ROOT_SIGNATURE_VERSION_1, &mut rs_blob, None)?;
+                let rs_blob = rs_blob.ok_or_else(windows::core::Error::empty)?;
+                let rs_bytes = std::slice::from_raw_parts(
+                    rs_blob.GetBufferPointer().cast::<u8>(),
+                    rs_blob.GetBufferSize(),
+                );
+                let root: ID3D12RootSignature = device.CreateRootSignature(0, rs_bytes)?;
+                let cs_bytes =
+                    std::slice::from_raw_parts(code.GetBufferPointer().cast::<u8>(), code.GetBufferSize());
+                let pso: ID3D12PipelineState =
+                    device.CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                        pRootSignature: std::mem::transmute_copy(&root),
+                        CS: D3D12_SHADER_BYTECODE {
+                            pShaderBytecode: cs_bytes.as_ptr().cast(),
+                            BytecodeLength: cs_bytes.len(),
+                        },
+                        ..Default::default()
+                    })?;
+                let queue: ID3D12CommandQueue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
+                    Type: D3D12_COMMAND_LIST_TYPE_COMPUTE,
+                    ..Default::default()
+                })?;
+                let allocator: ID3D12CommandAllocator =
+                    device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COMPUTE)?;
+                let list: ID3D12GraphicsCommandList =
+                    device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COMPUTE, &allocator, None)?;
+                list.Close()?;
+                let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
+                let event = CreateEventW(None, false, false, None)?;
+                Ok(Self {
+                    queue,
+                    allocator,
+                    list,
+                    fence,
+                    fence_value: 0,
+                    event,
+                    root,
+                    pso,
+                    luts: HashMap::new(),
+                    staging: None,
+                })
+            }
+        }
+
+        fn ensure_lut(&mut self, host: &crate::host::Host, swizzle: Swizzle, elem_bytes: u32) -> Option<(u64, u32)> {
+            let key = (swizzle.0, elem_bytes);
+            if let Some((buf, y_off)) = self.luts.get(&key) {
+                // SAFETY: live read-only buffer.
+                return Some((unsafe { buf.GetGPUVirtualAddress() }, *y_off));
+            }
+            let (lut, y_off) = build_axis_lut(swizzle, elem_bytes)?;
+            let byte_len = (lut.len() * size_of::<u32>()) as u64;
+            let (buf, ptr) = host.upload_buffer(crate::hostmem::Pool::Upload, byte_len)?;
+            // SAFETY: `ptr` is mapped for at least `byte_len` bytes.
+            unsafe {
+                std::ptr::copy_nonoverlapping(lut.as_ptr().cast::<u8>(), ptr, byte_len as usize);
+            }
+            // SAFETY: live buffer.
+            let gpu_va = unsafe { buf.GetGPUVirtualAddress() };
+            self.luts.insert(key, (buf, y_off));
+            Some((gpu_va, y_off))
+        }
+
+        fn ensure_staging(&mut self, host: &crate::host::Host, needed: u64) -> Option<(u64, *mut u8)> {
+            let aligned = needed.max(64 << 10).next_multiple_of(64 << 10);
+            let need_new = self.staging.as_ref().is_none_or(|(_, _, cap)| *cap < aligned);
+            if need_new {
+                let (buf, ptr) = host.upload_buffer(crate::hostmem::Pool::Upload, aligned)?;
+                self.staging = Some((buf, ptr, aligned));
+            }
+            let (buf, ptr, _) = self.staging.as_ref()?;
+            // SAFETY: live mapped upload buffer.
+            Some((unsafe { buf.GetGPUVirtualAddress() }, *ptr))
+        }
+    }
+
+    fn detiler() -> Option<&'static Mutex<GpuDetiler>> {
+        if FAILED.load(Ordering::Acquire) {
+            return None;
+        }
+        static DETILER: OnceLock<Option<Mutex<GpuDetiler>>> = OnceLock::new();
+        DETILER
+            .get_or_init(|| {
+                let host = crate::host::host()?;
+                match GpuDetiler::new(&host.device) {
+                    Ok(d) => {
+                        tracing::info!("mips: GPU compute 64KB texture detiler initialized");
+                        Some(Mutex::new(d))
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "mips: GPU compute detiler unavailable; using CPU fallback");
+                        FAILED.store(true, Ordering::Release);
+                        None
+                    }
+                }
+            })
+            .as_ref()
+    }
+
+    /// Attempts to detile all `parts` of `bytes` on the GPU compute queue into a
+    /// `D3D12_HEAP_TYPE_DEFAULT` linear buffer ready for `CopyTextureRegion`.
+    /// Returns `None` on any edge case or D3D12 error so the caller falls back
+    /// cleanly to the CPU detiler.
+    pub(super) fn try_detile(
+        layout: &Layout,
+        shift: u32,
+        offset: u64,
+        bytes: &[u8],
+        whole: bool,
+        total: u64,
+        parts: &[(u32, u32, u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT, u32, u64)],
+    ) -> Option<(ID3D12Resource, Vec<(u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)>)> {
+        let host = crate::host::host()?;
+        let detiler_lock = detiler()?;
+        let [bw, bh, _] = layout.block;
+        let bw_log2 = bw.trailing_zeros();
+        let bh_log2 = bh.trailing_zeros();
+        let elem_bytes = layout.desc.element_bytes;
+        let bytes_len = bytes.len() as u64;
+        if bytes_len == 0 || bytes_len > u64::from(u32::MAX) {
+            return None;
+        }
+
+        // Pre-validate every part's bounds and build dispatch parameters before
+        // touching GPU state so any mismatch falls back cleanly to CPU.
+        let mut dispatches = Vec::with_capacity(parts.len());
+        let mut copies = Vec::with_capacity(parts.len());
+        for &(level, slice, sub, f, _rows, _row_bytes) in parts {
+            let local_mip = level.checked_sub(shift)?;
+            let m = layout.mips.get(local_mip as usize)?;
+            let (src_start_abs, src_end_abs) = super::place(layout, local_mip, slice);
+            let src_base = if whole { src_start_abs } else { src_start_abs.checked_sub(offset)? };
+            let src_extent = src_end_abs.checked_sub(src_start_abs)?;
+            if src_base.checked_add(src_extent)? > bytes_len {
+                return None;
+            }
+            let src_base_u32 = u32::try_from(src_base).ok()?;
+            let dst_base_u32 = u32::try_from(f.Offset).ok()?;
+            let row_pitch = f.Footprint.RowPitch;
+            if !row_pitch.is_multiple_of(4) || !src_base_u32.is_multiple_of(4) || !dst_base_u32.is_multiple_of(4) {
+                return None;
+            }
+            let (tail_x, tail_y) = m.tail.map_or((0, 0), |t| (t.x, t.y));
+            let blocks_per_row = m.pitch >> bw_log2;
+            dispatches.push(DispatchParams {
+                src_base: src_base_u32,
+                dst_base: dst_base_u32,
+                width_elems: m.width,
+                height_elems: m.height,
+                elem_bytes,
+                dst_row_pitch: row_pitch,
+                block_w_log2: bw_log2,
+                block_h_log2: bh_log2,
+                blocks_per_row,
+                lut_y_offset: 0, // filled once LUT is fetched
+                tail_x,
+                tail_y,
+            });
+            copies.push((sub, f));
+        }
+
+        let dst_buf = crate::heaps::buffer(
+            &host.device,
+            crate::heaps::Kind::Card,
+            crate::hostmem::Pool::Upload,
+            total,
+            D3D12_RESOURCE_STATE_COMMON,
+            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+        )
+        .or_else(|| host.uav_buffer(crate::hostmem::Pool::Upload, total))?;
+
+        let mut detiler = detiler_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let (lut_va, lut_y_offset) = detiler.ensure_lut(host, layout.desc.swizzle, elem_bytes)?;
+        let (src_va, src_ptr) = detiler.ensure_staging(host, bytes_len)?;
+        // SAFETY: `src_ptr` is mapped for at least `bytes.len()` bytes while
+        // `detiler` lock is held (and the prior compute fence was waited on).
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), src_ptr, bytes.len());
+        }
+        // SAFETY: live D3D12 UAV buffer.
+        let dst_va = unsafe { dst_buf.GetGPUVirtualAddress() };
+
+        let run = (|| -> windows::core::Result<()> {
+            // SAFETY: allocator and list are idle (waited on previous fence);
+            // resources are live through the fence wait below.
+            unsafe {
+                detiler.allocator.Reset()?;
+                detiler.list.Reset(&detiler.allocator, Some(&detiler.pso))?;
+                detiler.list.SetComputeRootSignature(&detiler.root);
+                detiler.list.SetComputeRootShaderResourceView(1, src_va);
+                detiler.list.SetComputeRootShaderResourceView(2, lut_va);
+                detiler.list.SetComputeRootUnorderedAccessView(3, dst_va);
+
+                let to_uav = crate::host::transition(
+                    &dst_buf,
+                    D3D12_RESOURCE_STATE_COMMON,
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                );
+                detiler.list.ResourceBarrier(&[to_uav]);
+
+                for mut p in dispatches {
+                    p.lut_y_offset = lut_y_offset;
+                    detiler.list.SetComputeRoot32BitConstants(
+                        0,
+                        (size_of::<DispatchParams>() / 4) as u32,
+                        (&raw const p).cast(),
+                        0,
+                    );
+                    let gx = p.width_elems.div_ceil(8).max(1);
+                    let gy = p.height_elems.div_ceil(8).max(1);
+                    detiler.list.Dispatch(gx, gy, 1);
+                }
+
+                let to_common = crate::host::transition(
+                    &dst_buf,
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                    D3D12_RESOURCE_STATE_COMMON,
+                );
+                detiler.list.ResourceBarrier(&[to_common]);
+                detiler.list.Close()?;
+
+                detiler.queue.ExecuteCommandLists(&[Some(detiler.list.cast()?)]);
+                detiler.fence_value += 1;
+                let target = detiler.fence_value;
+                detiler.queue.Signal(&detiler.fence, target)?;
+                if detiler.fence.GetCompletedValue() < target {
+                    detiler.fence.SetEventOnCompletion(target, detiler.event)?;
+                    WaitForSingleObject(detiler.event, INFINITE);
+                }
+            }
+            Ok(())
+        })();
+
+        if let Err(e) = run {
+            if !FAILED.swap(true, Ordering::AcqRel) {
+                tracing::warn!(error = %e, "mips: GPU compute detile execution failed; falling back to CPU detiler");
+            }
+            return None;
+        }
+        Some((dst_buf, copies))
+    }
+
+    /// Exact CPU reference implementation of [`DETILE_64KB_CS`] for unit tests.
+    #[cfg(test)]
+    pub(super) fn cpu_ref_detile_part(
+        src_tiled: &[u8],
+        axis_lut: &[u32],
+        dst_linear: &mut [u8],
+        p: DispatchParams,
+    ) {
+        let bw_mask = (1u32 << p.block_w_log2) - 1;
+        let bh_mask = (1u32 << p.block_h_log2) - 1;
+        for y in 0..p.height_elems {
+            for x in 0..p.width_elems {
+                let ex = x + p.tail_x;
+                let ey = y + p.tail_y;
+                let bx = ex >> p.block_w_log2;
+                let by = ey >> p.block_h_log2;
+                let block_idx = by * p.blocks_per_row + bx;
+                let local_off = axis_lut[(ex & bw_mask) as usize]
+                    | axis_lut[(p.lut_y_offset + (ey & bh_mask)) as usize];
+                let src_off = (p.src_base + (block_idx << 16) + local_off) as usize;
+                let dst_off = (p.dst_base + y * p.dst_row_pitch + x * p.elem_bytes) as usize;
+                let n = p.elem_bytes as usize;
+                dst_linear[dst_off..dst_off + n].copy_from_slice(&src_tiled[src_off..src_off + n]);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod gpu_detile_tests {
+    use larp_formats::texture::{Desc, Dimension, Layout, Swizzle};
+
+    use super::gpu_detile::{
+        DispatchParams, GPU_DETILE_MIN_BYTES, GpuDetileMode, build_axis_lut, cpu_ref_detile_part, eligible,
+        parse_mode,
+    };
+
+    fn make_2d_layout(width: u32, height: u32, mips: u32, element_bytes: u32, block: u32, swizzle: Swizzle) -> Layout {
+        Layout::new(&Desc {
+            dimension: Dimension::Tex2d,
+            width,
+            height,
+            depth: 1,
+            mips,
+            element_bytes,
+            block,
+            samples: 1,
+            swizzle,
+        })
+        .expect("valid 2D layout")
+    }
+
+    #[test]
+    fn parse_gpu_detile_mode_handles_auto_on_off() {
+        assert_eq!(parse_mode(None), GpuDetileMode::Auto);
+        assert_eq!(parse_mode(Some("auto")), GpuDetileMode::Auto);
+        assert_eq!(parse_mode(Some("1")), GpuDetileMode::ForceOn);
+        assert_eq!(parse_mode(Some("on")), GpuDetileMode::ForceOn);
+        assert_eq!(parse_mode(Some("true")), GpuDetileMode::ForceOn);
+        assert_eq!(parse_mode(Some("0")), GpuDetileMode::ForceOff);
+        assert_eq!(parse_mode(Some("off")), GpuDetileMode::ForceOff);
+        assert_eq!(parse_mode(Some("false")), GpuDetileMode::ForceOff);
+    }
+
+    #[test]
+    fn gpu_detile_eligibility_checks_format_dimension_size_and_fallback_flags() {
+        let bc7_64k = make_2d_layout(1024, 1024, 1, 16, 4, Swizzle::SW_64KB_S);
+        assert!(eligible(GpuDetileMode::Auto, &bc7_64k, GPU_DETILE_MIN_BYTES, false, false));
+        assert!(!eligible(GpuDetileMode::Auto, &bc7_64k, GPU_DETILE_MIN_BYTES - 1, false, false));
+        assert!(eligible(GpuDetileMode::ForceOn, &bc7_64k, 1024, false, false));
+        assert!(!eligible(GpuDetileMode::ForceOff, &bc7_64k, GPU_DETILE_MIN_BYTES, false, false));
+        // CPU-read and kept-check hash paths must fall back to CPU detiling.
+        assert!(!eligible(GpuDetileMode::Auto, &bc7_64k, GPU_DETILE_MIN_BYTES, true, false));
+        assert!(!eligible(GpuDetileMode::Auto, &bc7_64k, GPU_DETILE_MIN_BYTES, false, true));
+
+        // 4KB swizzle, linear, XOR swizzle, 1-byte/2-byte formats, and 3D textures fall back to CPU.
+        let sw_4k = make_2d_layout(512, 512, 1, 16, 4, Swizzle::SW_4KB_S);
+        assert!(!eligible(GpuDetileMode::ForceOn, &sw_4k, GPU_DETILE_MIN_BYTES, false, false));
+        let linear = make_2d_layout(512, 512, 1, 4, 1, Swizzle::LINEAR);
+        assert!(!eligible(GpuDetileMode::ForceOn, &linear, GPU_DETILE_MIN_BYTES, false, false));
+        let xor_64k = make_2d_layout(512, 512, 1, 4, 1, Swizzle::SW_64KB_S_X);
+        assert!(!eligible(GpuDetileMode::ForceOn, &xor_64k, GPU_DETILE_MIN_BYTES, false, false));
+        let r8 = make_2d_layout(512, 512, 1, 1, 1, Swizzle::SW_64KB_S);
+        assert!(!eligible(GpuDetileMode::ForceOn, &r8, GPU_DETILE_MIN_BYTES, false, false));
+        let tex3d = Layout::new(&Desc {
+            dimension: Dimension::Tex3d,
+            width: 64,
+            height: 64,
+            depth: 64,
+            mips: 1,
+            element_bytes: 4,
+            block: 1,
+            samples: 1,
+            swizzle: Swizzle::SW_64KB_S,
+        })
+        .expect("valid 3D layout");
+        assert!(!eligible(GpuDetileMode::ForceOn, &tex3d, GPU_DETILE_MIN_BYTES, false, false));
+    }
+
+    #[test]
+    fn gpu_detile_shader_math_matches_cpu_detile_bit_for_bit() {
+        let cases = [
+            // (width, height, mips, elem_bytes, block, swizzle)
+            (512, 512, 5, 16, 4, Swizzle::SW_64KB_S), // BC7/BC3 standard 64KB with mip tail
+            (300, 180, 4, 8, 4, Swizzle::SW_64KB_S),  // BC1/BC4 NPOT standard 64KB with mip tail
+            (256, 256, 4, 4, 1, Swizzle::SW_64KB_S),  // RGBA8 standard 64KB
+            (256, 128, 3, 4, 1, Swizzle::SW_64KB_D),  // RGBA8 display 64KB
+            (512, 256, 3, 16, 4, Swizzle::SW_64KB_D), // BC7 display 64KB
+            (256, 256, 3, 8, 4, Swizzle::SW_64KB_D),  // BC1 display 64KB
+        ];
+        for (w, h, mips, elem_bytes, block, swizzle) in cases {
+            let layout = make_2d_layout(w, h, mips, elem_bytes, block, swizzle);
+            let (lut, lut_y_offset) = build_axis_lut(swizzle, elem_bytes).expect("axis LUT");
+            let mut tiled = vec![0u8; layout.size as usize];
+            for (i, b) in tiled.iter_mut().enumerate() {
+                *b = ((i.wrapping_mul(131) ^ (i >> 7)) & 0xFF) as u8;
+            }
+            let [bw, bh, _] = layout.block;
+            let bw_log2 = bw.trailing_zeros();
+            let bh_log2 = bh.trailing_zeros();
+            for mip in 0..mips {
+                let m = &layout.mips[mip as usize];
+                // D3D12 256-byte aligned row pitch.
+                let row_pitch = (m.width * elem_bytes).next_multiple_of(256);
+                let out_len = (row_pitch * m.height) as usize;
+                let mut cpu_out = vec![0xCCu8; out_len];
+                layout
+                    .detile(&tiled, mip, 0, &mut cpu_out, row_pitch as usize, out_len)
+                    .expect("CPU detile");
+                let mut gpu_out = vec![0xCCu8; out_len];
+                let (tail_x, tail_y) = m.tail.map_or((0, 0), |t| (t.x, t.y));
+                let params = DispatchParams {
+                    src_base: m.offset as u32,
+                    dst_base: 0,
+                    width_elems: m.width,
+                    height_elems: m.height,
+                    elem_bytes,
+                    dst_row_pitch: row_pitch,
+                    block_w_log2: bw_log2,
+                    block_h_log2: bh_log2,
+                    blocks_per_row: m.pitch >> bw_log2,
+                    lut_y_offset,
+                    tail_x,
+                    tail_y,
+                };
+                cpu_ref_detile_part(&tiled, &lut, &mut gpu_out, params);
+                assert_eq!(
+                    gpu_out, cpu_out,
+                    "mismatch for {w}x{h} mip {mip} elem={elem_bytes} swizzle={swizzle:?}"
+                );
+            }
+        }
     }
 }
