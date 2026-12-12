@@ -52,21 +52,21 @@ pub struct Dsp {
 /// What activation describes.
 #[repr(C, packed)]
 pub struct StreamDesc {
-    kind: u32,
-    options: u32,
-    frames: u32,
-    channels: u32,
-    ir_floats: u32,
-    ir: *const f32,
+    pub(crate) kind: u32,
+    pub(crate) options: u32,
+    pub(crate) frames: u32,
+    pub(crate) channels: u32,
+    pub(crate) ir_floats: u32,
+    pub(crate) ir: *const f32,
 }
 
 /// The status block a stream's owner polls.
 #[repr(C)]
 pub struct Status {
-    submitted: u32,
-    completed: u32,
-    reserved: u32,
-    result: HRESULT,
+    pub(crate) submitted: u32,
+    pub(crate) completed: u32,
+    pub(crate) reserved: u32,
+    pub(crate) result: HRESULT,
 }
 
 pub struct Stream {
@@ -78,9 +78,19 @@ pub struct Stream {
     asynchronous: bool,
     in_flight: AtomicU32,
     /// A mono convolution of 1024-frame blocks, computed here ([`conv`]);
-    /// `None` for every other stream, whose output is silence.
+    /// `None` for every other stream (and when `LARP_AUDIO_LITE` bypasses
+    /// convolution reverb), whose output is silence.
     conv: Mutex<Option<conv::Convolver>>,
     spare: Mutex<Vec<Vec<f32>>>,
+}
+
+#[cfg(test)]
+impl Stream {
+    pub(crate) fn is_bypassed(&self) -> bool {
+        !self.asynchronous
+            && self.conv.lock().unwrap_or_else(|e| e.into_inner()).is_none()
+            && self.in_flight.load(Ordering::Acquire) == 0
+    }
 }
 
 const MAX_IN_FLIGHT: u32 = 2;
@@ -110,7 +120,10 @@ fn asynchronous() -> bool {
 }
 
 fn threads() -> usize {
-    super::apu::threads_for(std::thread::available_parallelism().map_or(2, |n| n.get()), 8, 2)
+    super::apu::dsp_threads_for(
+        std::thread::available_parallelism().map_or(2, |n| n.get()),
+        super::apu::audio_lite(),
+    )
 }
 
 pub(crate) fn wait_until_none(count: &AtomicU32, what: &str) {
@@ -458,10 +471,10 @@ pub mod conv {
 /// One block of work.
 #[repr(C)]
 pub struct Command {
-    gains: [f32; 2],
-    input: *const f32,
-    output: *mut f32,
-    reserved: u64,
+    pub(crate) gains: [f32; 2],
+    pub(crate) input: *const f32,
+    pub(crate) output: *mut f32,
+    pub(crate) reserved: u64,
 }
 
 pub extern "system" fn XDspConnectWithMaximumStreamLimit(
@@ -525,11 +538,37 @@ fn valid(desc: &StreamDesc) -> bool {
     shape && (options & STEREO_OPTIONS == 0 || channels == 2)
 }
 
+fn build_convolver(desc: &StreamDesc, audio_lite: bool) -> Option<conv::Convolver> {
+    if audio_lite
+        || desc.kind != CONVOLUTION
+        || desc.channels != 1
+        || desc.frames != conv::BLOCK as u32
+    {
+        return None;
+    }
+    let (ir, ir_floats) = (desc.ir, desc.ir_floats);
+    // SAFETY: the title's impulse response, `ir_floats` floats, read
+    // (copied) here at activation as the hardware takes it.
+    let ir = (!ir.is_null() && ir_floats != 0)
+        .then(|| unsafe { std::slice::from_raw_parts(ir, ir_floats as usize) });
+    ir.and_then(conv::Convolver::new)
+}
+
 pub extern "system" fn XDspActivate(
     dsp: *mut Dsp,
     desc: *const StreamDesc,
     status: *mut *const Status,
     stream: *mut *mut Stream,
+) -> HRESULT {
+    activate_stream(dsp, desc, status, stream, super::apu::audio_lite())
+}
+
+pub(crate) fn activate_stream(
+    dsp: *mut Dsp,
+    desc: *const StreamDesc,
+    status: *mut *const Status,
+    stream: *mut *mut Stream,
+    audio_lite: bool,
 ) -> HRESULT {
     if status.is_null() || stream.is_null() {
         return E_POINTER;
@@ -548,6 +587,7 @@ pub extern "system" fn XDspActivate(
         options,
         frames,
         channels,
+        audio_lite,
         "audio DSP stream: activated"
     );
     {
@@ -559,16 +599,7 @@ pub extern "system" fn XDspActivate(
         }
         *active += 1;
     }
-    let conv = if kind == CONVOLUTION && channels == 1 && frames == conv::BLOCK as u32 {
-        let (ir, ir_floats) = (desc.ir, desc.ir_floats);
-        // SAFETY: the title's impulse response, `ir_floats` floats, read
-        // (copied) here at activation as the hardware takes it.
-        let ir = (!ir.is_null() && ir_floats != 0)
-            .then(|| unsafe { std::slice::from_raw_parts(ir, ir_floats as usize) });
-        ir.and_then(conv::Convolver::new)
-    } else {
-        None
-    };
+    let conv = build_convolver(desc, audio_lite);
     static IDS: AtomicU32 = AtomicU32::new(0);
     let async_mode = conv.is_some() && asynchronous();
     let new = Box::new(Stream {
