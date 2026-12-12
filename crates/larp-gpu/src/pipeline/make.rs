@@ -619,29 +619,24 @@ static SHORT: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// `igc-default64.dll` taking 240+ s on a few compute shaders) cannot freeze
 /// command list recording forever. `LARP_PIPELINE_WAIT_TIMEOUT_SECS` overrides
 /// (`0` disables); defaults to 15 s on Intel GPUs and infinite elsewhere.
-/// Pure helper resolving the bounded pipeline-wait timeout from env + profile.
-/// Prevents indefinite render-thread freezes / watchdog crashes when a cold or
-/// driver-unfriendly shader stalls on Pascal, Ultra-Light, or Intel Arc GPUs.
+/// Pure helper resolving the bounded pipeline-wait timeout from env + hardware.
+/// Only defaults to a bounded worker-only wait on Intel Arc (`igc-default64.dll`
+/// 240 s compiler hang); on NVIDIA/AMD, calling threads compile missing
+/// `REQUESTED` pipelines directly (`claim(p)`) in a few milliseconds without
+/// dropping critical loading/bake pipelines. Explicit `LARP_PIPELINE_WAIT_TIMEOUT_SECS`
+/// always overrides (`0` disables).
 fn resolve_wait_timeout(
     raw_env: Option<&str>,
     is_intel: bool,
-    is_pascal_4gb: bool,
-    is_ultra_light: bool,
+    _is_pascal_4gb: bool,
+    _is_ultra_light: bool,
 ) -> Option<Duration> {
     if let Some(raw) = raw_env {
         if let Ok(secs) = raw.trim().parse::<u64>() {
             return (secs > 0).then(|| Duration::from_secs(secs.min(600)));
         }
     }
-    if is_pascal_4gb {
-        Some(Duration::from_secs(3))
-    } else if is_ultra_light {
-        Some(Duration::from_secs(5))
-    } else if is_intel {
-        Some(Duration::from_secs(15))
-    } else {
-        None
-    }
+    is_intel.then(|| Duration::from_secs(15))
 }
 
 fn wait_timeout() -> Option<Duration> {
@@ -1623,7 +1618,16 @@ fn start(p: &Arc<Pending>, priority: u8) {
         if new {
             PEAK.fetch_max(WAITING.fetch_add(1, Ordering::Relaxed) + 1, Ordering::Relaxed);
         }
-        AVAILABLE.notify_one();
+        // Wake all waiting workers when a draw/dispatch actively requests a
+        // pipeline: during gameplay (`!bulk_building()`), workers with
+        // `worker >= req_cap` immediately go back to sleep on wake, so
+        // `notify_one()` can wake an ineligible worker and strand a REQUESTED
+        // pipeline until timeout!
+        if priority == REQUESTED {
+            AVAILABLE.notify_all();
+        } else {
+            AVAILABLE.notify_one();
+        }
     }
 }
 
@@ -2313,9 +2317,10 @@ mod tests {
 
     #[test]
     fn resolve_wait_timeout_bounds_pascal_ultra_light_intel_and_handles_negative_env() {
-        // Defaults per profile/hardware.
-        assert_eq!(resolve_wait_timeout(None, false, true, false), Some(Duration::from_secs(3)));
-        assert_eq!(resolve_wait_timeout(None, false, false, true), Some(Duration::from_secs(5)));
+        // Defaults: bounded only on Intel Arc (igc-default64.dll hang guard);
+        // NVIDIA/AMD compile REQUESTED pipelines inline without dropping loads.
+        assert_eq!(resolve_wait_timeout(None, false, true, false), None);
+        assert_eq!(resolve_wait_timeout(None, false, false, true), None);
         assert_eq!(resolve_wait_timeout(None, true, false, false), Some(Duration::from_secs(15)));
         assert_eq!(resolve_wait_timeout(None, false, false, false), None);
 
@@ -2323,8 +2328,8 @@ mod tests {
         assert_eq!(resolve_wait_timeout(Some("0"), true, true, true), None);
         assert_eq!(resolve_wait_timeout(Some("7"), false, true, false), Some(Duration::from_secs(7)));
         assert_eq!(resolve_wait_timeout(Some("999999"), false, true, false), Some(Duration::from_secs(600)));
-        assert_eq!(resolve_wait_timeout(Some(""), false, true, false), Some(Duration::from_secs(3)));
-        assert_eq!(resolve_wait_timeout(Some("garbage"), false, false, true), Some(Duration::from_secs(5)));
-        assert_eq!(resolve_wait_timeout(Some("-5"), false, true, false), Some(Duration::from_secs(3)));
+        assert_eq!(resolve_wait_timeout(Some(""), true, false, false), Some(Duration::from_secs(15)));
+        assert_eq!(resolve_wait_timeout(Some("garbage"), true, false, true), Some(Duration::from_secs(15)));
+        assert_eq!(resolve_wait_timeout(Some("-5"), false, true, false), None);
     }
 }
