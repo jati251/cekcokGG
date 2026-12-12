@@ -1,3 +1,4 @@
+#include "half_rate_rt.hlsli"
 // f22a76fcb967ee59, compute: ScreenProbes_TraceRays_RayBinning_BVH_Mixed_ShaderBinning_WithFar.
 //
 // The layer's translation of the console program with its query sites as host ray queries (the translator's

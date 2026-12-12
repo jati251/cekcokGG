@@ -446,7 +446,8 @@ unsafe impl Sync for Ready {}
 
 static READY: OnceLock<Option<Ready>> = OnceLock::new();
 
-/// `LARP_RT=off` keeps the DXR bindings valid with an empty TLAS.
+/// `LARP_RT=off` or `console::is_no_rt_lightweight()` keeps DXR bindings valid with an empty TLAS
+/// and skips all host BLAS/TLAS builds and triangle position copies (~1 MiB RT VRAM).
 fn off() -> bool {
     static OFF: OnceLock<bool> = OnceLock::new();
     *OFF.get_or_init(|| {
@@ -456,7 +457,17 @@ fn off() -> bool {
                 tracing::info!("host ray tracing: LARP_RT=off, rays trace against an empty TLAS");
                 true
             }
-            "" | "hardware" => false,
+            "hardware" => false,
+            "" => {
+                if crate::console::is_no_rt_lightweight() {
+                    tracing::info!(
+                        "host ray tracing: Zero-RT Lightweight active, BVH/TLAS builds skipped (empty TLAS)"
+                    );
+                    true
+                } else {
+                    false
+                }
+            }
             value => {
                 tracing::warn!(value, "host ray tracing: invalid LARP_RT, using hardware");
                 false

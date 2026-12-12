@@ -1,8 +1,21 @@
-// half_rate_rt.hlsli: shared Half-Rate RT tuning macros for RT reflection & directional shadow shaders.
-// When neither LARP_HALF_RATE_RT_REFLECTIONS nor LARP_HALF_RATE_RT_SHADOWS is defined, every macro
-// expands to the exact original expression so base shaders remain bit-exact unchanged.
+// half_rate_rt.hlsli: shared RT tuning macros for Half-Rate RT and Zero-RT Lightweight shaders.
+// When none of LARP_NO_RT_LIGHTWEIGHT / LARP_HALF_RATE_RT_REFLECTIONS / LARP_HALF_RATE_RT_SHADOWS
+// is defined, every macro expands to the exact original expression so base shaders remain bit-exact.
 #ifndef LARP_HALF_RATE_RT_HLSLI
 #define LARP_HALF_RATE_RT_HLSLI
+
+#ifdef LARP_NO_RT_LIGHTWEIGHT
+// Zero-RT Lightweight mode: compile-time dead-code-eliminates all RayQuery / TraceRayInline
+// loops and candidate alpha-test bodies, leaving only clean miss outputs (SSR/cubemap +
+// sky/hemisphere ambient + raster shadow maps).
+#define LARP_RT_REFL_TMAX(orig) 0.0f
+#define LARP_RT_REFL_CAP(orig) 0u
+#define LARP_RT_SHADOW_CAP 0u
+#define LARP_RT_SHADOW_TMAX(orig) 0.0f
+#define LARP_HR_SHADOW_BEGIN(valid_expr) if (false)
+#define LARP_HR_SHADOW_END()
+#define LARP_SP_TRACE_GUARD(expr) if (false)
+#else
 
 #ifdef LARP_HALF_RATE_RT_REFLECTIONS
 #define LARP_RT_REFL_TMAX(orig) min((orig), 250.0f)
@@ -58,4 +71,7 @@
 #define LARP_HR_SHADOW_END()
 #endif
 
+#define LARP_SP_TRACE_GUARD(expr) if (expr)
+
+#endif
 #endif
