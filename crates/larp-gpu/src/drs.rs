@@ -32,14 +32,8 @@ const STEP_UP_HOLD_SECS: f32 = 6.0;
 const WARMUP_SECS: f32 = 10.0;
 
 /// Parses `LARP_DRS` into an optional target base FPS (`20..=120`).
-pub fn parse_target_fps(raw: Option<&str>, handheld: bool, turbo: bool) -> Option<u32> {
-    let default = if handheld {
-        Some(35)
-    } else if turbo {
-        Some(45)
-    } else {
-        None
-    };
+pub fn parse_target_fps(raw: Option<&str>, handheld: bool, _turbo: bool) -> Option<u32> {
+    let default = handheld.then_some(35);
     let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return default;
     };
@@ -220,17 +214,17 @@ mod tests {
     #[test]
     fn parse_target_fps_honors_handheld_default_and_overrides() {
         assert_eq!(parse_target_fps(None, false, false), None);
-        assert_eq!(parse_target_fps(None, false, true), Some(45));
+        assert_eq!(parse_target_fps(None, false, true), None);
         assert_eq!(parse_target_fps(None, true, true), Some(35));
         assert_eq!(parse_target_fps(Some("auto"), true, true), Some(35));
-        assert_eq!(parse_target_fps(Some("auto"), false, true), Some(45));
+        assert_eq!(parse_target_fps(Some("auto"), false, true), None);
         assert_eq!(parse_target_fps(Some("0"), true, true), None);
         assert_eq!(parse_target_fps(Some("off"), false, true), None);
         assert_eq!(parse_target_fps(Some("50"), false, false), Some(50));
         assert_eq!(parse_target_fps(Some("60"), true, true), Some(60));
         // Out of range falls back to default.
         assert_eq!(parse_target_fps(Some("5"), false, false), None);
-        assert_eq!(parse_target_fps(Some("5"), false, true), Some(45));
+        assert_eq!(parse_target_fps(Some("5"), false, true), None);
         assert_eq!(parse_target_fps(Some("5"), true, true), Some(35));
     }
 
