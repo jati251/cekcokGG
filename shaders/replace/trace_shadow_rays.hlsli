@@ -615,62 +615,116 @@ ShadowRaysHit shadow_rays_miss(float tmax)
 // capping the walk (exact console cap semantics: treated as shadowed in all five callers). Prevents
 // worst-case RT warp divergence on dense overlapping palm fronds, bushes, and fences while remaining
 // visually identical (back-face culling is enabled, so 16 rejections = 16 distinct transparent layers).
+#ifdef LARP_HALF_RATE_SHADOW_RAYS
+static const uint SHADOW_RAY_CANDIDATE_CAP = 8u;
+#else
 static const uint SHADOW_RAY_CANDIDATE_CAP = 16u;
+#endif
 
 ShadowRaysHit shadow_rays_trace_at(RaytracingAccelerationStructure scene, float3 origin, float tmin, float3 direction,
                                    float tmax, ShadowRaysPass p, SamplerState s0, uint kind, float bound)
 {
     ShadowRaysHit h = shadow_rays_miss(tmax);
     float t0 = max(tmin, 0.0f);
-    if (!(t0 < tmax) || isnan(tmin) || any(isnan(origin)) || any(isnan(direction)))
+    bool validRay = (t0 < tmax) && !isnan(tmin) && !any(isnan(origin)) && !any(isnan(direction));
+#ifdef LARP_HALF_RATE_SHADOW_RAYS
+    // Wave-coherent half-rate tracing: odd lanes on the same surface & light direction
+    // (within 25 cm world space and <7 deg ray angle) skip TraceRayInline and copy
+    // their active even partner's exact hit via WaveReadLaneAt. Silhouette/edge odd
+    // lanes trace normally, preserving sharp shadow edges with ~45-50% fewer GPU rays.
+    uint hrLane = WaveGetLaneIndex();
+    uint hrPartner = hrLane ^ 1u;
+    uint4 hrActive = WaveActiveBallot(true);
+    bool hrPartnerActive = ((hrActive[hrPartner >> 5u] >> (hrPartner & 31u)) & 1u) != 0u;
+    uint hrSafePartner = hrPartnerActive ? hrPartner : hrLane;
+    float3 hrPOrigin = WaveReadLaneAt(origin, hrSafePartner);
+    float3 hrPDir = WaveReadLaneAt(direction, hrSafePartner);
+    float hrPTmax = WaveReadLaneAt(tmax, hrSafePartner);
+    bool hrPValid = WaveReadLaneAt(validRay, hrSafePartner);
+    float3 hrDOrg = origin - hrPOrigin;
+    bool hrSkip = ((hrLane & 1u) != 0u) && hrPartnerActive && hrPValid && validRay
+        && (dot(hrDOrg, hrDOrg) < 0.0625f)
+        && (dot(direction, hrPDir) > 0.992f)
+        && (abs(tmax - hrPTmax) < 0.5f);
+    if (validRay && !hrSkip)
+#else
+    if (!validRay)
     {
         return h;
     }
-    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
-    RayDesc ray = { origin, t0, direction, tmax };
-    q.TraceRayInline(scene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, 0xD5u, ray);
-    while (q.Proceed())
+#endif
     {
-        // The stop (above): a capped lane leaves with nothing committed and triggers the console's
-        // capped-hit path (07c9 tests h.cap == 0xFFFFFFFF; 002e/0e64/96cc/dbdb test 65534u < h.count).
-        h.count += 1u;
-        if (h.count > SHADOW_RAY_CANDIDATE_CAP)
+        RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+        RayDesc ray = { origin, t0, direction, tmax };
+        q.TraceRayInline(scene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, 0xD5u, ray);
+        while (q.Proceed())
         {
-            h.count = 65535u;
-            h.cap = 4294967295u;
-            q.Abort();
-            break;
+            // The stop (above): a capped lane leaves with nothing committed and triggers the console's
+            // capped-hit path (07c9 tests h.cap == 0xFFFFFFFF; 002e/0e64/96cc/dbdb test 65534u < h.count).
+            h.count += 1u;
+            if (h.count > SHADOW_RAY_CANDIDATE_CAP)
+            {
+                h.count = 65535u;
+                h.cap = 4294967295u;
+                q.Abort();
+                break;
+            }
+            // A non-opaque candidate: the body (C 0x2450 to J 0x4224).
+            ShadowRaysCandidate c;
+            c.t = q.CandidateTriangleRayT();
+            float2 b = q.CandidateTriangleBarycentrics();
+            c.i = b.x;
+            c.j = b.y;
+            c.contribution = q.CandidateInstanceContributionToHitGroupIndex();
+            c.geometry = q.CandidateGeometryIndex();
+            c.instance_id = q.CandidateInstanceID();
+            c.primitive = q.CandidatePrimitiveIndex();
+            // J (0x4224): v65 == -1 commits; the commit ends the lane's walk.
+            if (shadow_rays_body_at(c, p, s0, kind, bound) == 4294967295u)
+            {
+                q.CommitNonOpaqueTriangleHit();
+                q.Abort();
+                break;
+            }
         }
-        // A non-opaque candidate: the body (C 0x2450 to J 0x4224).
-        ShadowRaysCandidate c;
-        c.t = q.CandidateTriangleRayT();
-        float2 b = q.CandidateTriangleBarycentrics();
-        c.i = b.x;
-        c.j = b.y;
-        c.contribution = q.CandidateInstanceContributionToHitGroupIndex();
-        c.geometry = q.CandidateGeometryIndex();
-        c.instance_id = q.CandidateInstanceID();
-        c.primitive = q.CandidatePrimitiveIndex();
-        // J (0x4224): v65 == -1 commits; the commit ends the lane's walk.
-        if (shadow_rays_body_at(c, p, s0, kind, bound) == 4294967295u)
+        if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
         {
-            q.CommitNonOpaqueTriangleHit();
-            q.Abort();
-            break;
+            h.hit = true;
+            h.t = q.CommittedRayT();
+            float2 b = q.CommittedTriangleBarycentrics();
+            h.i = b.x;
+            h.j = b.y;
+            h.contribution = q.CommittedInstanceContributionToHitGroupIndex();
+            h.geometry = q.CommittedGeometryIndex();
+            h.primitive = q.CommittedPrimitiveIndex();
+            h.kind = q.CommittedTriangleFrontFace() ? 254u : 255u;
         }
     }
-    if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+#ifdef LARP_HALF_RATE_SHADOW_RAYS
+    bool hrPHit = WaveReadLaneAt(h.hit, hrSafePartner);
+    float hrPT = WaveReadLaneAt(h.t, hrSafePartner);
+    float hrPI = WaveReadLaneAt(h.i, hrSafePartner);
+    float hrPJ = WaveReadLaneAt(h.j, hrSafePartner);
+    uint hrPContrib = WaveReadLaneAt(h.contribution, hrSafePartner);
+    uint hrPGeom = WaveReadLaneAt(h.geometry, hrSafePartner);
+    uint hrPPrim = WaveReadLaneAt(h.primitive, hrSafePartner);
+    uint hrPKind = WaveReadLaneAt(h.kind, hrSafePartner);
+    uint hrPCount = WaveReadLaneAt(h.count, hrSafePartner);
+    uint hrPCap = WaveReadLaneAt(h.cap, hrSafePartner);
+    if (hrSkip)
     {
-        h.hit = true;
-        h.t = q.CommittedRayT();
-        float2 b = q.CommittedTriangleBarycentrics();
-        h.i = b.x;
-        h.j = b.y;
-        h.contribution = q.CommittedInstanceContributionToHitGroupIndex();
-        h.geometry = q.CommittedGeometryIndex();
-        h.primitive = q.CommittedPrimitiveIndex();
-        h.kind = q.CommittedTriangleFrontFace() ? 254u : 255u;
+        h.hit = hrPHit;
+        h.t = hrPT;
+        h.i = hrPI;
+        h.j = hrPJ;
+        h.contribution = hrPContrib;
+        h.geometry = hrPGeom;
+        h.primitive = hrPPrim;
+        h.kind = hrPKind;
+        h.count = hrPCount;
+        h.cap = hrPCap;
     }
+#endif
     return h;
 }
 

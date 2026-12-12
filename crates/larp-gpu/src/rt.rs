@@ -318,18 +318,20 @@ fn should_cull_behind_camera(
     facing < BEHIND_CULL_MAX_DOT
 }
 
-/// Computes the sparse RT positions pool size in MiB:
+/// Computes the sparse RT positions pool virtual cap in MiB:
 /// explicit valid `LARP_RT_POSITIONS_MB` (`1..4096`) always wins; otherwise
-/// defaults to [`POOL_MB_HANDHELD`] (`128 MiB`) under `Console::Handheld`,
-/// [`POOL_MB_COMPACT`] (`256 MiB`) when `pc-optimized` runs under an
-/// ultra-tight (`< 7 GiB`) VRAM budget or when Hybrid RT Lite is enabled, and
-/// [`POOL_MB`] (`512 MiB`) otherwise.
+/// keeps [`POOL_MB`] (`512 MiB`) across all profiles (including Hybrid RT Lite
+/// and `Console::Handheld`). The pool is a sparse reserved buffer
+/// (`CreateReservedResource`), so unused virtual address space commits 0 bytes
+/// of physical VRAM, whereas shrinking the virtual cap to 256/128 MiB overflows
+/// in dense city/night scenes (~240 MiB live) and causes flickering black flecks
+/// on buildings.
 fn pool_mb_for(
     explicit_env: Option<&str>,
-    pc_optimized: bool,
-    ultra_tight: bool,
-    rt_lite: bool,
-    handheld: bool,
+    _pc_optimized: bool,
+    _ultra_tight: bool,
+    _rt_lite: bool,
+    _handheld: bool,
 ) -> u64 {
     if let Some(mb) = explicit_env
         .and_then(|v| v.trim().parse::<u64>().ok())
@@ -337,18 +339,12 @@ fn pool_mb_for(
     {
         return mb;
     }
-    if handheld {
-        POOL_MB_HANDHELD
-    } else if (pc_optimized && ultra_tight) || rt_lite {
-        POOL_MB_COMPACT
-    } else {
-        POOL_MB
-    }
+    POOL_MB
 }
 
-/// The pool's size, `LARP_RT_POSITIONS_MB` (MiB, 1 to 4095: a pool offset is a dword),
-/// default [`POOL_MB`] ([`POOL_MB_HANDHELD`] under `Console::Handheld`, or
-/// [`POOL_MB_COMPACT`] under `pc-optimized` ultra-tight VRAM or Hybrid RT Lite).
+/// The pool's virtual cap, `LARP_RT_POSITIONS_MB` (MiB, 1 to 4095: a pool offset is a dword),
+/// default [`POOL_MB`] (`512 MiB` sparse virtual cap; physical tiles are committed on demand
+/// in [`POOL_CHUNK`] / [`POOL_CHUNK_COMPACT`] increments).
 /// The triangles alive are not known before a run counts them; the report says
 /// the pool's most used.
 fn pool_bytes() -> u64 {
@@ -366,14 +362,10 @@ fn pool_bytes() -> u64 {
     mb << 20
 }
 
-/// [`pool_bytes`] by default. Not measured: the triangles alive (a copy is 36 bytes a
-/// triangle). Host structures were 144.1 MB in one run and 229.4 MB in another.
+/// [`pool_bytes`] by default. Sparse reserved virtual cap (`CreateReservedResource`):
+/// only active tiles commit physical VRAM, while 512 MiB prevents building black-fleck
+/// overflow when dense city scenes reach ~240+ MiB of live RT triangle positions.
 const POOL_MB: u64 = 512;
-/// Compact sparse RT positions pool virtual cap for `< 7 GiB` VRAM under `pc-optimized`
-/// or Hybrid RT Lite (`LARP_RT_LITE=1`).
-const POOL_MB_COMPACT: u64 = 256;
-/// Leanest sparse RT positions pool virtual cap for `Console::Handheld` (16 GB UMA).
-const POOL_MB_HANDHELD: u64 = 128;
 
 /// The pool's chunk where it is a reserved buffer ([`Sparse`]): its ranges are taken first fit
 /// ([`Runs`]), so what is in use lies low, and a chunk of several tiles is mapped in one go.
@@ -6141,30 +6133,27 @@ mod triangles_shader_tests {
     }
 
     #[test]
-    fn pool_mb_for_selects_compact_cap_and_respects_explicit_override() {
-        // Default 512 MiB on standard profiles and >= 7 GiB budgets without RT Lite.
+    fn pool_mb_for_keeps_full_sparse_cap_and_respects_explicit_override() {
+        // Sparse virtual cap stays at 512 MiB across all profiles (including RT Lite
+        // and Handheld) so dense scenes never overflow into black building flecks.
         assert_eq!(pool_mb_for(None, false, false, false, false), POOL_MB);
         assert_eq!(pool_mb_for(None, false, true, false, false), POOL_MB);
         assert_eq!(pool_mb_for(None, true, false, false, false), POOL_MB);
+        assert_eq!(pool_mb_for(None, true, true, false, false), POOL_MB);
+        assert_eq!(pool_mb_for(None, true, false, true, false), POOL_MB);
+        assert_eq!(pool_mb_for(None, true, true, true, false), POOL_MB);
+        assert_eq!(pool_mb_for(None, false, false, true, false), POOL_MB);
+        assert_eq!(pool_mb_for(None, true, true, true, true), POOL_MB);
+        assert_eq!(pool_mb_for(None, true, false, false, true), POOL_MB);
 
-        // Compact 256 MiB under pc-optimized + ultra-tight VRAM or Hybrid RT Lite.
-        assert_eq!(pool_mb_for(None, true, true, false, false), POOL_MB_COMPACT);
-        assert_eq!(pool_mb_for(None, true, false, true, false), POOL_MB_COMPACT);
-        assert_eq!(pool_mb_for(None, true, true, true, false), POOL_MB_COMPACT);
-        assert_eq!(pool_mb_for(None, false, false, true, false), POOL_MB_COMPACT);
-
-        // Handheld 128 MiB cap when LARP_RT_POSITIONS_MB is unset.
-        assert_eq!(pool_mb_for(None, true, true, true, true), POOL_MB_HANDHELD);
-        assert_eq!(pool_mb_for(None, true, false, false, true), POOL_MB_HANDHELD);
-
-        // Explicit LARP_RT_POSITIONS_MB always wins over compact/handheld defaults.
+        // Explicit LARP_RT_POSITIONS_MB always wins over default.
         assert_eq!(pool_mb_for(Some("768"), true, true, true, true), 768);
         assert_eq!(pool_mb_for(Some(" 128 "), false, false, false, false), 128);
         assert_eq!(pool_mb_for(Some("4095"), true, true, false, false), 4095);
 
-        // Out-of-range or unparseable values fall back to the computed default.
-        assert_eq!(pool_mb_for(Some("0"), true, true, false, false), POOL_MB_COMPACT);
-        assert_eq!(pool_mb_for(Some("4096"), true, true, false, true), POOL_MB_HANDHELD);
+        // Out-of-range or unparseable values fall back to POOL_MB.
+        assert_eq!(pool_mb_for(Some("0"), true, true, false, false), POOL_MB);
+        assert_eq!(pool_mb_for(Some("4096"), true, true, false, true), POOL_MB);
         assert_eq!(pool_mb_for(Some("abc"), false, false, false, false), POOL_MB);
     }
 

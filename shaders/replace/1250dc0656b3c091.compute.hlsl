@@ -1,3 +1,4 @@
+#include "half_rate_rt.hlsli"
 // 1250dc0656b3c091, compute: RTShadowTrace32TemporalHQ_Tiled.
 //
 // The layer's translation of the console program, its walks left in, turned into HLSL
@@ -6962,13 +6963,13 @@ void comp_main()
                                     float3 rq_origin = float3(asfloat(_3714), asfloat(_3715), asfloat(_3716));
                                     float3 rq_direction = float3(_1953, _1968, _1957);
                                     float rq_tmin = max(_3759, 0.0f);
-                                    float rq_tmax = asfloat(1166016512u);
+                                    float rq_tmax = LARP_RT_SHADOW_TMAX(asfloat(1166016512u));
                                     bool rq_hit = false;
                                     float rq_t = 0.0f;
                                     float2 rq_bary = 0.0f.xx;
                                     bool rq_front = false;
                                     uint rq_count = 0u;
-                                    if ((rq_tmin < rq_tmax) && !isnan(_3759) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
+                                    LARP_HR_SHADOW_BEGIN((rq_tmin < rq_tmax) && !isnan(_3759) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                     {
                                         RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                         RayDesc rq_ray = { rq_origin, rq_tmin, rq_direction, rq_tmax };
@@ -6976,7 +6977,7 @@ void comp_main()
                                         while (rq.Proceed())
                                         {
                                             // the walk's stop (console 0x2cbc): the lane leaves where 65535u > its count of passes fails
-                                            if (!(24u > rq_count))
+                                            if (!(LARP_RT_SHADOW_CAP > rq_count))
                                             {
                                                 rq_count = 65535u;
                                                 rq.Abort();
@@ -7001,7 +7002,7 @@ void comp_main()
                                             rt_geometry = rq.CommittedGeometryIndex();
                                             rt_primitive = rq.CommittedPrimitiveIndex();
                                         }
-                                    }
+                                    } LARP_HR_SHADOW_END()
                                     _7365 = rq_hit ? asuint(rq_bary.y) : 0u; // v26 BaryJ
                                     _7366 = rq_hit ? asuint(rq_bary.x) : 0u; // v27 BaryI
                                     _7367 = rq_hit ? (rq_front ? 254u : 255u) : 0u; // v29 HitKind
@@ -7299,13 +7300,13 @@ void comp_main()
                                                     float3 rq_origin = float3(_7629, _7589, _7585);
                                                     float3 rq_direction = float3(_1953, _1968, _1957);
                                                     float rq_tmin = max(_3759, 0.0f);
-                                                    float rq_tmax = asfloat(1166016512u);
+                                                    float rq_tmax = LARP_RT_SHADOW_TMAX(asfloat(1166016512u));
                                                     bool rq_hit = false;
                                                     float rq_t = 0.0f;
                                                     float2 rq_bary = 0.0f.xx;
                                                     bool rq_front = false;
                                                     uint rq_count = 0u;
-                                                    if ((rq_tmin < rq_tmax) && !isnan(_3759) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
+                                                    LARP_HR_SHADOW_BEGIN((rq_tmin < rq_tmax) && !isnan(_3759) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                                     {
                                                         RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                         RayDesc rq_ray = { rq_origin, rq_tmin, rq_direction, rq_tmax };
@@ -7313,7 +7314,7 @@ void comp_main()
                                                         while (rq.Proceed())
                                                         {
                                                             // the walk's stop (console 0x3d84): the lane leaves where 65535u > its count of passes fails
-                                                            if (!(24u > rq_count))
+                                                            if (!(LARP_RT_SHADOW_CAP > rq_count))
                                                             {
                                                                 rq_count = 65535u;
                                                                 rq.Abort();
@@ -7338,7 +7339,7 @@ void comp_main()
                                                             rt_geometry = rq.CommittedGeometryIndex();
                                                             rt_primitive = rq.CommittedPrimitiveIndex();
                                                         }
-                                                    }
+                                                    } LARP_HR_SHADOW_END()
                                                     _11133 = rq_hit ? asuint(rq_bary.y) : _7365; // v26 BaryJ
                                                     _11134 = rq_hit ? asuint(rq_bary.x) : _7366; // v27 BaryI
                                                     _11135 = rq_hit ? (rq_front ? 254u : 255u) : _7367; // v29 HitKind
@@ -7701,13 +7702,13 @@ void comp_main()
                                                 float3 rq_origin = float3(asfloat(_3714), asfloat(_3715), asfloat(_3716));
                                                 float3 rq_direction = float3(_1953, _1968, _1957);
                                                 float rq_tmin = max(_3825, 0.0f);
-                                                float rq_tmax = asfloat(1166016512u);
+                                                float rq_tmax = LARP_RT_SHADOW_TMAX(asfloat(1166016512u));
                                                 bool rq_hit = false;
                                                 float rq_t = 0.0f;
                                                 float2 rq_bary = 0.0f.xx;
                                                 bool rq_front = false;
                                                 uint rq_count = 0u;
-                                                if ((rq_tmin < rq_tmax) && !isnan(_3825) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
+                                                LARP_HR_SHADOW_BEGIN((rq_tmin < rq_tmax) && !isnan(_3825) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                                 {
                                                     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                     RayDesc rq_ray = { rq_origin, rq_tmin, rq_direction, rq_tmax };
@@ -7715,7 +7716,7 @@ void comp_main()
                                                     while (rq.Proceed())
                                                     {
                                                         // the walk's stop (console 0x4db4): the lane leaves where 65535u > its count of passes fails
-                                                        if (!(24u > rq_count))
+                                                        if (!(LARP_RT_SHADOW_CAP > rq_count))
                                                         {
                                                             rq_count = 65535u;
                                                             rq.Abort();
@@ -7740,7 +7741,7 @@ void comp_main()
                                                         rt_geometry = rq.CommittedGeometryIndex();
                                                         rt_primitive = rq.CommittedPrimitiveIndex();
                                                     }
-                                                }
+                                                } LARP_HR_SHADOW_END()
                                                 _185596 = rq_hit ? asuint(rq_bary.y) : _11174; // v26 BaryJ
                                                 _185598 = rq_hit ? asuint(rq_bary.x) : _11175; // v27 BaryI
                                                 _185600 = rq_hit ? (rq_front ? 254u : 255u) : _11177; // v29 HitKind
@@ -9015,13 +9016,13 @@ void comp_main()
                                             float3 rq_origin = float3(asfloat(_16213), asfloat(_16214), asfloat(_16215));
                                             float3 rq_direction = float3(_15813, _15808, _15817);
                                             float rq_tmin = max(_16254, 0.0f);
-                                            float rq_tmax = asfloat(1166016512u);
+                                            float rq_tmax = LARP_RT_SHADOW_TMAX(asfloat(1166016512u));
                                             bool rq_hit = false;
                                             float rq_t = 0.0f;
                                             float2 rq_bary = 0.0f.xx;
                                             bool rq_front = false;
                                             uint rq_count = 0u;
-                                            if ((rq_tmin < rq_tmax) && !isnan(_16254) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
+                                            LARP_HR_SHADOW_BEGIN((rq_tmin < rq_tmax) && !isnan(_16254) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                             {
                                                 RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                 RayDesc rq_ray = { rq_origin, rq_tmin, rq_direction, rq_tmax };
@@ -9029,7 +9030,7 @@ void comp_main()
                                                 while (rq.Proceed())
                                                 {
                                                     // the walk's stop (console 0x6b0c): the lane leaves where 65535u > its count of passes fails
-                                                    if (!(24u > rq_count))
+                                                    if (!(LARP_RT_SHADOW_CAP > rq_count))
                                                     {
                                                         rq_count = 65535u;
                                                         rq.Abort();
@@ -9054,7 +9055,7 @@ void comp_main()
                                                     rt_geometry = rq.CommittedGeometryIndex();
                                                     rt_primitive = rq.CommittedPrimitiveIndex();
                                                 }
-                                            }
+                                            } LARP_HR_SHADOW_END()
                                             _19800 = rq_hit ? asuint(rq_bary.y) : 0u; // v26 BaryJ
                                             _19801 = rq_hit ? asuint(rq_bary.x) : 0u; // v27 BaryI
                                             _19802 = rq_hit ? (rq_front ? 254u : 255u) : 0u; // v29 HitKind
@@ -9274,13 +9275,13 @@ void comp_main()
                                                             float3 rq_origin = float3(_20054, _20014, _20010);
                                                             float3 rq_direction = float3(_15813, _15808, _15817);
                                                             float rq_tmin = max(_16254, 0.0f);
-                                                            float rq_tmax = asfloat(1166016512u);
+                                                            float rq_tmax = LARP_RT_SHADOW_TMAX(asfloat(1166016512u));
                                                             bool rq_hit = false;
                                                             float rq_t = 0.0f;
                                                             float2 rq_bary = 0.0f.xx;
                                                             bool rq_front = false;
                                                             uint rq_count = 0u;
-                                                            if ((rq_tmin < rq_tmax) && !isnan(_16254) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
+                                                            LARP_HR_SHADOW_BEGIN((rq_tmin < rq_tmax) && !isnan(_16254) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                                             {
                                                                 RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                                 RayDesc rq_ray = { rq_origin, rq_tmin, rq_direction, rq_tmax };
@@ -9288,7 +9289,7 @@ void comp_main()
                                                                 while (rq.Proceed())
                                                                 {
                                                                     // the walk's stop (console 0x7bdc): the lane leaves where 65535u > its count of passes fails
-                                                                    if (!(24u > rq_count))
+                                                                    if (!(LARP_RT_SHADOW_CAP > rq_count))
                                                                     {
                                                                         rq_count = 65535u;
                                                                         rq.Abort();
@@ -9313,7 +9314,7 @@ void comp_main()
                                                                     rt_geometry = rq.CommittedGeometryIndex();
                                                                     rt_primitive = rq.CommittedPrimitiveIndex();
                                                                 }
-                                                            }
+                                                            } LARP_HR_SHADOW_END()
                                                             _23538 = rq_hit ? asuint(rq_bary.y) : _19800; // v26 BaryJ
                                                             _23539 = rq_hit ? asuint(rq_bary.x) : _19801; // v27 BaryI
                                                             _23540 = rq_hit ? (rq_front ? 254u : 255u) : _19802; // v29 HitKind
@@ -9573,13 +9574,13 @@ void comp_main()
                                                         float3 rq_origin = float3(asfloat(_16213), asfloat(_16214), asfloat(_16215));
                                                         float3 rq_direction = float3(_15813, _15808, _15817);
                                                         float rq_tmin = max(_16316, 0.0f);
-                                                        float rq_tmax = asfloat(1166016512u);
+                                                        float rq_tmax = LARP_RT_SHADOW_TMAX(asfloat(1166016512u));
                                                         bool rq_hit = false;
                                                         float rq_t = 0.0f;
                                                         float2 rq_bary = 0.0f.xx;
                                                         bool rq_front = false;
                                                         uint rq_count = 0u;
-                                                        if ((rq_tmin < rq_tmax) && !isnan(_16316) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
+                                                        LARP_HR_SHADOW_BEGIN((rq_tmin < rq_tmax) && !isnan(_16316) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                                         {
                                                             RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                             RayDesc rq_ray = { rq_origin, rq_tmin, rq_direction, rq_tmax };
@@ -9587,7 +9588,7 @@ void comp_main()
                                                             while (rq.Proceed())
                                                             {
                                                                 // the walk's stop (console 0x8c1c): the lane leaves where 65535u > its count of passes fails
-                                                                if (!(24u > rq_count))
+                                                                if (!(LARP_RT_SHADOW_CAP > rq_count))
                                                                 {
                                                                     rq_count = 65535u;
                                                                     rq.Abort();
@@ -9612,7 +9613,7 @@ void comp_main()
                                                                 rt_geometry = rq.CommittedGeometryIndex();
                                                                 rt_primitive = rq.CommittedPrimitiveIndex();
                                                             }
-                                                        }
+                                                        } LARP_HR_SHADOW_END()
                                                         _184994 = rq_hit ? asuint(rq_bary.y) : _23565; // v26 BaryJ
                                                         _184996 = rq_hit ? asuint(rq_bary.x) : _23566; // v27 BaryI
                                                         _184998 = rq_hit ? (rq_front ? 254u : 255u) : _23568; // v29 HitKind
@@ -12388,13 +12389,13 @@ void comp_main()
                                                 float3 rq_origin = float3(asfloat(_30874), asfloat(_30875), asfloat(_30876));
                                                 float3 rq_direction = float3(_29270, _29283, _29273);
                                                 float rq_tmin = max(_30960, 0.0f);
-                                                float rq_tmax = asfloat(1166016512u);
+                                                float rq_tmax = LARP_RT_SHADOW_TMAX(asfloat(1166016512u));
                                                 bool rq_hit = false;
                                                 float rq_t = 0.0f;
                                                 float2 rq_bary = 0.0f.xx;
                                                 bool rq_front = false;
                                                 uint rq_count = 0u;
-                                                if ((rq_tmin < rq_tmax) && !isnan(_30960) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
+                                                LARP_HR_SHADOW_BEGIN((rq_tmin < rq_tmax) && !isnan(_30960) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                                 {
                                                     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                     RayDesc rq_ray = { rq_origin, rq_tmin, rq_direction, rq_tmax };
@@ -12402,7 +12403,7 @@ void comp_main()
                                                     while (rq.Proceed())
                                                     {
                                                         // the walk's stop (console 0xbecc): the lane leaves where 65535u > its count of passes fails
-                                                        if (!(24u > rq_count))
+                                                        if (!(LARP_RT_SHADOW_CAP > rq_count))
                                                         {
                                                             rq_count = 65535u;
                                                             rq.Abort();
@@ -12427,7 +12428,7 @@ void comp_main()
                                                         rt_geometry = rq.CommittedGeometryIndex();
                                                         rt_primitive = rq.CommittedPrimitiveIndex();
                                                     }
-                                                }
+                                                } LARP_HR_SHADOW_END()
                                                 _34458 = rq_hit ? asuint(rq_bary.y) : _28082; // v26 BaryJ
                                                 _34459 = rq_hit ? asuint(rq_bary.x) : _28083; // v27 BaryI
                                                 _34460 = rq_hit ? (rq_front ? 254u : 255u) : _28085; // v29 HitKind
@@ -12743,13 +12744,13 @@ void comp_main()
                                                                 float3 rq_origin = float3(_34723, _34683, _34679);
                                                                 float3 rq_direction = float3(_29270, _29283, _29273);
                                                                 float rq_tmin = max(_30960, 0.0f);
-                                                                float rq_tmax = asfloat(1166016512u);
+                                                                float rq_tmax = LARP_RT_SHADOW_TMAX(asfloat(1166016512u));
                                                                 bool rq_hit = false;
                                                                 float rq_t = 0.0f;
                                                                 float2 rq_bary = 0.0f.xx;
                                                                 bool rq_front = false;
                                                                 uint rq_count = 0u;
-                                                                if ((rq_tmin < rq_tmax) && !isnan(_30960) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
+                                                                LARP_HR_SHADOW_BEGIN((rq_tmin < rq_tmax) && !isnan(_30960) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                                                 {
                                                                     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                                     RayDesc rq_ray = { rq_origin, rq_tmin, rq_direction, rq_tmax };
@@ -12757,7 +12758,7 @@ void comp_main()
                                                                     while (rq.Proceed())
                                                                     {
                                                                         // the walk's stop (console 0xcf4c): the lane leaves where 65535u > its count of passes fails
-                                                                        if (!(24u > rq_count))
+                                                                        if (!(LARP_RT_SHADOW_CAP > rq_count))
                                                                         {
                                                                             rq_count = 65535u;
                                                                             rq.Abort();
@@ -12782,7 +12783,7 @@ void comp_main()
                                                                         rt_geometry = rq.CommittedGeometryIndex();
                                                                         rt_primitive = rq.CommittedPrimitiveIndex();
                                                                     }
-                                                                }
+                                                                } LARP_HR_SHADOW_END()
                                                                 _38162 = rq_hit ? asuint(rq_bary.y) : _34458; // v26 BaryJ
                                                                 _38163 = rq_hit ? asuint(rq_bary.x) : _34459; // v27 BaryI
                                                                 _38164 = rq_count; // v43 count
@@ -13173,13 +13174,13 @@ void comp_main()
                                                             float3 rq_origin = float3(asfloat(_30874), asfloat(_30875), asfloat(_30876));
                                                             float3 rq_direction = float3(_29270, _29283, _29273);
                                                             float rq_tmin = max(_30975, 0.0f);
-                                                            float rq_tmax = asfloat(1166016512u);
+                                                            float rq_tmax = LARP_RT_SHADOW_TMAX(asfloat(1166016512u));
                                                             bool rq_hit = false;
                                                             float rq_t = 0.0f;
                                                             float2 rq_bary = 0.0f.xx;
                                                             bool rq_front = false;
                                                             uint rq_count = 0u;
-                                                            if ((rq_tmin < rq_tmax) && !isnan(_30975) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
+                                                            LARP_HR_SHADOW_BEGIN((rq_tmin < rq_tmax) && !isnan(_30975) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                                             {
                                                                 RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                                 RayDesc rq_ray = { rq_origin, rq_tmin, rq_direction, rq_tmax };
@@ -13187,7 +13188,7 @@ void comp_main()
                                                                 while (rq.Proceed())
                                                                 {
                                                                     // the walk's stop (console 0xdf3c): the lane leaves where 65535u > its count of passes fails
-                                                                    if (!(24u > rq_count))
+                                                                    if (!(LARP_RT_SHADOW_CAP > rq_count))
                                                                     {
                                                                         rq_count = 65535u;
                                                                         rq.Abort();
@@ -13212,7 +13213,7 @@ void comp_main()
                                                                     rt_geometry = rq.CommittedGeometryIndex();
                                                                     rt_primitive = rq.CommittedPrimitiveIndex();
                                                                 }
-                                                            }
+                                                            } LARP_HR_SHADOW_END()
                                                             _184181 = rq_hit ? asuint(rq_bary.y) : _38205; // v26 BaryJ
                                                             _184183 = rq_hit ? asuint(rq_bary.x) : _38206; // v27 BaryI
                                                             _184185 = rq_count; // v43 count
@@ -14641,13 +14642,13 @@ void comp_main()
                                                         float3 rq_origin = float3(asfloat(_43252), asfloat(_43253), asfloat(_43254));
                                                         float3 rq_direction = float3(_42864, _42859, _42868);
                                                         float rq_tmin = max(_43338, 0.0f);
-                                                        float rq_tmax = asfloat(1166016512u);
+                                                        float rq_tmax = LARP_RT_SHADOW_TMAX(asfloat(1166016512u));
                                                         bool rq_hit = false;
                                                         float rq_t = 0.0f;
                                                         float2 rq_bary = 0.0f.xx;
                                                         bool rq_front = false;
                                                         uint rq_count = 0u;
-                                                        if ((rq_tmin < rq_tmax) && !isnan(_43338) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
+                                                        LARP_HR_SHADOW_BEGIN((rq_tmin < rq_tmax) && !isnan(_43338) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                                         {
                                                             RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                             RayDesc rq_ray = { rq_origin, rq_tmin, rq_direction, rq_tmax };
@@ -14655,7 +14656,7 @@ void comp_main()
                                                             while (rq.Proceed())
                                                             {
                                                                 // the walk's stop (console 0xfbcc): the lane leaves where 65535u > its count of passes fails
-                                                                if (!(24u > rq_count))
+                                                                if (!(LARP_RT_SHADOW_CAP > rq_count))
                                                                 {
                                                                     rq_count = 65535u;
                                                                     rq.Abort();
@@ -14680,7 +14681,7 @@ void comp_main()
                                                                 rt_geometry = rq.CommittedGeometryIndex();
                                                                 rt_primitive = rq.CommittedPrimitiveIndex();
                                                             }
-                                                        }
+                                                        } LARP_HR_SHADOW_END()
                                                         _46667 = rq_hit ? asuint(rq_bary.y) : _42822; // v26 BaryJ
                                                         _46668 = rq_hit ? asuint(rq_bary.x) : _42823; // v27 BaryI
                                                         _46669 = rq_hit ? (rq_front ? 254u : 255u) : _42824; // v29 HitKind
@@ -14904,13 +14905,13 @@ void comp_main()
                                                                         float3 rq_origin = float3(_46923, _46883, _46879);
                                                                         float3 rq_direction = float3(_42864, _42859, _42868);
                                                                         float rq_tmin = max(_43338, 0.0f);
-                                                                        float rq_tmax = asfloat(1166016512u);
+                                                                        float rq_tmax = LARP_RT_SHADOW_TMAX(asfloat(1166016512u));
                                                                         bool rq_hit = false;
                                                                         float rq_t = 0.0f;
                                                                         float2 rq_bary = 0.0f.xx;
                                                                         bool rq_front = false;
                                                                         uint rq_count = 0u;
-                                                                        if ((rq_tmin < rq_tmax) && !isnan(_43338) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
+                                                                        LARP_HR_SHADOW_BEGIN((rq_tmin < rq_tmax) && !isnan(_43338) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                                                         {
                                                                             RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                                             RayDesc rq_ray = { rq_origin, rq_tmin, rq_direction, rq_tmax };
@@ -14918,7 +14919,7 @@ void comp_main()
                                                                             while (rq.Proceed())
                                                                             {
                                                                                 // the walk's stop (console 0x10c2c): the lane leaves where 65535u > its count of passes fails
-                                                                                if (!(24u > rq_count))
+                                                                                if (!(LARP_RT_SHADOW_CAP > rq_count))
                                                                                 {
                                                                                     rq_count = 65535u;
                                                                                     rq.Abort();
@@ -14943,7 +14944,7 @@ void comp_main()
                                                                                 rt_geometry = rq.CommittedGeometryIndex();
                                                                                 rt_primitive = rq.CommittedPrimitiveIndex();
                                                                             }
-                                                                        }
+                                                                        } LARP_HR_SHADOW_END()
                                                                         _50210 = rq_hit ? asuint(rq_bary.y) : _46667; // v26 BaryJ
                                                                         _50211 = rq_hit ? asuint(rq_bary.x) : _46668; // v27 BaryI
                                                                         _50212 = rq_count; // v43 count
@@ -15201,13 +15202,13 @@ void comp_main()
                                                                     float3 rq_origin = float3(asfloat(_43252), asfloat(_43253), asfloat(_43254));
                                                                     float3 rq_direction = float3(_42864, _42859, _42868);
                                                                     float rq_tmin = max(_43353, 0.0f);
-                                                                    float rq_tmax = asfloat(1166016512u);
+                                                                    float rq_tmax = LARP_RT_SHADOW_TMAX(asfloat(1166016512u));
                                                                     bool rq_hit = false;
                                                                     float rq_t = 0.0f;
                                                                     float2 rq_bary = 0.0f.xx;
                                                                     bool rq_front = false;
                                                                     uint rq_count = 0u;
-                                                                    if ((rq_tmin < rq_tmax) && !isnan(_43353) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
+                                                                    LARP_HR_SHADOW_BEGIN((rq_tmin < rq_tmax) && !isnan(_43353) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                                                     {
                                                                         RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                                         RayDesc rq_ray = { rq_origin, rq_tmin, rq_direction, rq_tmax };
@@ -15215,7 +15216,7 @@ void comp_main()
                                                                         while (rq.Proceed())
                                                                         {
                                                                             // the walk's stop (console 0x11bec): the lane leaves where 65535u > its count of passes fails
-                                                                            if (!(24u > rq_count))
+                                                                            if (!(LARP_RT_SHADOW_CAP > rq_count))
                                                                             {
                                                                                 rq_count = 65535u;
                                                                                 rq.Abort();
@@ -15240,7 +15241,7 @@ void comp_main()
                                                                             rt_geometry = rq.CommittedGeometryIndex();
                                                                             rt_primitive = rq.CommittedPrimitiveIndex();
                                                                         }
-                                                                    }
+                                                                    } LARP_HR_SHADOW_END()
                                                                     _183479 = rq_hit ? asuint(rq_bary.y) : _50237; // v26 BaryJ
                                                                     _183481 = rq_hit ? asuint(rq_bary.x) : _50238; // v27 BaryI
                                                                     _183483 = rq_count; // v43 count
@@ -18696,13 +18697,13 @@ void comp_main()
                                     float3 rq_origin = float3(asfloat(_58735), asfloat(_58736), asfloat(_58737));
                                     float3 rq_direction = float3(_57041, _57056, _57045);
                                     float rq_tmin = max(_58776, 0.0f);
-                                    float rq_tmax = asfloat(1166016512u);
+                                    float rq_tmax = LARP_RT_SHADOW_TMAX(asfloat(1166016512u));
                                     bool rq_hit = false;
                                     float rq_t = 0.0f;
                                     float2 rq_bary = 0.0f.xx;
                                     bool rq_front = false;
                                     uint rq_count = 0u;
-                                    if ((rq_tmin < rq_tmax) && !isnan(_58776) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
+                                    LARP_HR_SHADOW_BEGIN((rq_tmin < rq_tmax) && !isnan(_58776) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                     {
                                         RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                         RayDesc rq_ray = { rq_origin, rq_tmin, rq_direction, rq_tmax };
@@ -18710,7 +18711,7 @@ void comp_main()
                                         while (rq.Proceed())
                                         {
                                             // the walk's stop (console 0x1590c): the lane leaves where 65535u > its count of passes fails
-                                            if (!(24u > rq_count))
+                                            if (!(LARP_RT_SHADOW_CAP > rq_count))
                                             {
                                                 rq_count = 65535u;
                                                 rq.Abort();
@@ -18735,7 +18736,7 @@ void comp_main()
                                             rt_geometry = rq.CommittedGeometryIndex();
                                             rt_primitive = rq.CommittedPrimitiveIndex();
                                         }
-                                    }
+                                    } LARP_HR_SHADOW_END()
                                     _62341 = rq_hit ? asuint(rq_bary.y) : 0u; // v26 BaryJ
                                     _62342 = rq_hit ? asuint(rq_bary.x) : 0u; // v27 BaryI
                                     _62343 = rq_hit ? (rq_front ? 254u : 255u) : 0u; // v29 HitKind
@@ -19047,13 +19048,13 @@ void comp_main()
                                                     float3 rq_origin = float3(_62605, _62565, _62561);
                                                     float3 rq_direction = float3(_57041, _57056, _57045);
                                                     float rq_tmin = max(_58776, 0.0f);
-                                                    float rq_tmax = asfloat(1166016512u);
+                                                    float rq_tmax = LARP_RT_SHADOW_TMAX(asfloat(1166016512u));
                                                     bool rq_hit = false;
                                                     float rq_t = 0.0f;
                                                     float2 rq_bary = 0.0f.xx;
                                                     bool rq_front = false;
                                                     uint rq_count = 0u;
-                                                    if ((rq_tmin < rq_tmax) && !isnan(_58776) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
+                                                    LARP_HR_SHADOW_BEGIN((rq_tmin < rq_tmax) && !isnan(_58776) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                                     {
                                                         RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                         RayDesc rq_ray = { rq_origin, rq_tmin, rq_direction, rq_tmax };
@@ -19061,7 +19062,7 @@ void comp_main()
                                                         while (rq.Proceed())
                                                         {
                                                             // the walk's stop (console 0x169cc): the lane leaves where 65535u > its count of passes fails
-                                                            if (!(24u > rq_count))
+                                                            if (!(LARP_RT_SHADOW_CAP > rq_count))
                                                             {
                                                                 rq_count = 65535u;
                                                                 rq.Abort();
@@ -19086,7 +19087,7 @@ void comp_main()
                                                             rt_geometry = rq.CommittedGeometryIndex();
                                                             rt_primitive = rq.CommittedPrimitiveIndex();
                                                         }
-                                                    }
+                                                    } LARP_HR_SHADOW_END()
                                                     _66115 = rq_hit ? asuint(rq_bary.y) : _62341; // v26 BaryJ
                                                     _66116 = rq_hit ? asuint(rq_bary.x) : _62342; // v27 BaryI
                                                     _66117 = rq_hit ? (rq_front ? 254u : 255u) : _62343; // v29 HitKind
@@ -19473,13 +19474,13 @@ void comp_main()
                                                 float3 rq_origin = float3(asfloat(_58735), asfloat(_58736), asfloat(_58737));
                                                 float3 rq_direction = float3(_57041, _57056, _57045);
                                                 float rq_tmin = max(_58838, 0.0f);
-                                                float rq_tmax = asfloat(1166016512u);
+                                                float rq_tmax = LARP_RT_SHADOW_TMAX(asfloat(1166016512u));
                                                 bool rq_hit = false;
                                                 float rq_t = 0.0f;
                                                 float2 rq_bary = 0.0f.xx;
                                                 bool rq_front = false;
                                                 uint rq_count = 0u;
-                                                if ((rq_tmin < rq_tmax) && !isnan(_58838) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
+                                                LARP_HR_SHADOW_BEGIN((rq_tmin < rq_tmax) && !isnan(_58838) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                                 {
                                                     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                     RayDesc rq_ray = { rq_origin, rq_tmin, rq_direction, rq_tmax };
@@ -19487,7 +19488,7 @@ void comp_main()
                                                     while (rq.Proceed())
                                                     {
                                                         // the walk's stop (console 0x179fc): the lane leaves where 65535u > its count of passes fails
-                                                        if (!(24u > rq_count))
+                                                        if (!(LARP_RT_SHADOW_CAP > rq_count))
                                                         {
                                                             rq_count = 65535u;
                                                             rq.Abort();
@@ -19512,7 +19513,7 @@ void comp_main()
                                                         rt_geometry = rq.CommittedGeometryIndex();
                                                         rt_primitive = rq.CommittedPrimitiveIndex();
                                                     }
-                                                }
+                                                } LARP_HR_SHADOW_END()
                                                 _182645 = rq_hit ? asuint(rq_bary.y) : _66159; // v26 BaryJ
                                                 _182647 = rq_hit ? asuint(rq_bary.x) : _66160; // v27 BaryI
                                                 _182649 = rq_hit ? (rq_front ? 254u : 255u) : _66162; // v29 HitKind
@@ -20812,13 +20813,13 @@ void comp_main()
                                             float3 rq_origin = float3(asfloat(_71197), asfloat(_71198), asfloat(_71199));
                                             float3 rq_direction = float3(_70797, _70792, _70801);
                                             float rq_tmin = max(_71238, 0.0f);
-                                            float rq_tmax = asfloat(1166016512u);
+                                            float rq_tmax = LARP_RT_SHADOW_TMAX(asfloat(1166016512u));
                                             bool rq_hit = false;
                                             float rq_t = 0.0f;
                                             float2 rq_bary = 0.0f.xx;
                                             bool rq_front = false;
                                             uint rq_count = 0u;
-                                            if ((rq_tmin < rq_tmax) && !isnan(_71238) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
+                                            LARP_HR_SHADOW_BEGIN((rq_tmin < rq_tmax) && !isnan(_71238) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                             {
                                                 RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                 RayDesc rq_ray = { rq_origin, rq_tmin, rq_direction, rq_tmax };
@@ -20826,7 +20827,7 @@ void comp_main()
                                                 while (rq.Proceed())
                                                 {
                                                     // the walk's stop (console 0x19744): the lane leaves where 65535u > its count of passes fails
-                                                    if (!(24u > rq_count))
+                                                    if (!(LARP_RT_SHADOW_CAP > rq_count))
                                                     {
                                                         rq_count = 65535u;
                                                         rq.Abort();
@@ -20851,7 +20852,7 @@ void comp_main()
                                                     rt_geometry = rq.CommittedGeometryIndex();
                                                     rt_primitive = rq.CommittedPrimitiveIndex();
                                                 }
-                                            }
+                                            } LARP_HR_SHADOW_END()
                                             _74782 = rq_hit ? asuint(rq_bary.y) : 0u; // v26 BaryJ
                                             _74783 = rq_hit ? asuint(rq_bary.x) : 0u; // v27 BaryI
                                             _74784 = rq_hit ? (rq_front ? 254u : 255u) : 0u; // v29 HitKind
@@ -21076,13 +21077,13 @@ void comp_main()
                                                             float3 rq_origin = float3(_75036, _74996, _74992);
                                                             float3 rq_direction = float3(_70797, _70792, _70801);
                                                             float rq_tmin = max(_71238, 0.0f);
-                                                            float rq_tmax = asfloat(1166016512u);
+                                                            float rq_tmax = LARP_RT_SHADOW_TMAX(asfloat(1166016512u));
                                                             bool rq_hit = false;
                                                             float rq_t = 0.0f;
                                                             float2 rq_bary = 0.0f.xx;
                                                             bool rq_front = false;
                                                             uint rq_count = 0u;
-                                                            if ((rq_tmin < rq_tmax) && !isnan(_71238) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
+                                                            LARP_HR_SHADOW_BEGIN((rq_tmin < rq_tmax) && !isnan(_71238) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                                             {
                                                                 RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                                 RayDesc rq_ray = { rq_origin, rq_tmin, rq_direction, rq_tmax };
@@ -21090,7 +21091,7 @@ void comp_main()
                                                                 while (rq.Proceed())
                                                                 {
                                                                     // the walk's stop (console 0x1a804): the lane leaves where 65535u > its count of passes fails
-                                                                    if (!(24u > rq_count))
+                                                                    if (!(LARP_RT_SHADOW_CAP > rq_count))
                                                                     {
                                                                         rq_count = 65535u;
                                                                         rq.Abort();
@@ -21115,7 +21116,7 @@ void comp_main()
                                                                     rt_geometry = rq.CommittedGeometryIndex();
                                                                     rt_primitive = rq.CommittedPrimitiveIndex();
                                                                 }
-                                                            }
+                                                            } LARP_HR_SHADOW_END()
                                                             _78522 = rq_hit ? asuint(rq_bary.y) : _74782; // v26 BaryJ
                                                             _78523 = rq_hit ? asuint(rq_bary.x) : _74783; // v27 BaryI
                                                             _78524 = rq_hit ? (rq_front ? 254u : 255u) : _74784; // v29 HitKind
@@ -21383,13 +21384,13 @@ void comp_main()
                                                         float3 rq_origin = float3(asfloat(_71197), asfloat(_71198), asfloat(_71199));
                                                         float3 rq_direction = float3(_70797, _70792, _70801);
                                                         float rq_tmin = max(_71300, 0.0f);
-                                                        float rq_tmax = asfloat(1166016512u);
+                                                        float rq_tmax = LARP_RT_SHADOW_TMAX(asfloat(1166016512u));
                                                         bool rq_hit = false;
                                                         float rq_t = 0.0f;
                                                         float2 rq_bary = 0.0f.xx;
                                                         bool rq_front = false;
                                                         uint rq_count = 0u;
-                                                        if ((rq_tmin < rq_tmax) && !isnan(_71300) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
+                                                        LARP_HR_SHADOW_BEGIN((rq_tmin < rq_tmax) && !isnan(_71300) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                                         {
                                                             RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                             RayDesc rq_ray = { rq_origin, rq_tmin, rq_direction, rq_tmax };
@@ -21397,7 +21398,7 @@ void comp_main()
                                                             while (rq.Proceed())
                                                             {
                                                                 // the walk's stop (console 0x1b834): the lane leaves where 65535u > its count of passes fails
-                                                                if (!(24u > rq_count))
+                                                                if (!(LARP_RT_SHADOW_CAP > rq_count))
                                                                 {
                                                                     rq_count = 65535u;
                                                                     rq.Abort();
@@ -21422,7 +21423,7 @@ void comp_main()
                                                                 rt_geometry = rq.CommittedGeometryIndex();
                                                                 rt_primitive = rq.CommittedPrimitiveIndex();
                                                             }
-                                                        }
+                                                        } LARP_HR_SHADOW_END()
                                                         _181983 = rq_hit ? asuint(rq_bary.y) : _78551; // v26 BaryJ
                                                         _181985 = rq_hit ? asuint(rq_bary.x) : _78552; // v27 BaryI
                                                         _181987 = rq_hit ? (rq_front ? 254u : 255u) : _78554; // v29 HitKind
@@ -24171,13 +24172,13 @@ void comp_main()
                                                 float3 rq_origin = float3(asfloat(_85842), asfloat(_85843), asfloat(_85844));
                                                 float3 rq_direction = float3(_84245, _84258, _84248);
                                                 float rq_tmin = max(_85928, 0.0f);
-                                                float rq_tmax = asfloat(1166016512u);
+                                                float rq_tmax = LARP_RT_SHADOW_TMAX(asfloat(1166016512u));
                                                 bool rq_hit = false;
                                                 float rq_t = 0.0f;
                                                 float2 rq_bary = 0.0f.xx;
                                                 bool rq_front = false;
                                                 uint rq_count = 0u;
-                                                if ((rq_tmin < rq_tmax) && !isnan(_85928) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
+                                                LARP_HR_SHADOW_BEGIN((rq_tmin < rq_tmax) && !isnan(_85928) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                                 {
                                                     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                     RayDesc rq_ray = { rq_origin, rq_tmin, rq_direction, rq_tmax };
@@ -24185,7 +24186,7 @@ void comp_main()
                                                     while (rq.Proceed())
                                                     {
                                                         // the walk's stop (console 0x1ead4): the lane leaves where 65535u > its count of passes fails
-                                                        if (!(24u > rq_count))
+                                                        if (!(LARP_RT_SHADOW_CAP > rq_count))
                                                         {
                                                             rq_count = 65535u;
                                                             rq.Abort();
@@ -24210,7 +24211,7 @@ void comp_main()
                                                         rt_geometry = rq.CommittedGeometryIndex();
                                                         rt_primitive = rq.CommittedPrimitiveIndex();
                                                     }
-                                                }
+                                                } LARP_HR_SHADOW_END()
                                                 _89407 = rq_hit ? asuint(rq_bary.y) : _83063; // v26 BaryJ
                                                 _89408 = rq_hit ? asuint(rq_bary.x) : _83064; // v27 BaryI
                                                 _89409 = rq_hit ? (rq_front ? 254u : 255u) : _83066; // v29 HitKind
@@ -24523,13 +24524,13 @@ void comp_main()
                                                                 float3 rq_origin = float3(_89672, _89632, _89628);
                                                                 float3 rq_direction = float3(_84245, _84258, _84248);
                                                                 float rq_tmin = max(_85928, 0.0f);
-                                                                float rq_tmax = asfloat(1166016512u);
+                                                                float rq_tmax = LARP_RT_SHADOW_TMAX(asfloat(1166016512u));
                                                                 bool rq_hit = false;
                                                                 float rq_t = 0.0f;
                                                                 float2 rq_bary = 0.0f.xx;
                                                                 bool rq_front = false;
                                                                 uint rq_count = 0u;
-                                                                if ((rq_tmin < rq_tmax) && !isnan(_85928) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
+                                                                LARP_HR_SHADOW_BEGIN((rq_tmin < rq_tmax) && !isnan(_85928) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                                                 {
                                                                     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                                     RayDesc rq_ray = { rq_origin, rq_tmin, rq_direction, rq_tmax };
@@ -24537,7 +24538,7 @@ void comp_main()
                                                                     while (rq.Proceed())
                                                                     {
                                                                         // the walk's stop (console 0x1fb54): the lane leaves where 65535u > its count of passes fails
-                                                                        if (!(24u > rq_count))
+                                                                        if (!(LARP_RT_SHADOW_CAP > rq_count))
                                                                         {
                                                                             rq_count = 65535u;
                                                                             rq.Abort();
@@ -24562,7 +24563,7 @@ void comp_main()
                                                                         rt_geometry = rq.CommittedGeometryIndex();
                                                                         rt_primitive = rq.CommittedPrimitiveIndex();
                                                                     }
-                                                                }
+                                                                } LARP_HR_SHADOW_END()
                                                                 _93103 = rq_hit ? asuint(rq_bary.y) : _89407; // v26 BaryJ
                                                                 _93104 = rq_hit ? asuint(rq_bary.x) : _89408; // v27 BaryI
                                                                 _93105 = rq_hit ? asuint(rq_t) : 1166016512u; // v29 CommittedTOrEntry
@@ -24942,13 +24943,13 @@ void comp_main()
                                                             float3 rq_origin = float3(asfloat(_85842), asfloat(_85843), asfloat(_85844));
                                                             float3 rq_direction = float3(_84245, _84258, _84248);
                                                             float rq_tmin = max(_85943, 0.0f);
-                                                            float rq_tmax = asfloat(1166016512u);
+                                                            float rq_tmax = LARP_RT_SHADOW_TMAX(asfloat(1166016512u));
                                                             bool rq_hit = false;
                                                             float rq_t = 0.0f;
                                                             float2 rq_bary = 0.0f.xx;
                                                             bool rq_front = false;
                                                             uint rq_count = 0u;
-                                                            if ((rq_tmin < rq_tmax) && !isnan(_85943) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
+                                                            LARP_HR_SHADOW_BEGIN((rq_tmin < rq_tmax) && !isnan(_85943) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                                             {
                                                                 RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                                 RayDesc rq_ray = { rq_origin, rq_tmin, rq_direction, rq_tmax };
@@ -24956,7 +24957,7 @@ void comp_main()
                                                                 while (rq.Proceed())
                                                                 {
                                                                     // the walk's stop (console 0x20b44): the lane leaves where 65535u > its count of passes fails
-                                                                    if (!(24u > rq_count))
+                                                                    if (!(LARP_RT_SHADOW_CAP > rq_count))
                                                                     {
                                                                         rq_count = 65535u;
                                                                         rq.Abort();
@@ -24981,7 +24982,7 @@ void comp_main()
                                                                     rt_geometry = rq.CommittedGeometryIndex();
                                                                     rt_primitive = rq.CommittedPrimitiveIndex();
                                                                 }
-                                                            }
+                                                            } LARP_HR_SHADOW_END()
                                                             _181202 = rq_hit ? asuint(rq_bary.y) : _93146; // v26 BaryJ
                                                             _181204 = rq_hit ? asuint(rq_bary.x) : _93147; // v27 BaryI
                                                             _181206 = rq_count; // v43 count
@@ -26381,13 +26382,13 @@ void comp_main()
                                                         float3 rq_origin = float3(asfloat(_98170), asfloat(_98171), asfloat(_98172));
                                                         float3 rq_direction = float3(_97782, _97777, _97786);
                                                         float rq_tmin = max(_98256, 0.0f);
-                                                        float rq_tmax = asfloat(1166016512u);
+                                                        float rq_tmax = LARP_RT_SHADOW_TMAX(asfloat(1166016512u));
                                                         bool rq_hit = false;
                                                         float rq_t = 0.0f;
                                                         float2 rq_bary = 0.0f.xx;
                                                         bool rq_front = false;
                                                         uint rq_count = 0u;
-                                                        if ((rq_tmin < rq_tmax) && !isnan(_98256) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
+                                                        LARP_HR_SHADOW_BEGIN((rq_tmin < rq_tmax) && !isnan(_98256) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                                         {
                                                             RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                             RayDesc rq_ray = { rq_origin, rq_tmin, rq_direction, rq_tmax };
@@ -26395,7 +26396,7 @@ void comp_main()
                                                             while (rq.Proceed())
                                                             {
                                                                 // the walk's stop (console 0x227b4): the lane leaves where 65535u > its count of passes fails
-                                                                if (!(24u > rq_count))
+                                                                if (!(LARP_RT_SHADOW_CAP > rq_count))
                                                                 {
                                                                     rq_count = 65535u;
                                                                     rq.Abort();
@@ -26420,7 +26421,7 @@ void comp_main()
                                                                 rt_geometry = rq.CommittedGeometryIndex();
                                                                 rt_primitive = rq.CommittedPrimitiveIndex();
                                                             }
-                                                        }
+                                                        } LARP_HR_SHADOW_END()
                                                         _101570 = rq_hit ? asuint(rq_bary.y) : _97741; // v26 BaryJ
                                                         _101571 = rq_hit ? asuint(rq_bary.x) : _97742; // v27 BaryI
                                                         _101572 = rq_hit ? (rq_front ? 254u : 255u) : _97743; // v29 HitKind
@@ -26634,13 +26635,13 @@ void comp_main()
                                                                         float3 rq_origin = float3(_101825, _101785, _101781);
                                                                         float3 rq_direction = float3(_97782, _97777, _97786);
                                                                         float rq_tmin = max(_98256, 0.0f);
-                                                                        float rq_tmax = asfloat(1166016512u);
+                                                                        float rq_tmax = LARP_RT_SHADOW_TMAX(asfloat(1166016512u));
                                                                         bool rq_hit = false;
                                                                         float rq_t = 0.0f;
                                                                         float2 rq_bary = 0.0f.xx;
                                                                         bool rq_front = false;
                                                                         uint rq_count = 0u;
-                                                                        if ((rq_tmin < rq_tmax) && !isnan(_98256) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
+                                                                        LARP_HR_SHADOW_BEGIN((rq_tmin < rq_tmax) && !isnan(_98256) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                                                         {
                                                                             RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                                             RayDesc rq_ray = { rq_origin, rq_tmin, rq_direction, rq_tmax };
@@ -26648,7 +26649,7 @@ void comp_main()
                                                                             while (rq.Proceed())
                                                                             {
                                                                                 // the walk's stop (console 0x23814): the lane leaves where 65535u > its count of passes fails
-                                                                                if (!(24u > rq_count))
+                                                                                if (!(LARP_RT_SHADOW_CAP > rq_count))
                                                                                 {
                                                                                     rq_count = 65535u;
                                                                                     rq.Abort();
@@ -26673,7 +26674,7 @@ void comp_main()
                                                                                 rt_geometry = rq.CommittedGeometryIndex();
                                                                                 rt_primitive = rq.CommittedPrimitiveIndex();
                                                                             }
-                                                                        }
+                                                                        } LARP_HR_SHADOW_END()
                                                                         _105107 = rq_hit ? asuint(rq_bary.y) : _101570; // v26 BaryJ
                                                                         _105108 = rq_hit ? asuint(rq_bary.x) : _101571; // v27 BaryI
                                                                         _105109 = rq_count; // v43 count
@@ -26912,13 +26913,13 @@ void comp_main()
                                                                     float3 rq_origin = float3(asfloat(_98170), asfloat(_98171), asfloat(_98172));
                                                                     float3 rq_direction = float3(_97782, _97777, _97786);
                                                                     float rq_tmin = max(_98271, 0.0f);
-                                                                    float rq_tmax = asfloat(1166016512u);
+                                                                    float rq_tmax = LARP_RT_SHADOW_TMAX(asfloat(1166016512u));
                                                                     bool rq_hit = false;
                                                                     float rq_t = 0.0f;
                                                                     float2 rq_bary = 0.0f.xx;
                                                                     bool rq_front = false;
                                                                     uint rq_count = 0u;
-                                                                    if ((rq_tmin < rq_tmax) && !isnan(_98271) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
+                                                                    LARP_HR_SHADOW_BEGIN((rq_tmin < rq_tmax) && !isnan(_98271) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                                                     {
                                                                         RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                                         RayDesc rq_ray = { rq_origin, rq_tmin, rq_direction, rq_tmax };
@@ -26926,7 +26927,7 @@ void comp_main()
                                                                         while (rq.Proceed())
                                                                         {
                                                                             // the walk's stop (console 0x247d4): the lane leaves where 65535u > its count of passes fails
-                                                                            if (!(24u > rq_count))
+                                                                            if (!(LARP_RT_SHADOW_CAP > rq_count))
                                                                             {
                                                                                 rq_count = 65535u;
                                                                                 rq.Abort();
@@ -26951,7 +26952,7 @@ void comp_main()
                                                                             rt_geometry = rq.CommittedGeometryIndex();
                                                                             rt_primitive = rq.CommittedPrimitiveIndex();
                                                                         }
-                                                                    }
+                                                                    } LARP_HR_SHADOW_END()
                                                                     _180553 = rq_hit ? asuint(rq_bary.y) : _105132; // v26 BaryJ
                                                                     _180555 = rq_hit ? asuint(rq_bary.x) : _105133; // v27 BaryI
                                                                     _180557 = rq_count; // v43 count
@@ -30196,13 +30197,13 @@ void comp_main()
                                 float3 rq_origin = float3(asfloat(_113649), asfloat(_113650), asfloat(_113651));
                                 float3 rq_direction = float3(_111980, _111995, _111984);
                                 float rq_tmin = max(_113749, 0.0f);
-                                float rq_tmax = asfloat(1166016512u);
+                                float rq_tmax = LARP_RT_SHADOW_TMAX(asfloat(1166016512u));
                                 bool rq_hit = false;
                                 float rq_t = 0.0f;
                                 float2 rq_bary = 0.0f.xx;
                                 bool rq_front = false;
                                 uint rq_count = 0u;
-                                if ((rq_tmin < rq_tmax) && !isnan(_113749) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
+                                LARP_HR_SHADOW_BEGIN((rq_tmin < rq_tmax) && !isnan(_113749) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                 {
                                     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                     RayDesc rq_ray = { rq_origin, rq_tmin, rq_direction, rq_tmax };
@@ -30210,7 +30211,7 @@ void comp_main()
                                     while (rq.Proceed())
                                     {
                                         // the walk's stop (console 0x2845c): the lane leaves where 65535u > its count of passes fails
-                                        if (!(24u > rq_count))
+                                        if (!(LARP_RT_SHADOW_CAP > rq_count))
                                         {
                                             rq_count = 65535u;
                                             rq.Abort();
@@ -30235,7 +30236,7 @@ void comp_main()
                                         rt_geometry = rq.CommittedGeometryIndex();
                                         rt_primitive = rq.CommittedPrimitiveIndex();
                                     }
-                                }
+                                } LARP_HR_SHADOW_END()
                                 _117250 = rq_hit ? asuint(rq_bary.y) : 0u; // v11 BaryJ
                                 _117251 = rq_hit ? asuint(rq_bary.x) : 0u; // v12 BaryI
                                 _117252 = rq_hit ? (rq_front ? 254u : 255u) : 0u; // v14 HitKind
@@ -30502,13 +30503,13 @@ void comp_main()
                                                 float3 rq_origin = float3(_117508, _117468, _117464);
                                                 float3 rq_direction = float3(_111980, _111995, _111984);
                                                 float rq_tmin = max(_113749, 0.0f);
-                                                float rq_tmax = asfloat(1166016512u);
+                                                float rq_tmax = LARP_RT_SHADOW_TMAX(asfloat(1166016512u));
                                                 bool rq_hit = false;
                                                 float rq_t = 0.0f;
                                                 float2 rq_bary = 0.0f.xx;
                                                 bool rq_front = false;
                                                 uint rq_count = 0u;
-                                                if ((rq_tmin < rq_tmax) && !isnan(_113749) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
+                                                LARP_HR_SHADOW_BEGIN((rq_tmin < rq_tmax) && !isnan(_113749) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                                 {
                                                     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                     RayDesc rq_ray = { rq_origin, rq_tmin, rq_direction, rq_tmax };
@@ -30516,7 +30517,7 @@ void comp_main()
                                                     while (rq.Proceed())
                                                     {
                                                         // the walk's stop (console 0x2951c): the lane leaves where 65535u > its count of passes fails
-                                                        if (!(24u > rq_count))
+                                                        if (!(LARP_RT_SHADOW_CAP > rq_count))
                                                         {
                                                             rq_count = 65535u;
                                                             rq.Abort();
@@ -30541,7 +30542,7 @@ void comp_main()
                                                         rt_geometry = rq.CommittedGeometryIndex();
                                                         rt_primitive = rq.CommittedPrimitiveIndex();
                                                     }
-                                                }
+                                                } LARP_HR_SHADOW_END()
                                                 _121000 = rq_hit ? asuint(rq_bary.y) : _117250; // v11 BaryJ
                                                 _121001 = rq_hit ? asuint(rq_bary.x) : _117251; // v12 BaryI
                                                 _121002 = rq_hit ? (rq_front ? 254u : 255u) : _117252; // v14 HitKind
@@ -30868,13 +30869,13 @@ void comp_main()
                                             float3 rq_origin = float3(asfloat(_113649), asfloat(_113650), asfloat(_113651));
                                             float3 rq_direction = float3(_111980, _111995, _111984);
                                             float rq_tmin = max(_113752, 0.0f);
-                                            float rq_tmax = asfloat(1166016512u);
+                                            float rq_tmax = LARP_RT_SHADOW_TMAX(asfloat(1166016512u));
                                             bool rq_hit = false;
                                             float rq_t = 0.0f;
                                             float2 rq_bary = 0.0f.xx;
                                             bool rq_front = false;
                                             uint rq_count = 0u;
-                                            if ((rq_tmin < rq_tmax) && !isnan(_113752) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
+                                            LARP_HR_SHADOW_BEGIN((rq_tmin < rq_tmax) && !isnan(_113752) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                             {
                                                 RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                 RayDesc rq_ray = { rq_origin, rq_tmin, rq_direction, rq_tmax };
@@ -30882,7 +30883,7 @@ void comp_main()
                                                 while (rq.Proceed())
                                                 {
                                                     // the walk's stop (console 0x2a54c): the lane leaves where 65535u > its count of passes fails
-                                                    if (!(24u > rq_count))
+                                                    if (!(LARP_RT_SHADOW_CAP > rq_count))
                                                     {
                                                         rq_count = 65535u;
                                                         rq.Abort();
@@ -30907,7 +30908,7 @@ void comp_main()
                                                     rt_geometry = rq.CommittedGeometryIndex();
                                                     rt_primitive = rq.CommittedPrimitiveIndex();
                                                 }
-                                            }
+                                            } LARP_HR_SHADOW_END()
                                             _179835 = rq_hit ? asuint(rq_bary.y) : _121035; // v11 BaryJ
                                             _179837 = rq_hit ? asuint(rq_bary.x) : _121036; // v12 BaryI
                                             _179839 = rq_hit ? (rq_front ? 254u : 255u) : _121038; // v14 HitKind
@@ -32146,13 +32147,13 @@ void comp_main()
                                         float3 rq_origin = float3(asfloat(_126044), asfloat(_126045), asfloat(_126046));
                                         float3 rq_direction = float3(_125644, _125639, _125648);
                                         float rq_tmin = max(_126144, 0.0f);
-                                        float rq_tmax = asfloat(1166016512u);
+                                        float rq_tmax = LARP_RT_SHADOW_TMAX(asfloat(1166016512u));
                                         bool rq_hit = false;
                                         float rq_t = 0.0f;
                                         float2 rq_bary = 0.0f.xx;
                                         bool rq_front = false;
                                         uint rq_count = 0u;
-                                        if ((rq_tmin < rq_tmax) && !isnan(_126144) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
+                                        LARP_HR_SHADOW_BEGIN((rq_tmin < rq_tmax) && !isnan(_126144) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                         {
                                             RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                             RayDesc rq_ray = { rq_origin, rq_tmin, rq_direction, rq_tmax };
@@ -32160,7 +32161,7 @@ void comp_main()
                                             while (rq.Proceed())
                                             {
                                                 // the walk's stop (console 0x2c284): the lane leaves where 65535u > its count of passes fails
-                                                if (!(24u > rq_count))
+                                                if (!(LARP_RT_SHADOW_CAP > rq_count))
                                                 {
                                                     rq_count = 65535u;
                                                     rq.Abort();
@@ -32185,7 +32186,7 @@ void comp_main()
                                                 rt_geometry = rq.CommittedGeometryIndex();
                                                 rt_primitive = rq.CommittedPrimitiveIndex();
                                             }
-                                        }
+                                        } LARP_HR_SHADOW_END()
                                         _129627 = rq_hit ? asuint(rq_bary.y) : 0u; // v11 BaryJ
                                         _129628 = rq_hit ? asuint(rq_bary.x) : 0u; // v12 BaryI
                                         _129629 = rq_hit ? (rq_front ? 254u : 255u) : 0u; // v14 HitKind
@@ -32387,13 +32388,13 @@ void comp_main()
                                                         float3 rq_origin = float3(_129879, _129839, _129835);
                                                         float3 rq_direction = float3(_125644, _125639, _125648);
                                                         float rq_tmin = max(_126144, 0.0f);
-                                                        float rq_tmax = asfloat(1166016512u);
+                                                        float rq_tmax = LARP_RT_SHADOW_TMAX(asfloat(1166016512u));
                                                         bool rq_hit = false;
                                                         float rq_t = 0.0f;
                                                         float2 rq_bary = 0.0f.xx;
                                                         bool rq_front = false;
                                                         uint rq_count = 0u;
-                                                        if ((rq_tmin < rq_tmax) && !isnan(_126144) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
+                                                        LARP_HR_SHADOW_BEGIN((rq_tmin < rq_tmax) && !isnan(_126144) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                                         {
                                                             RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                             RayDesc rq_ray = { rq_origin, rq_tmin, rq_direction, rq_tmax };
@@ -32401,7 +32402,7 @@ void comp_main()
                                                             while (rq.Proceed())
                                                             {
                                                                 // the walk's stop (console 0x2d344): the lane leaves where 65535u > its count of passes fails
-                                                                if (!(24u > rq_count))
+                                                                if (!(LARP_RT_SHADOW_CAP > rq_count))
                                                                 {
                                                                     rq_count = 65535u;
                                                                     rq.Abort();
@@ -32426,7 +32427,7 @@ void comp_main()
                                                                 rt_geometry = rq.CommittedGeometryIndex();
                                                                 rt_primitive = rq.CommittedPrimitiveIndex();
                                                             }
-                                                        }
+                                                        } LARP_HR_SHADOW_END()
                                                         _133347 = rq_hit ? asuint(rq_bary.y) : _129627; // v11 BaryJ
                                                         _133348 = rq_hit ? asuint(rq_bary.x) : _129628; // v12 BaryI
                                                         _133349 = rq_hit ? (rq_front ? 254u : 255u) : _129629; // v14 HitKind
@@ -32654,13 +32655,13 @@ void comp_main()
                                                     float3 rq_origin = float3(asfloat(_126044), asfloat(_126045), asfloat(_126046));
                                                     float3 rq_direction = float3(_125644, _125639, _125648);
                                                     float rq_tmin = max(_126147, 0.0f);
-                                                    float rq_tmax = asfloat(1166016512u);
+                                                    float rq_tmax = LARP_RT_SHADOW_TMAX(asfloat(1166016512u));
                                                     bool rq_hit = false;
                                                     float rq_t = 0.0f;
                                                     float2 rq_bary = 0.0f.xx;
                                                     bool rq_front = false;
                                                     uint rq_count = 0u;
-                                                    if ((rq_tmin < rq_tmax) && !isnan(_126147) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
+                                                    LARP_HR_SHADOW_BEGIN((rq_tmin < rq_tmax) && !isnan(_126147) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                                     {
                                                         RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                         RayDesc rq_ray = { rq_origin, rq_tmin, rq_direction, rq_tmax };
@@ -32668,7 +32669,7 @@ void comp_main()
                                                         while (rq.Proceed())
                                                         {
                                                             // the walk's stop (console 0x2e374): the lane leaves where 65535u > its count of passes fails
-                                                            if (!(24u > rq_count))
+                                                            if (!(LARP_RT_SHADOW_CAP > rq_count))
                                                             {
                                                                 rq_count = 65535u;
                                                                 rq.Abort();
@@ -32693,7 +32694,7 @@ void comp_main()
                                                             rt_geometry = rq.CommittedGeometryIndex();
                                                             rt_primitive = rq.CommittedPrimitiveIndex();
                                                         }
-                                                    }
+                                                    } LARP_HR_SHADOW_END()
                                                     _179229 = rq_hit ? asuint(rq_bary.y) : _133370; // v11 BaryJ
                                                     _179231 = rq_hit ? asuint(rq_bary.x) : _133371; // v12 BaryI
                                                     _179233 = rq_hit ? (rq_front ? 254u : 255u) : _133373; // v14 HitKind
@@ -35327,13 +35328,13 @@ void comp_main()
                                             float3 rq_origin = float3(asfloat(_140608), asfloat(_140609), asfloat(_140610));
                                             float3 rq_direction = float3(_139040, _139034, _139043);
                                             float rq_tmin = max(_140698, 0.0f);
-                                            float rq_tmax = asfloat(1166016512u);
+                                            float rq_tmax = LARP_RT_SHADOW_TMAX(asfloat(1166016512u));
                                             bool rq_hit = false;
                                             float rq_t = 0.0f;
                                             float2 rq_bary = 0.0f.xx;
                                             bool rq_front = false;
                                             uint rq_count = 0u;
-                                            if ((rq_tmin < rq_tmax) && !isnan(_140698) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
+                                            LARP_HR_SHADOW_BEGIN((rq_tmin < rq_tmax) && !isnan(_140698) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                             {
                                                 RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                 RayDesc rq_ray = { rq_origin, rq_tmin, rq_direction, rq_tmax };
@@ -35341,7 +35342,7 @@ void comp_main()
                                                 while (rq.Proceed())
                                                 {
                                                     // the walk's stop (console 0x315ec): the lane leaves where 65535u > its count of passes fails
-                                                    if (!(24u > rq_count))
+                                                    if (!(LARP_RT_SHADOW_CAP > rq_count))
                                                     {
                                                         rq_count = 65535u;
                                                         rq.Abort();
@@ -35366,7 +35367,7 @@ void comp_main()
                                                     rt_geometry = rq.CommittedGeometryIndex();
                                                     rt_primitive = rq.CommittedPrimitiveIndex();
                                                 }
-                                            }
+                                            } LARP_HR_SHADOW_END()
                                             _144041 = rq_hit ? asuint(rq_bary.y) : _137858; // v11 BaryJ
                                             _144042 = rq_hit ? asuint(rq_bary.x) : _137859; // v12 BaryI
                                             _144043 = rq_hit ? (rq_front ? 254u : 255u) : _137861; // v14 HitKind
@@ -35669,13 +35670,13 @@ void comp_main()
                                                             float3 rq_origin = float3(_144305, _144265, _144261);
                                                             float3 rq_direction = float3(_139040, _139034, _139043);
                                                             float rq_tmin = max(_140698, 0.0f);
-                                                            float rq_tmax = asfloat(1166016512u);
+                                                            float rq_tmax = LARP_RT_SHADOW_TMAX(asfloat(1166016512u));
                                                             bool rq_hit = false;
                                                             float rq_t = 0.0f;
                                                             float2 rq_bary = 0.0f.xx;
                                                             bool rq_front = false;
                                                             uint rq_count = 0u;
-                                                            if ((rq_tmin < rq_tmax) && !isnan(_140698) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
+                                                            LARP_HR_SHADOW_BEGIN((rq_tmin < rq_tmax) && !isnan(_140698) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                                             {
                                                                 RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                                 RayDesc rq_ray = { rq_origin, rq_tmin, rq_direction, rq_tmax };
@@ -35683,7 +35684,7 @@ void comp_main()
                                                                 while (rq.Proceed())
                                                                 {
                                                                     // the walk's stop (console 0x3266c): the lane leaves where 65535u > its count of passes fails
-                                                                    if (!(24u > rq_count))
+                                                                    if (!(LARP_RT_SHADOW_CAP > rq_count))
                                                                     {
                                                                         rq_count = 65535u;
                                                                         rq.Abort();
@@ -35708,7 +35709,7 @@ void comp_main()
                                                                     rt_geometry = rq.CommittedGeometryIndex();
                                                                     rt_primitive = rq.CommittedPrimitiveIndex();
                                                                 }
-                                                            }
+                                                            } LARP_HR_SHADOW_END()
                                                             _147727 = rq_hit ? asuint(rq_bary.y) : _144041; // v11 BaryJ
                                                             _147728 = rq_hit ? asuint(rq_bary.x) : _144042; // v12 BaryI
                                                             _147729 = rq_count; // v28 count
@@ -36073,13 +36074,13 @@ void comp_main()
                                                         float3 rq_origin = float3(asfloat(_140608), asfloat(_140609), asfloat(_140610));
                                                         float3 rq_direction = float3(_139040, _139034, _139043);
                                                         float rq_tmin = max(_140710, 0.0f);
-                                                        float rq_tmax = asfloat(1166016512u);
+                                                        float rq_tmax = LARP_RT_SHADOW_TMAX(asfloat(1166016512u));
                                                         bool rq_hit = false;
                                                         float rq_t = 0.0f;
                                                         float2 rq_bary = 0.0f.xx;
                                                         bool rq_front = false;
                                                         uint rq_count = 0u;
-                                                        if ((rq_tmin < rq_tmax) && !isnan(_140710) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
+                                                        LARP_HR_SHADOW_BEGIN((rq_tmin < rq_tmax) && !isnan(_140710) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                                         {
                                                             RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                             RayDesc rq_ray = { rq_origin, rq_tmin, rq_direction, rq_tmax };
@@ -36087,7 +36088,7 @@ void comp_main()
                                                             while (rq.Proceed())
                                                             {
                                                                 // the walk's stop (console 0x3365c): the lane leaves where 65535u > its count of passes fails
-                                                                if (!(24u > rq_count))
+                                                                if (!(LARP_RT_SHADOW_CAP > rq_count))
                                                                 {
                                                                     rq_count = 65535u;
                                                                     rq.Abort();
@@ -36112,7 +36113,7 @@ void comp_main()
                                                                 rt_geometry = rq.CommittedGeometryIndex();
                                                                 rt_primitive = rq.CommittedPrimitiveIndex();
                                                             }
-                                                        }
+                                                        } LARP_HR_SHADOW_END()
                                                         _178488 = rq_hit ? asuint(rq_bary.y) : _147769; // v11 BaryJ
                                                         _178490 = rq_hit ? asuint(rq_bary.x) : _147770; // v12 BaryI
                                                         _178492 = rq_count; // v28 count
@@ -37468,13 +37469,13 @@ void comp_main()
                                                     float3 rq_origin = float3(asfloat(_152779), asfloat(_152780), asfloat(_152781));
                                                     float3 rq_direction = float3(_152393, _152388, _152397);
                                                     float rq_tmin = max(_152869, 0.0f);
-                                                    float rq_tmax = asfloat(1166016512u);
+                                                    float rq_tmax = LARP_RT_SHADOW_TMAX(asfloat(1166016512u));
                                                     bool rq_hit = false;
                                                     float rq_t = 0.0f;
                                                     float2 rq_bary = 0.0f.xx;
                                                     bool rq_front = false;
                                                     uint rq_count = 0u;
-                                                    if ((rq_tmin < rq_tmax) && !isnan(_152869) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
+                                                    LARP_HR_SHADOW_BEGIN((rq_tmin < rq_tmax) && !isnan(_152869) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                                     {
                                                         RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                         RayDesc rq_ray = { rq_origin, rq_tmin, rq_direction, rq_tmax };
@@ -37482,7 +37483,7 @@ void comp_main()
                                                         while (rq.Proceed())
                                                         {
                                                             // the walk's stop (console 0x352d4): the lane leaves where 65535u > its count of passes fails
-                                                            if (!(24u > rq_count))
+                                                            if (!(LARP_RT_SHADOW_CAP > rq_count))
                                                             {
                                                                 rq_count = 65535u;
                                                                 rq.Abort();
@@ -37507,7 +37508,7 @@ void comp_main()
                                                             rt_geometry = rq.CommittedGeometryIndex();
                                                             rt_primitive = rq.CommittedPrimitiveIndex();
                                                         }
-                                                    }
+                                                    } LARP_HR_SHADOW_END()
                                                     _156167 = rq_hit ? asuint(rq_bary.y) : _152360; // v11 BaryJ
                                                     _156168 = rq_hit ? asuint(rq_bary.x) : _152361; // v12 BaryI
                                                     _156169 = rq_hit ? (rq_front ? 254u : 255u) : _152362; // v14 HitKind
@@ -37695,13 +37696,13 @@ void comp_main()
                                                                     float3 rq_origin = float3(_156419, _156379, _156375);
                                                                     float3 rq_direction = float3(_152393, _152388, _152397);
                                                                     float rq_tmin = max(_152869, 0.0f);
-                                                                    float rq_tmax = asfloat(1166016512u);
+                                                                    float rq_tmax = LARP_RT_SHADOW_TMAX(asfloat(1166016512u));
                                                                     bool rq_hit = false;
                                                                     float rq_t = 0.0f;
                                                                     float2 rq_bary = 0.0f.xx;
                                                                     bool rq_front = false;
                                                                     uint rq_count = 0u;
-                                                                    if ((rq_tmin < rq_tmax) && !isnan(_152869) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
+                                                                    LARP_HR_SHADOW_BEGIN((rq_tmin < rq_tmax) && !isnan(_152869) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                                                     {
                                                                         RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                                         RayDesc rq_ray = { rq_origin, rq_tmin, rq_direction, rq_tmax };
@@ -37709,7 +37710,7 @@ void comp_main()
                                                                         while (rq.Proceed())
                                                                         {
                                                                             // the walk's stop (console 0x3632c): the lane leaves where 65535u > its count of passes fails
-                                                                            if (!(24u > rq_count))
+                                                                            if (!(LARP_RT_SHADOW_CAP > rq_count))
                                                                             {
                                                                                 rq_count = 65535u;
                                                                                 rq.Abort();
@@ -37734,7 +37735,7 @@ void comp_main()
                                                                             rt_geometry = rq.CommittedGeometryIndex();
                                                                             rt_primitive = rq.CommittedPrimitiveIndex();
                                                                         }
-                                                                    }
+                                                                    } LARP_HR_SHADOW_END()
                                                                     _159679 = rq_hit ? asuint(rq_bary.y) : _156167; // v11 BaryJ
                                                                     _159680 = rq_hit ? asuint(rq_bary.x) : _156168; // v12 BaryI
                                                                     _159681 = rq_count; // v28 count
@@ -37932,13 +37933,13 @@ void comp_main()
                                                                 float3 rq_origin = float3(asfloat(_152779), asfloat(_152780), asfloat(_152781));
                                                                 float3 rq_direction = float3(_152393, _152388, _152397);
                                                                 float rq_tmin = max(_152881, 0.0f);
-                                                                float rq_tmax = asfloat(1166016512u);
+                                                                float rq_tmax = LARP_RT_SHADOW_TMAX(asfloat(1166016512u));
                                                                 bool rq_hit = false;
                                                                 float rq_t = 0.0f;
                                                                 float2 rq_bary = 0.0f.xx;
                                                                 bool rq_front = false;
                                                                 uint rq_count = 0u;
-                                                                if ((rq_tmin < rq_tmax) && !isnan(_152881) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
+                                                                LARP_HR_SHADOW_BEGIN((rq_tmin < rq_tmax) && !isnan(_152881) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                                                 {
                                                                     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                                     RayDesc rq_ray = { rq_origin, rq_tmin, rq_direction, rq_tmax };
@@ -37946,7 +37947,7 @@ void comp_main()
                                                                     while (rq.Proceed())
                                                                     {
                                                                         // the walk's stop (console 0x372dc): the lane leaves where 65535u > its count of passes fails
-                                                                        if (!(24u > rq_count))
+                                                                        if (!(LARP_RT_SHADOW_CAP > rq_count))
                                                                         {
                                                                             rq_count = 65535u;
                                                                             rq.Abort();
@@ -37971,7 +37972,7 @@ void comp_main()
                                                                         rt_geometry = rq.CommittedGeometryIndex();
                                                                         rt_primitive = rq.CommittedPrimitiveIndex();
                                                                     }
-                                                                }
+                                                                } LARP_HR_SHADOW_END()
                                                                 _177903 = rq_hit ? asuint(rq_bary.y) : _159699; // v11 BaryJ
                                                                 _177905 = rq_hit ? asuint(rq_bary.x) : _159700; // v12 BaryI
                                                                 _177907 = rq_count; // v28 count

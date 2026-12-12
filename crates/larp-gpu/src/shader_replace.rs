@@ -217,6 +217,31 @@ const CHRONO_RT_OVERRIDES: &[(ReplacementHash, ReplacementHash)] = &[
     (ReplacementHash(0xf22a_76fc_b967_ee59), ReplacementHash(0xc4c0_0000_0000_0004)),
 ];
 
+/// Compute-stage Half-Rate RT (`LARP_HALF_RATE_RT=1`, default ON under `PcOptimized` and
+/// `Handheld`) substitutions: maps full-rate local/tiled RT shadow shaders to wave-coherent
+/// half-rate variants (`WaveReadLaneAt` neighbor sharing on coherent surfaces, ~45-50% fewer
+/// `TraceRayInline` calls) and RT reflection shaders to 250 m TMax + cap-12 variants.
+const HALF_RATE_RT_OVERRIDES: &[(ReplacementHash, ReplacementHash)] = &[
+    // Local-light RT shadows (trace_shadow_rays.hlsli: wave-coherent half-rate + cap 8).
+    (ReplacementHash(0x07c9_3bfb_77fe_cebb), ReplacementHash(0xc4c1_0000_0000_0001)),
+    (ReplacementHash(0x002e_93a6_cc2a_a355), ReplacementHash(0xc4c1_0000_0000_0002)),
+    (ReplacementHash(0x0e64_f14f_ae06_0d04), ReplacementHash(0xc4c1_0000_0000_0003)),
+    (ReplacementHash(0x96cc_b14e_f981_fd85), ReplacementHash(0xc4c1_0000_0000_0004)),
+    (ReplacementHash(0xdbdb_f362_9872_7135), ReplacementHash(0xc4c1_0000_0000_0005)),
+    // RT reflections (RaytraceVBuffer_*: 250 m TMax clamp + cap 12).
+    (ReplacementHash(0x08e5_0a38_1bf0_a55d), ReplacementHash(0xc4c1_0000_0000_0011)),
+    (ReplacementHash(0x0fa0_a1fc_b90a_8d21), ReplacementHash(0xc4c1_0000_0000_0012)),
+    (ReplacementHash(0x381e_f164_94cc_782d), ReplacementHash(0xc4c1_0000_0000_0013)),
+    (ReplacementHash(0x41d9_4341_5588_0e8a), ReplacementHash(0xc4c1_0000_0000_0014)),
+    (ReplacementHash(0x6d7f_e774_5ab9_c6d8), ReplacementHash(0xc4c1_0000_0000_0015)),
+    (ReplacementHash(0x8e5d_070d_8d47_93ea), ReplacementHash(0xc4c1_0000_0000_0016)),
+    // Tiled temporal RT shadows (RTShadowTrace32TemporalHQ*Tiled: wave-coherent half-rate + 384 m TMax + cap 8).
+    (ReplacementHash(0x1250_dc06_56b3_c091), ReplacementHash(0xc4c1_0000_0000_0021)),
+    (ReplacementHash(0xffd9_788b_a9fe_c033), ReplacementHash(0xc4c1_0000_0000_0022)),
+    (ReplacementHash(0x693d_1d78_7d4a_22eb), ReplacementHash(0xc4c1_0000_0000_0023)),
+    (ReplacementHash(0x7ec1_22fc_9eed_f367), ReplacementHash(0xc4c1_0000_0000_0024)),
+];
+
 /// Returns the ChronoRT replacement hash for `(hash, stage)`, if one is defined.
 fn chrono_rt_override(hash: ReplacementHash, stage: &str) -> Option<ReplacementHash> {
     if stage != "compute" {
@@ -225,14 +250,29 @@ fn chrono_rt_override(hash: ReplacementHash, stage: &str) -> Option<ReplacementH
     CHRONO_RT_OVERRIDES.iter().find_map(|&(src, dst)| (src == hash).then_some(dst))
 }
 
+/// Returns the Half-Rate RT replacement hash for `(hash, stage)`, if one is defined.
+fn half_rate_rt_override(hash: ReplacementHash, stage: &str) -> Option<ReplacementHash> {
+    if stage != "compute" {
+        return None;
+    }
+    HALF_RATE_RT_OVERRIDES.iter().find_map(|&(src, dst)| (src == hash).then_some(dst))
+}
+
 /// The usable file for program `hash` of `stage`, honoring `console::is_chrono_rt()`
-/// overrides when ChronoRT is active and the corresponding variant `.dxil` is present.
+/// and `console::is_half_rate_rt()` overrides when active and the corresponding variant
+/// `.dxil` is present.
 fn file(hash: &str, stage: &str) -> Option<&'static File> {
     let stage = STAGES.iter().find(|s| s.0 == stage)?.0;
     let parsed = ReplacementHash::parse(hash)?;
     let map = files();
     if crate::console::is_chrono_rt()
         && let Some(override_hash) = chrono_rt_override(parsed, stage)
+        && let Some(override_file) = map.get(&(override_hash, stage))
+    {
+        return Some(override_file);
+    }
+    if crate::console::is_half_rate_rt()
+        && let Some(override_hash) = half_rate_rt_override(parsed, stage)
         && let Some(override_file) = map.get(&(override_hash, stage))
     {
         return Some(override_file);
@@ -252,15 +292,20 @@ fn files() -> &'static HashMap<ReplacementKey, File> {
     FOLDER.get().and_then(|f| f.as_ref().ok()).expect("shader_replace::open succeeded at the start")
 }
 
-/// Combines the base replacements folder digest with the active ChronoRT state so
-/// `pipeline::manifest` never serves a stale warm PSO across ChronoRT mode switches.
-fn identity_with_chrono_rt(base: [u8; 32], chrono_rt: bool) -> [u8; 32] {
-    if !chrono_rt {
+/// Combines the base replacements folder digest with active RT shader mode switches so
+/// `pipeline::manifest` never serves a stale warm PSO across ChronoRT / Half-Rate RT switches.
+fn identity_with_rt_modes(base: [u8; 32], chrono_rt: bool, half_rate_rt: bool) -> [u8; 32] {
+    if !chrono_rt && !half_rate_rt {
         return base;
     }
     let mut hash = blake3::Hasher::new();
     hash.update(&base);
-    hash.update(b"chrono_rt=1");
+    if chrono_rt {
+        hash.update(b"chrono_rt=1");
+    }
+    if half_rate_rt {
+        hash.update(b"half_rate_rt=1");
+    }
     *hash.finalize().as_bytes()
 }
 
@@ -312,7 +357,7 @@ pub(crate) fn identity() -> [u8; 32] {
         }
         *hash.finalize().as_bytes()
     });
-    identity_with_chrono_rt(base, crate::console::is_chrono_rt())
+    identity_with_rt_modes(base, crate::console::is_chrono_rt(), crate::console::is_half_rate_rt())
 }
 
 /// The replacements' folder: `LARP_SHADER_REPLACE` when set, else the
@@ -994,7 +1039,7 @@ pub(crate) fn report() {
 
 #[cfg(test)]
 mod tests {
-    use super::{ReplacementHash, chrono_rt_override, identity_with_chrono_rt, key, retired};
+    use super::{ReplacementHash, chrono_rt_override, half_rate_rt_override, identity_with_rt_modes, key, retired};
 
     #[test]
     fn retired_replacements_match_whole_names_only() {
@@ -1036,10 +1081,39 @@ mod tests {
     }
 
     #[test]
-    fn identity_with_chrono_rt_distinguishes_modes() {
+    fn half_rate_rt_overrides_map_expected_shadow_and_reflection_programs() {
+        let local_shadow = ReplacementHash::parse("07c93bfb77fecebb").unwrap();
+        assert_eq!(
+            half_rate_rt_override(local_shadow, "compute"),
+            Some(ReplacementHash(0xc4c1_0000_0000_0001))
+        );
+        assert_eq!(half_rate_rt_override(local_shadow, "pixel"), None);
+
+        let refl = ReplacementHash::parse("08e50a381bf0a55d").unwrap();
+        assert_eq!(
+            half_rate_rt_override(refl, "compute"),
+            Some(ReplacementHash(0xc4c1_0000_0000_0011))
+        );
+
+        let tiled_shadow = ReplacementHash::parse("1250dc0656b3c091").unwrap();
+        assert_eq!(
+            half_rate_rt_override(tiled_shadow, "compute"),
+            Some(ReplacementHash(0xc4c1_0000_0000_0021))
+        );
+    }
+
+    #[test]
+    fn identity_with_rt_modes_distinguishes_all_combinations() {
         let base = [0x42u8; 32];
-        assert_eq!(identity_with_chrono_rt(base, false), base);
-        assert_ne!(identity_with_chrono_rt(base, true), base);
-        assert_eq!(identity_with_chrono_rt(base, true), identity_with_chrono_rt(base, true));
+        assert_eq!(identity_with_rt_modes(base, false, false), base);
+        let chrono_only = identity_with_rt_modes(base, true, false);
+        let half_only = identity_with_rt_modes(base, false, true);
+        let both = identity_with_rt_modes(base, true, true);
+        assert_ne!(chrono_only, base);
+        assert_ne!(half_only, base);
+        assert_ne!(both, base);
+        assert_ne!(chrono_only, half_only);
+        assert_ne!(both, chrono_only);
+        assert_ne!(both, half_only);
     }
 }

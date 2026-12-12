@@ -167,6 +167,38 @@ pub fn is_chrono_rt() -> bool {
     enabled
 }
 
+/// Pure helper resolving Half-Rate RT (`LARP_HALF_RATE_RT`) from env and `pc-optimized`/`handheld`.
+pub fn parse_half_rate_rt(raw: Option<&str>, default_on: bool) -> bool {
+    parse_turbo_env(raw).unwrap_or(default_on)
+}
+
+/// Wave-coherent half-rate RT shadows + distance-clamped RT reflections (`LARP_HALF_RATE_RT`):
+/// defaults to `true` under `Console::PcOptimized` and `Console::Handheld` (and `false` on
+/// `SeriesX`/`SeriesS`), overrideable via `LARP_HALF_RATE_RT=1|0`.
+pub fn is_half_rate_rt() -> bool {
+    static HALF_RATE_ENV: OnceLock<Option<bool>> = OnceLock::new();
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    let env_override = *HALF_RATE_ENV.get_or_init(|| {
+        parse_turbo_env(std::env::var("LARP_HALF_RATE_RT").ok().as_deref())
+    });
+    let default_on = is_pc_optimized() || is_handheld();
+    let enabled = env_override.unwrap_or(default_on);
+    if enabled && !LOGGED.swap(true, Ordering::Relaxed) {
+        let via = if env_override == Some(true) {
+            "LARP_HALF_RATE_RT"
+        } else if is_handheld() {
+            "handheld default"
+        } else {
+            "pc-optimized default"
+        };
+        tracing::info!(
+            via,
+            "console: Half-Rate RT enabled (wave-coherent half-rate RT shadows + 250 m reflection TMax)"
+        );
+    }
+    enabled
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

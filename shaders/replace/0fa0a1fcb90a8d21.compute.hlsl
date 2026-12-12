@@ -1,3 +1,4 @@
+#include "half_rate_rt.hlsli"
 // 0fa0a1fcb90a8d21, compute: RaytraceVBuffer_ShaderBinning, the V-buffer of traced hits (32-bit node-test
 // form, no far structure).
 //
@@ -826,7 +827,7 @@ void comp_main()
                                     uint _8434 = 0u;
                                     float3 rq_o = float3(_6886, _6884, _6885);
                                     float3 rq_d = float3(_999, _1008, _1003);
-                                    float rq_tmax = asfloat(1176256512u);
+                                    float rq_tmax = LARP_RT_REFL_TMAX(asfloat(1176256512u));
                                     if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                     {
                                         RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
@@ -836,7 +837,7 @@ void comp_main()
                                         {
                                             // The title's stop (console 0x1F24, v_cmp_le_u32 s66, v21; s66 = cb +0x1AC, _1177): a lane whose count has
                                             // reached the cap leaves the walk with its committed state.
-                                            if (_1177 <= rq1_n)
+                                            if (LARP_RT_REFL_CAP(_1177) <= rq1_n)
                                             {
                                                 rq.Abort();
                                                 break;
@@ -2527,7 +2528,7 @@ void comp_main()
                                     uint _2986 = 0u;
                                     float3 rq_o = float3(_1415, _1413, _1414);
                                     float3 rq_d = float3(_999, _1008, _1003);
-                                    float rq_tmax = asfloat(1176256512u);
+                                    float rq_tmax = LARP_RT_REFL_TMAX(asfloat(1176256512u));
                                     if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                     {
                                         RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
@@ -2537,7 +2538,7 @@ void comp_main()
                                         {
                                             // The title's stop (console 0x368C, v_cmp_le_u32 s66, v21; s66 = cb +0x1AC, _1177): a lane whose count has
                                             // reached the cap leaves the walk with its committed state.
-                                            if (_1177 <= rq2_n)
+                                            if (LARP_RT_REFL_CAP(_1177) <= rq2_n)
                                             {
                                                 rq.Abort();
                                                 break;
@@ -5302,7 +5303,7 @@ void comp_main()
                                         uint _14581 = 1176256512u;
                                         float3 rq_o = float3(_1022, _1025, _1028);
                                         float3 rq_d = float3(_999, _1008, _1003);
-                                        float rq_tmax = asfloat(_14579);
+                                        float rq_tmax = LARP_RT_REFL_TMAX(asfloat(_14579));
                                         if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                         {
                                             RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
@@ -5312,7 +5313,7 @@ void comp_main()
                                             {
                                                 // The title's stop (console 0x6294, v_cmp_le_u32 s66, v32; s66 = cb +0x1AC, _1177): a lane whose count has
                                                 // reached the cap leaves the walk with its committed state.
-                                                if (_1177 <= rq3_n)
+                                                if (LARP_RT_REFL_CAP(_1177) <= rq3_n)
                                                 {
                                                     rq.Abort();
                                                     break;
