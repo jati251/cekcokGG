@@ -107,6 +107,7 @@ if ($Build -or $PgoGenerate -or $PgoUse) {
             $pgoOut = Join-Path $pgoBase 'pgo-data'
             New-Item -ItemType Directory -Path $pgoOut -Force | Out-Null
             $encodedFlags += "-Cprofile-generate=$pgoOut"
+            $encodedFlags += '-Cllvm-args=-disable-vp=true'
             Write-Host "PGO stage 1 (generate): instrumented build will write .profraw files to '$pgoOut'."
         } elseif ($PgoUse) {
             $profdata = Resolve-PgoProfile $PgoUse
