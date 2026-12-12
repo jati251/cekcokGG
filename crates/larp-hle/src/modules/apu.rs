@@ -261,12 +261,90 @@ pub(crate) fn asynchronous() -> bool {
     })
 }
 
+/// Pure parser for `LARP_AUDIO_LITE` environment variable values.
+///
+/// - `"1" | "on" | "true" | "yes"` (case-insensitive, trimmed) -> `Some(true)`
+/// - `"0" | "off" | "false" | "no"` (case-insensitive, trimmed) -> `Some(false)`
+/// - unset, empty, or malformed -> `None` (caller falls back to profile default)
+pub(crate) fn parse_audio_lite_env(raw: Option<&str>) -> Option<bool> {
+    let value = raw?.trim();
+    if value.is_empty() {
+        return None;
+    }
+    match value.to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" | "yes" => Some(true),
+        "0" | "off" | "false" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+/// Pure helper resolving `LARP_AUDIO_LITE` from env and the active console profile.
+///
+/// Defaults ON under `ultra-light` or `pascal-4gb`; explicit env override always wins.
+pub(crate) fn parse_audio_lite(raw: Option<&str>, ultra_light: bool, pascal_4gb: bool) -> bool {
+    parse_audio_lite_env(raw).unwrap_or(ultra_light || pascal_4gb)
+}
+
+/// `LARP_AUDIO_LITE`: bypass heavy multi-channel acoustic convolution reverb
+/// DSP (`dsp.rs`) and cap APU/DSP worker threads to save CPU cores on 4C/6C CPUs.
+///
+/// Defaults ON under `larp_gpu::console::is_ultra_light()` or
+/// `larp_gpu::console::is_pascal_4gb()`, opt-out via
+/// `LARP_AUDIO_LITE=0|off|false|no`, opt-in anywhere via
+/// `LARP_AUDIO_LITE=1|on|true|yes`.
+pub(crate) fn audio_lite() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let raw = std::env::var("LARP_AUDIO_LITE").ok();
+        let env_override = parse_audio_lite_env(raw.as_deref());
+        let ultra_light = larp_gpu::console::is_ultra_light();
+        let pascal_4gb = larp_gpu::console::is_pascal_4gb();
+        let on = parse_audio_lite(raw.as_deref(), ultra_light, pascal_4gb);
+        if on {
+            let via = if env_override == Some(true) {
+                "LARP_AUDIO_LITE"
+            } else if ultra_light {
+                "ultra-light default"
+            } else {
+                "pascal-4gb default"
+            };
+            tracing::info!(
+                via,
+                "audio: LARP_AUDIO_LITE active (bypassing convolution reverb DSP + capping APU worker threads)"
+            );
+        }
+        on
+    })
+}
+
 pub(crate) fn threads_for(cpus: usize, per: usize, most: usize) -> usize {
+    if per == 0 || most == 0 {
+        return 1;
+    }
     (cpus / per).clamp(1, most)
 }
 
+/// Worker thread count for APU Opus decode (`larp-apu-*`).
+/// Under `LARP_AUDIO_LITE`, caps to 1 high-priority worker thread to free CPU
+/// cores on 4C/6C CPUs.
+pub(crate) fn apu_threads_for(cpus: usize, lite: bool) -> usize {
+    let most = if lite { 1 } else { 4 };
+    threads_for(cpus, 4, most)
+}
+
+/// Worker thread count for DSP convolution (`larp-dsp-*`).
+/// Under `LARP_AUDIO_LITE`, caps to 1 worker thread (and convolution itself
+/// is bypassed synchronously so no DSP worker needs to be spawned).
+pub(crate) fn dsp_threads_for(cpus: usize, lite: bool) -> usize {
+    let most = if lite { 1 } else { 2 };
+    threads_for(cpus, 8, most)
+}
+
 fn threads() -> usize {
-    threads_for(std::thread::available_parallelism().map_or(4, |n| n.get()), 4, 4)
+    apu_threads_for(
+        std::thread::available_parallelism().map_or(4, |n| n.get()),
+        audio_lite(),
+    )
 }
 
 fn raise_priority() {
@@ -709,5 +787,236 @@ pub(crate) fn module() -> HleModule {
             hle_export!(XApuDequeueResult),
             hle_export!(XApuGetResultCount),
         ],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::modules::dsp;
+
+    #[test]
+    fn audio_lite_env_parsing_truthy_falsy_and_empty() {
+        for raw in ["1", "on", "true", "yes", " 1 ", "ON", "True", "  Yes\t"] {
+            assert_eq!(parse_audio_lite_env(Some(raw)), Some(true), "raw={raw:?}");
+        }
+        for raw in ["0", "off", "false", "no", " 0 ", "OFF", "False", "\tNo "] {
+            assert_eq!(parse_audio_lite_env(Some(raw)), Some(false), "raw={raw:?}");
+        }
+        for raw in [None, Some(""), Some("   "), Some("\t\n")] {
+            assert_eq!(parse_audio_lite_env(raw), None, "raw={raw:?}");
+        }
+    }
+
+    #[test]
+    fn audio_lite_env_parsing_negative_and_malformed_inputs() {
+        for raw in ["-1", "2", "00", "11", "maybe", "lite", "on1", "off0", "NaN", "truee"] {
+            assert_eq!(
+                parse_audio_lite_env(Some(raw)),
+                None,
+                "malformed value {raw:?} must return None"
+            );
+            assert!(
+                !parse_audio_lite(Some(raw), false, false),
+                "malformed value {raw:?} must fall back to false on default profile"
+            );
+            assert!(
+                parse_audio_lite(Some(raw), true, false),
+                "malformed value {raw:?} must fall back to true on ultra-light"
+            );
+            assert!(
+                parse_audio_lite(Some(raw), false, true),
+                "malformed value {raw:?} must fall back to true on pascal-4gb"
+            );
+        }
+    }
+
+    #[test]
+    fn audio_lite_profile_defaults_and_overrides() {
+        // Unset env: default ON under ultra-light or pascal-4gb, OFF otherwise.
+        assert!(!parse_audio_lite(None, false, false));
+        assert!(parse_audio_lite(None, true, false));
+        assert!(parse_audio_lite(None, false, true));
+        assert!(parse_audio_lite(None, true, true));
+
+        // Explicit opt-out overrides ultra-light and pascal-4gb defaults.
+        for off in ["0", "off", "false", "no", "FALSE"] {
+            assert!(!parse_audio_lite(Some(off), true, false));
+            assert!(!parse_audio_lite(Some(off), false, true));
+            assert!(!parse_audio_lite(Some(off), true, true));
+        }
+
+        // Explicit opt-in enables even on standard profiles.
+        for on in ["1", "on", "true", "yes", "YES"] {
+            assert!(parse_audio_lite(Some(on), false, false));
+            assert!(parse_audio_lite(Some(on), true, true));
+        }
+    }
+
+    #[test]
+    fn worker_thread_cap_calculation() {
+        // Standard mode: scales up to 4 APU workers and 2 DSP workers.
+        assert_eq!(apu_threads_for(0, false), 1);
+        assert_eq!(apu_threads_for(4, false), 1);
+        assert_eq!(apu_threads_for(6, false), 1);
+        assert_eq!(apu_threads_for(8, false), 2);
+        assert_eq!(apu_threads_for(12, false), 3);
+        assert_eq!(apu_threads_for(16, false), 4);
+        assert_eq!(apu_threads_for(32, false), 4);
+
+        assert_eq!(dsp_threads_for(0, false), 1);
+        assert_eq!(dsp_threads_for(4, false), 1);
+        assert_eq!(dsp_threads_for(8, false), 1);
+        assert_eq!(dsp_threads_for(12, false), 1);
+        assert_eq!(dsp_threads_for(16, false), 2);
+        assert_eq!(dsp_threads_for(32, false), 2);
+
+        // LARP_AUDIO_LITE mode: strictly capped to 1 worker on all CPU counts (4C/6C/8C+).
+        for cpus in [0, 1, 2, 4, 6, 8, 12, 16, 24, 32] {
+            assert_eq!(apu_threads_for(cpus, true), 1, "apu lite cap for cpus={cpus}");
+            assert_eq!(dsp_threads_for(cpus, true), 1, "dsp lite cap for cpus={cpus}");
+        }
+
+        // Defensive guards against zero divisors or zero caps.
+        assert_eq!(threads_for(8, 0, 4), 1);
+        assert_eq!(threads_for(8, 4, 0), 1);
+        assert_eq!(threads_for(0, 0, 0), 1);
+    }
+
+    #[test]
+    fn dsp_convolution_bypass_zeroes_wet_output_and_preserves_tickets() {
+        // Build a valid 1-partition impulse response (DC gain = 0.5) + trailing marker.
+        const N: usize = 2 * dsp::conv::BLOCK;
+        let mut ir = vec![0.0f32; N * 2];
+        ir[0] = 0.5;
+        ir[N] = f32::from_bits(0xFFFF_ACE1);
+
+        let mut base = vec![0u8; 0x1_0000];
+        let mut dsp_handle: *mut dsp::Dsp = std::ptr::null_mut();
+        assert_eq!(
+            dsp::XDspConnectWithMaximumStreamLimit(
+                base.as_mut_ptr().cast(),
+                base.len() as u32,
+                4,
+                8,
+                2,
+                &mut dsp_handle,
+            ),
+            S_OK
+        );
+
+        let desc = dsp::StreamDesc {
+            kind: 1, // CONVOLUTION
+            options: 0,
+            frames: dsp::conv::BLOCK as u32,
+            channels: 1,
+            ir_floats: ir.len() as u32,
+            ir: ir.as_ptr(),
+        };
+
+        // 1. With LARP_AUDIO_LITE active: convolution is bypassed synchronously,
+        //    output is cleanly zeroed (no stale garbage / NaN), and tickets complete immediately.
+        let mut lite_status: *const dsp::Status = std::ptr::null();
+        let mut lite_stream: *mut dsp::Stream = std::ptr::null_mut();
+        assert_eq!(
+            dsp::activate_stream(dsp_handle, &desc, &mut lite_status, &mut lite_stream, true),
+            S_OK
+        );
+        // SAFETY: just activated above.
+        assert!(unsafe { &*lite_stream }.is_bypassed());
+
+        let input = [1.0f32; dsp::conv::BLOCK];
+        for expected_ticket in 1..=4u32 {
+            let mut output = [f32::NAN; dsp::conv::BLOCK];
+            output[0] = 0.75;
+            output[dsp::conv::BLOCK - 1] = -0.5;
+            let cmd = dsp::Command {
+                gains: [1.0, 1.0],
+                input: input.as_ptr(),
+                output: output.as_mut_ptr(),
+                reserved: 0,
+            };
+            let mut ticket = 0u32;
+            assert_eq!(dsp::XDspSubmitCommand(lite_stream, &cmd, &mut ticket), S_OK);
+            assert_eq!(ticket, expected_ticket);
+            // SAFETY: status pointer belongs to live `lite_stream`.
+            let st = unsafe { &*lite_status };
+            assert_eq!(st.submitted, expected_ticket);
+            assert_eq!(st.completed, expected_ticket);
+            assert_eq!(st.result, S_OK);
+            assert!(
+                output.iter().all(|&s| s == 0.0 && !s.is_nan()),
+                "bypassed wet reverb output must be cleanly zeroed"
+            );
+        }
+        assert_eq!(dsp::XDspDeactivate(lite_stream), S_OK);
+
+        // 2. With LARP_AUDIO_LITE inactive: same IR constructs a Convolver and outputs wet reverb.
+        let mut full_status: *const dsp::Status = std::ptr::null();
+        let mut full_stream: *mut dsp::Stream = std::ptr::null_mut();
+        assert_eq!(
+            dsp::activate_stream(dsp_handle, &desc, &mut full_status, &mut full_stream, false),
+            S_OK
+        );
+        // SAFETY: just activated above.
+        assert!(!unsafe { &*full_stream }.is_bypassed());
+
+        let mut full_output = [0.0f32; dsp::conv::BLOCK];
+        let full_cmd = dsp::Command {
+            gains: [1.0, 1.0],
+            input: input.as_ptr(),
+            output: full_output.as_mut_ptr(),
+            reserved: 0,
+        };
+        let mut full_ticket = 0u32;
+        assert_eq!(
+            dsp::XDspSubmitCommand(full_stream, &full_cmd, &mut full_ticket),
+            S_OK
+        );
+        assert_eq!(full_ticket, 1);
+        assert!(
+            full_output.iter().all(|&s| (s - 0.5).abs() < 1e-4),
+            "non-lite convolution must still produce expected wet output"
+        );
+        assert_eq!(dsp::XDspDeactivate(full_stream), S_OK);
+
+        // 3. Multi-channel (stereo) convolution under LARP_AUDIO_LITE: cleanly zeroed, no panic.
+        let stereo_desc = dsp::StreamDesc {
+            kind: 1, // CONVOLUTION
+            options: 0,
+            frames: 512,
+            channels: 2,
+            ir_floats: ir.len() as u32,
+            ir: ir.as_ptr(),
+        };
+        let mut stereo_status: *const dsp::Status = std::ptr::null();
+        let mut stereo_stream: *mut dsp::Stream = std::ptr::null_mut();
+        assert_eq!(
+            dsp::activate_stream(
+                dsp_handle,
+                &stereo_desc,
+                &mut stereo_status,
+                &mut stereo_stream,
+                true,
+            ),
+            S_OK
+        );
+        let mut stereo_out = [1.0f32; 512 * 2];
+        let stereo_cmd = dsp::Command {
+            gains: [1.0, 1.0],
+            input: std::ptr::null(),
+            output: stereo_out.as_mut_ptr(),
+            reserved: 0,
+        };
+        let mut stereo_ticket = 0u32;
+        assert_eq!(
+            dsp::XDspSubmitCommand(stereo_stream, &stereo_cmd, &mut stereo_ticket),
+            S_OK
+        );
+        assert_eq!(stereo_ticket, 1);
+        assert!(stereo_out.iter().all(|&s| s == 0.0));
+        assert_eq!(dsp::XDspDeactivate(stereo_stream), S_OK);
+
+        assert_eq!(dsp::XDspDisconnect(dsp_handle), S_OK);
     }
 }
