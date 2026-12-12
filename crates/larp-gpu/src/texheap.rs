@@ -64,12 +64,14 @@ unsafe extern "C" {
 const BLOCK: u64 = 64 << 20;
 const BLOCK_COMPACT: u64 = 32 << 20;
 const BLOCK_ULTRA_COMPACT: u64 = 16 << 20;
+const BLOCK_HANDHELD: u64 = 8 << 20;
 
 fn select_block_size(
     override_mb: Option<&str>,
     tight_budget: bool,
     ultra_tight_budget: bool,
     pc_optimized: bool,
+    handheld: bool,
 ) -> u64 {
     if let Some(raw) = override_mb
         && let Ok(mb) = raw.trim().parse::<u64>()
@@ -77,7 +79,9 @@ fn select_block_size(
     {
         return mb << 20;
     }
-    if pc_optimized && ultra_tight_budget {
+    if handheld {
+        BLOCK_HANDHELD
+    } else if pc_optimized && ultra_tight_budget {
         BLOCK_ULTRA_COMPACT
     } else if tight_budget {
         BLOCK_COMPACT
@@ -113,6 +117,7 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
         tight,
         ultra_tight,
         crate::console::is_pc_optimized(),
+        crate::console::is_handheld(),
     );
     ALLOCATOR
         .get_or_init(|| {
@@ -230,19 +235,20 @@ pub(crate) fn blocks() -> Option<[u64; 3]> {
 
 #[cfg(test)]
 mod tests {
-    use super::{BLOCK, BLOCK_COMPACT, BLOCK_ULTRA_COMPACT, select_block_size};
+    use super::{BLOCK, BLOCK_COMPACT, BLOCK_HANDHELD, BLOCK_ULTRA_COMPACT, select_block_size};
 
     #[test]
     fn heap_block_override_is_bounded() {
-        assert_eq!(select_block_size(None, true, false, false), BLOCK_COMPACT);
-        assert_eq!(select_block_size(None, false, false, false), BLOCK);
-        assert_eq!(select_block_size(None, true, true, false), BLOCK_COMPACT);
-        assert_eq!(select_block_size(None, true, true, true), BLOCK_ULTRA_COMPACT);
-        assert_eq!(select_block_size(None, true, false, true), BLOCK_COMPACT);
-        assert_eq!(select_block_size(Some(" 8 "), false, false, false), 8 << 20);
-        assert_eq!(select_block_size(Some("256"), true, true, true), 256 << 20);
-        assert_eq!(select_block_size(Some("7"), true, false, false), BLOCK_COMPACT);
-        assert_eq!(select_block_size(Some("7"), true, true, true), BLOCK_ULTRA_COMPACT);
-        assert_eq!(select_block_size(Some("257"), false, false, false), BLOCK);
+        assert_eq!(select_block_size(None, true, false, false, false), BLOCK_COMPACT);
+        assert_eq!(select_block_size(None, false, false, false, false), BLOCK);
+        assert_eq!(select_block_size(None, true, true, false, false), BLOCK_COMPACT);
+        assert_eq!(select_block_size(None, true, true, true, false), BLOCK_ULTRA_COMPACT);
+        assert_eq!(select_block_size(None, true, false, true, false), BLOCK_COMPACT);
+        assert_eq!(select_block_size(None, true, true, true, true), BLOCK_HANDHELD);
+        assert_eq!(select_block_size(Some(" 8 "), false, false, false, false), 8 << 20);
+        assert_eq!(select_block_size(Some("256"), true, true, true, true), 256 << 20);
+        assert_eq!(select_block_size(Some("7"), true, false, false, false), BLOCK_COMPACT);
+        assert_eq!(select_block_size(Some("7"), true, true, true, false), BLOCK_ULTRA_COMPACT);
+        assert_eq!(select_block_size(Some("257"), false, false, false, false), BLOCK);
     }
 }

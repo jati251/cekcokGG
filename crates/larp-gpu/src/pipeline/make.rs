@@ -55,6 +55,10 @@ pub(crate) struct Pending {
     /// first and the last frame ([`note_dropped`]).
     #[cfg(feature = "diagnostics")]
     dropped: Mutex<Option<(u64, u64, u64)>>,
+    /// Set once a bounded wait (`wait_timeout`) gives up on a driver compile
+    /// that is taking too long (e.g. Intel IGC hanging on a compute shader),
+    /// so later frames do not re-stall waiting for it while the worker finishes.
+    timed_out: AtomicBool,
     /// The quad mask variant of this one's pipeline ([`Pending::quad_of`]),
     /// made with its graphics state.
     base: Option<Arc<Pending>>,
@@ -79,6 +83,7 @@ impl Pending {
             warmed: AtomicBool::new(false),
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
+            timed_out: AtomicBool::new(false),
             base: None,
         }
     }
@@ -97,6 +102,7 @@ impl Pending {
             warmed: AtomicBool::new(false),
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
+            timed_out: AtomicBool::new(false),
             base: Some(base.clone()),
         }
     }
@@ -525,7 +531,11 @@ fn quad_variant_waits() -> bool {
 fn waits_for_all() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = HEARTBEAT.load(Ordering::Relaxed) != 0;
+        let on = match std::env::var("LARP_WAIT_PIPELINES").ok().as_deref().map(str::trim) {
+            Some("1") => true,
+            Some("0") => false,
+            _ => HEARTBEAT.load(Ordering::Relaxed) != 0,
+        };
         tracing::info!(
             on,
             "pipelines: draws and dispatches wait for every pipeline being made, however long (where the title's \
@@ -605,8 +615,31 @@ static SHORT: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// here, the title's next need is a compiler of its own beside the
 /// workers. (The budgeted waits leave compute to the workers: a compile
 /// can take many seconds, and those waits can end.)
+/// Per-pipeline wait cap so a driver compiler hang (observed on Intel Arc
+/// `igc-default64.dll` taking 240+ s on a few compute shaders) cannot freeze
+/// command list recording forever. `LARP_PIPELINE_WAIT_TIMEOUT_SECS` overrides
+/// (`0` disables); defaults to 15 s on Intel GPUs and infinite elsewhere.
+fn wait_timeout() -> Option<Duration> {
+    static TIMEOUT: OnceLock<Option<Duration>> = OnceLock::new();
+    *TIMEOUT.get_or_init(|| {
+        if let Ok(raw) = std::env::var("LARP_PIPELINE_WAIT_TIMEOUT_SECS") {
+            if let Ok(secs) = raw.trim().parse::<u64>() {
+                return (secs > 0).then(|| Duration::from_secs(secs));
+            }
+        }
+        crate::host::is_intel_gpu().then(|| Duration::from_secs(15))
+    })
+}
+
+/// Waits until `p` has its host pipeline. Calling threads also compile it
+/// unless a bounded wait is active (in which case only background pipeline
+/// workers compile so a hung driver call never traps a `larp-list` thread).
 fn wait_for(p: &Arc<Pending>, frame: u64) {
     let _zone = larp_tracy::zone!("pipeline: wait until made");
+    let timeout = wait_timeout();
+    if timeout.is_some() && p.timed_out.load(Ordering::Relaxed) {
+        return;
+    }
     feeder();
     if IN_WAIT.fetch_add(1, Ordering::Relaxed) == 0 {
         let mut episode = EPISODE.lock().unwrap_or_else(|e| e.into_inner());
@@ -627,7 +660,7 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         }
     }
     let started = Instant::now();
-    let made_here_flag = claim(p);
+    let made_here_flag = if timeout.is_some() { false } else { claim(p) };
     if made_here_flag {
         let _noted = crate::stall::doing(crate::stall::Doing::PipelineMake, frame);
         make_here(p);
@@ -639,6 +672,17 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         let mut said = Duration::from_secs(60);
         while p.made.get().is_none() {
             held = done.wait_timeout(held, Duration::from_secs(1)).unwrap_or_else(|e| e.into_inner()).0;
+            if timeout.is_some_and(|limit| started.elapsed() >= limit) {
+                if !p.timed_out.swap(true, Ordering::Relaxed) {
+                    tracing::warn!(
+                        s = started.elapsed().as_secs(),
+                        being_made = waiting(),
+                        shaders = ?p.shaders,
+                        "pipeline: wait timed out; skipping draw/dispatch while worker continues"
+                    );
+                }
+                break;
+            }
             if started.elapsed() >= said {
                 said *= 2;
                 tracing::warn!(
@@ -1548,7 +1592,12 @@ fn in_world_requested_cap() -> usize {
     static CAP: OnceLock<usize> = OnceLock::new();
     *CAP.get_or_init(|| {
         let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
-        (logical / 3).clamp(2, 3).max(in_world_worker_cap())
+        let default = (logical / 3).clamp(2, 3).max(in_world_worker_cap());
+        if crate::host::is_intel_gpu() {
+            default.max(4)
+        } else {
+            default
+        }
     })
 }
 

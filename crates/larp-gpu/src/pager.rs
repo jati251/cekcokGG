@@ -166,9 +166,9 @@ pub fn install(title: Title, in_flight: fn(usize, usize) -> bool, budget: Option
     ASKED.store(budget.unwrap_or(0), Relaxed);
 }
 
-/// Lean category streaming target (1,400 MiB) for `Console::Handheld` (16 GB UMA)
+/// Lean category streaming target (960 MiB) for `Console::Handheld` (16 GB UMA)
 /// when `--stream-budget` is unset.
-const HANDHELD_CATEGORY_TARGET: u64 = 1_400 << 20;
+const HANDHELD_CATEGORY_TARGET: u64 = 960 << 20;
 
 /// The target for scaling streaming categories. Use the explicit target when
 /// present. Under `Console::Handheld`, cap to [`HANDHELD_CATEGORY_TARGET`]
@@ -2217,11 +2217,11 @@ mod tests {
     fn handheld_uses_lean_stream_category_target_and_honors_explicit_budget() {
         const MIB: u64 = 1 << 20;
         const GIB: u64 = 1 << 30;
-        // MSI Claw 16 GB UMA: 4,800 MiB process budget, ~7.6 GiB shared -> 1,400 MiB target.
-        assert_eq!(auto_category_target(0, 4_800 * MIB, 7_616 * MIB, true), 1_400 * MIB);
-        // Desktop testing --console handheld still targets 1,400 MiB.
-        assert_eq!(auto_category_target(0, 14 * GIB, 16 * GIB, true), 1_400 * MIB);
-        assert_eq!(auto_category_target(0, 0, 0, true), 1_400 * MIB);
+        // MSI Claw 16 GB UMA: 4,800 MiB process budget, ~7.6 GiB shared -> 960 MiB target.
+        assert_eq!(auto_category_target(0, 4_800 * MIB, 7_616 * MIB, true), 960 * MIB);
+        // Desktop testing --console handheld still targets 960 MiB.
+        assert_eq!(auto_category_target(0, 14 * GIB, 16 * GIB, true), 960 * MIB);
+        assert_eq!(auto_category_target(0, 0, 0, true), 960 * MIB);
         // Explicit --stream-budget always wins.
         assert_eq!(auto_category_target(2_048 * MIB, 4_800 * MIB, 7_616 * MIB, true), 2_048 * MIB);
         // Non-handheld behavior unchanged.
