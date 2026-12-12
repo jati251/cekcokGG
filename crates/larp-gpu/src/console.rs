@@ -196,7 +196,8 @@ pub fn parse_no_rt_lightweight(raw: Option<&str>, default_on: bool) -> bool {
     parse_turbo_env(raw).unwrap_or(default_on)
 }
 
-/// Zero-RT Super-Lightweight mode (`LARP_NO_RT_LIGHTWEIGHT=1`, opt-in on `main`):
+/// Zero-RT Super-Lightweight mode (`LARP_NO_RT_LIGHTWEIGHT`, default ON under `PcOptimized` and
+/// `Handheld`, opt-out via `LARP_NO_RT_LIGHTWEIGHT=0`):
 /// skips host BLAS/TLAS builds & sparse RT positions pool (~1 MiB RT VRAM instead of 240+ MiB)
 /// and substitutes 24 heavy RT compute shaders (Shadows, Reflections, ScreenProbes GI, Particle
 /// Collision) with zero-ray clean-miss compute shaders.
@@ -206,10 +207,18 @@ pub fn is_no_rt_lightweight() -> bool {
     let env_override = *NO_RT_ENV.get_or_init(|| {
         parse_turbo_env(std::env::var("LARP_NO_RT_LIGHTWEIGHT").ok().as_deref())
     });
-    let enabled = env_override.unwrap_or(false);
+    let default_on = is_pc_optimized() || is_handheld();
+    let enabled = env_override.unwrap_or(default_on);
     if enabled && !LOGGED.swap(true, Ordering::Relaxed) {
+        let via = if env_override == Some(true) {
+            "LARP_NO_RT_LIGHTWEIGHT"
+        } else if is_handheld() {
+            "handheld default"
+        } else {
+            "pc-optimized default"
+        };
         tracing::info!(
-            via = "LARP_NO_RT_LIGHTWEIGHT",
+            via,
             "console: Zero-RT Lightweight mode enabled (0-ray shadows/reflections/GI + BVH/TLAS skip, ~1 MiB RT VRAM)"
         );
     }

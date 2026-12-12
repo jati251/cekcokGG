@@ -126,15 +126,50 @@ pub(crate) fn for_kind(kind: u32) -> usize {
     if kind == 2 && !one() { COMPUTE } else { GRAPHICS }
 }
 
-/// `LARP_ONE_QUEUE=1`: the title's compute queues' submissions run on
-/// the graphics host queue too, in the order they are submitted, to tell
-/// whether a fault needs the two queues.
+/// Pure helper resolving single-queue submission (`LARP_ONE_QUEUE`):
+/// - explicit `LARP_ONE_QUEUE` (`1|on|true|yes` / `0|off|false|no`) wins;
+/// - explicit `LARP_ASYNC_COMPUTE=1|on|true|yes` forces two queues so async compute can run;
+/// - otherwise defaults to `true` on `PcOptimized` and `Handheld` (eliminating cross-queue
+///   fence waits and WDDM 3D-queue context switches between two `DIRECT` queues).
+pub(crate) fn resolve_one_queue(
+    raw_one_queue: Option<&str>,
+    raw_async_compute: Option<&str>,
+    pc_optimized: bool,
+    handheld: bool,
+) -> bool {
+    if let Some(v) = raw_one_queue.map(str::trim).filter(|s| !s.is_empty()) {
+        match v.to_ascii_lowercase().as_str() {
+            "1" | "on" | "true" | "yes" => return true,
+            "0" | "off" | "false" | "no" => return false,
+            _ => {}
+        }
+    }
+    if matches!(
+        raw_async_compute.map(str::trim),
+        Some("1" | "on" | "true" | "yes" | "ON" | "TRUE" | "YES")
+    ) {
+        return false;
+    }
+    pc_optimized || handheld
+}
+
+/// `LARP_ONE_QUEUE=1|0`: routes the title's compute queues onto the host graphics queue so
+/// cross-queue `ID3D12CommandQueue::Wait` stalls and WDDM 3D context switches are eliminated.
+/// Default ON under `Console::PcOptimized` and `Console::Handheld` (unless `LARP_ASYNC_COMPUTE=1`).
 fn one() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var_os("LARP_ONE_QUEUE").is_some_and(|v| v == "1");
+        let one_env = std::env::var("LARP_ONE_QUEUE").ok();
+        let async_env = std::env::var("LARP_ASYNC_COMPUTE").ok();
+        let on = resolve_one_queue(
+            one_env.as_deref(),
+            async_env.as_deref(),
+            crate::console::is_pc_optimized(),
+            crate::console::is_handheld(),
+        );
         if on {
-            tracing::info!("host queues: one (LARP_ONE_QUEUE=1); the title's compute queues' submissions run on the graphics host queue");
+            let via = if one_env.is_some() { "LARP_ONE_QUEUE=1" } else { "pc-optimized/handheld default" };
+            tracing::info!(via, "host queues: one (compute submissions run on the graphics host queue)");
         }
         on
     })
@@ -488,4 +523,26 @@ pub(crate) fn line(frames: f64) {
         u[GRAPHICS][2],
         u[COMPUTE][2],
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_one_queue;
+
+    #[test]
+    fn resolve_one_queue_defaults_on_for_pc_optimized_and_handheld() {
+        assert!(!resolve_one_queue(None, None, false, false));
+        assert!(resolve_one_queue(None, None, true, false));
+        assert!(resolve_one_queue(None, None, false, true));
+        assert!(resolve_one_queue(None, None, true, true));
+
+        // Explicit LARP_ONE_QUEUE wins.
+        assert!(!resolve_one_queue(Some("0"), None, true, true));
+        assert!(!resolve_one_queue(Some("off"), None, true, true));
+        assert!(resolve_one_queue(Some("1"), Some("1"), false, false));
+
+        // Explicit LARP_ASYNC_COMPUTE=1 disables default single-queue.
+        assert!(!resolve_one_queue(None, Some("1"), true, true));
+        assert!(!resolve_one_queue(None, Some("on"), true, false));
+    }
 }
