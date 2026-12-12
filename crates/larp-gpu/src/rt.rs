@@ -147,10 +147,18 @@ pub fn is_rt_lite() -> bool {
     let env_override = *RT_LITE_ENV.get_or_init(|| {
         parse_rt_lite_env(std::env::var("LARP_RT_LITE").ok().as_deref())
     });
-    let enabled = env_override.unwrap_or_else(crate::console::is_handheld);
+    let enabled = env_override.unwrap_or_else(|| {
+        crate::console::is_handheld()
+            || crate::console::is_ultra_light()
+            || crate::console::is_pascal_4gb()
+    });
     if enabled && !LOGGED.swap(true, Ordering::Relaxed) {
         let via = if env_override == Some(true) {
             "LARP_RT_LITE"
+        } else if crate::console::is_pascal_4gb() {
+            "pascal-4gb (auto)"
+        } else if crate::console::is_ultra_light() {
+            "ultra-light (auto)"
         } else {
             "Handheld (auto)"
         };

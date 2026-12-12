@@ -359,4 +359,30 @@ mod tests {
         assert!(!should_auto_promote_to_pascal(Console::PcOptimized, GTX_1050_TI, None));
         assert!(!should_auto_promote_to_pascal(Console::SeriesS, GTX_1050_TI, None));
     }
+
+    #[test]
+    fn negative_cases_zero_vram_and_forced_no_pascal_on_legacy_hw_stay_safe() {
+        // Broken/virtual adapter reporting 0 MiB VRAM + no DXR/Mesh must still
+        // safely engage hardware-missing fallbacks without panicking or dividing by zero.
+        let zero_vram_adapter = HostCapabilities {
+            raytracing_tier: 0,
+            mesh_shader_tier: 0,
+            vrs_tier: 0,
+            dedicated_vram_mb: 0,
+            uma: false,
+        };
+        assert!(!zero_vram_adapter.is_low_vram_discrete());
+        assert!(should_recommend_pascal_mode(zero_vram_adapter));
+        let flags = resolve_fallback_flags(zero_vram_adapter, false);
+        assert!(flags.zero_blas_mode, "missing DXR must still force zero_blas_mode");
+        assert!(flags.software_mesh_emulation, "missing Mesh Shaders must still force software emulation");
+        assert!(flags.software_stencil_vrs, "missing VRS Tier 2 must still force software stencil VRS");
+
+        // Even if user explicitly passes LARP_PASCAL_MODE=0 on GTX 1050 Ti, hardware
+        // capability guards still protect against DXR / Mesh / VRS crashes.
+        let forced_off = resolve_fallback_flags(GTX_1050_TI, false);
+        assert!(forced_off.zero_blas_mode);
+        assert!(forced_off.software_mesh_emulation);
+        assert!(forced_off.software_stencil_vrs);
+    }
 }
