@@ -159,7 +159,7 @@ pub fn run(opts: RunOptions<'_>) -> Result<()> {
     let settings_file = larp_hle::runtime::title().settings_file();
     crate::runtimes::ensure_before_run(&settings_file);
     // The settings file before the hooks that read it.
-    larp_hle::settings::load(settings_file.clone());
+    larp_hle::settings::load(settings_file);
     larp_loader::report_crashes();
     larp_loader::log_crashes_to(temp.with_file_name("crashes.log"));
     larp_hle::modules::kernel::report_host_aborts();

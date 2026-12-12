@@ -569,7 +569,7 @@ pub(super) fn record(
     record_textures(&list.list, &to_uav);
     // SAFETY: open command list, the ring's shader-visible heap & compiled root signature/PSO.
     unsafe {
-        list.list.SetDescriptorHeaps(&[Some(heap.clone())]);
+        list.list.SetDescriptorHeaps(&[Some(heap)]);
         list.list.SetComputeRootSignature(&made.root);
         list.list.SetPipelineState(&made.pso);
         list.list.SetComputeRoot32BitConstants(0, 16, words.as_ptr().cast(), 0);
