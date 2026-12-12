@@ -18,10 +18,20 @@ Packages a checkout with uncommitted changes to tracked files (test builds only)
 .PARAMETER NativeCpu
 Compiles cekcokgg.exe with -C target-cpu=native instead of -C target-cpu=x86-64-v3 so local
 builds target the host CPU's exact instruction set and scheduler (non-portable).
+.PARAMETER PgoGenerate
+Stage 1 of two-stage PGO: compiles cekcokgg.exe with -Cprofile-generate=<TargetDir>\pgo-data
+so running a gameplay session writes .profraw files for -PgoUse.
+.PARAMETER PgoUse
+Stage 2 of two-stage PGO: path to a merged .profdata file or a directory of .profraw files
+(automatically merged via llvm-profdata) used with -Cprofile-use=<profdata> + Fat LTO.
 .EXAMPLE
 .\scripts\build-release.ps1 -TargetDir F:\DevCaches\cekcokgg-fat
 .EXAMPLE
 .\scripts\build-release.ps1 -NativeCpu -AllowDirty
+.EXAMPLE
+.\scripts\build-release.ps1 -PgoGenerate -AllowDirty
+.EXAMPLE
+.\scripts\build-release.ps1 -PgoUse target\pgo-data -NativeCpu
 #>
 [CmdletBinding()]
 param(
@@ -29,6 +39,8 @@ param(
     [switch]$SkipBuild,
     [switch]$AllowDirty,
     [switch]$NativeCpu,
+    [switch]$PgoGenerate,
+    [string]$PgoUse,
     [switch]$Help
 )
 
@@ -36,6 +48,12 @@ $ErrorActionPreference = 'Stop'
 if ($Help) {
     Get-Help $PSCommandPath -Detailed
     return
+}
+if ($PgoGenerate -and $PgoUse) {
+    throw 'Specify either -PgoGenerate or -PgoUse, not both.'
+}
+if ($SkipBuild -and ($PgoGenerate -or $PgoUse)) {
+    throw '-PgoGenerate and -PgoUse cannot be combined with -SkipBuild.'
 }
 
 function Find-Dxc {
@@ -62,6 +80,45 @@ function Find-Dxc {
         Select-Object -First 1
     if ($command) { return $command.Source }
     throw 'DXC could not be found. Install the Windows or Vulkan SDK, or set DXC to dxc.exe.'
+}
+
+function Find-LlvmProfdata {
+    $command = Get-Command -Name llvm-profdata -CommandType Application -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if ($command) { return $command.Source }
+
+    $sysroot = (& rustc --print sysroot 2>$null)
+    if ($LASTEXITCODE -eq 0 -and $sysroot) {
+        $candidate = Join-Path $sysroot.Trim() 'lib\rustlib\x86_64-pc-windows-msvc\bin\llvm-profdata.exe'
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+    }
+    throw "llvm-profdata.exe not found. Install it with 'rustup component add llvm-tools-preview' or pass a merged .profdata file to -PgoUse."
+}
+
+function Resolve-PgoProfile([string]$ProfilePath) {
+    $resolved = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ProfilePath)
+    if (-not (Test-Path -LiteralPath $resolved)) {
+        throw "PGO profile path '$resolved' does not exist."
+    }
+    if (Test-Path -LiteralPath $resolved -PathType Container) {
+        $profraws = @(Get-ChildItem -LiteralPath $resolved -Filter '*.profraw' -File | Sort-Object Name)
+        $merged = Join-Path $resolved 'merged.profdata'
+        if ($profraws.Count -gt 0) {
+            $llvmProfdata = Find-LlvmProfdata
+            Write-Host "Merging $($profraws.Count) PGO .profraw file(s) into '$merged'..."
+            $profrawArgs = @($profraws | ForEach-Object { $_.FullName })
+            & $llvmProfdata merge -o $merged @profrawArgs
+            if ($LASTEXITCODE -ne 0) {
+                throw "llvm-profdata merge failed with exit code $LASTEXITCODE."
+            }
+            return $merged
+        }
+        if (Test-Path -LiteralPath $merged -PathType Leaf) {
+            return $merged
+        }
+        throw "No .profraw or merged.profdata files found in '$resolved'. Run a -PgoGenerate build first."
+    }
+    return $resolved
 }
 
 # The build IDs (`CEKCOKGG-BUILD-ID:<commit12>-<yyyyMMddHHmmss>;`) found in an executable's bytes.
@@ -173,11 +230,24 @@ if ($SkipBuild) {
 
     # cekcokgg.exe: fat LTO and one codegen unit; default x86-64-v3 for portable ZIPs,
     # or native microarchitecture when -NativeCpu is requested for local builds.
-    $rustFlags = if ($NativeCpu) { '-C target-cpu=native' } else { '-C target-cpu=x86-64-v3' }
+    # CARGO_ENCODED_RUSTFLAGS (0x1f-separated) preserves paths containing spaces for PGO flags.
+    $cpuFlag = if ($NativeCpu) { '-Ctarget-cpu=native' } else { '-Ctarget-cpu=x86-64-v3' }
+    $encodedFlags = @($cpuFlag)
+    if ($PgoGenerate) {
+        $pgoOut = Join-Path $TargetDir 'pgo-data'
+        New-Item -ItemType Directory -Path $pgoOut -Force | Out-Null
+        $encodedFlags += "-Cprofile-generate=$pgoOut"
+        Write-Host "PGO stage 1 (generate): instrumented build will write .profraw files to '$pgoOut'."
+    } elseif ($PgoUse) {
+        $profdata = Resolve-PgoProfile $PgoUse
+        $encodedFlags += "-Cprofile-use=$profdata"
+        $encodedFlags += '-Cllvm-args=-pgo-warn-missing-function'
+        Write-Host "PGO stage 2 (use): optimizing with Fat LTO + '$profdata'."
+    }
     Invoke-Build $repo @{
         DXC = $dxc
-        RUSTFLAGS = $rustFlags
-        CARGO_ENCODED_RUSTFLAGS = $null
+        RUSTFLAGS = $null
+        CARGO_ENCODED_RUSTFLAGS = ($encodedFlags -join [char]0x1f)
         CARGO_TARGET_DIR = $TargetDir
         CARGO_PROFILE_RELEASE_LTO = 'fat'
         CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '1'

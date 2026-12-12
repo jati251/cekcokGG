@@ -2580,6 +2580,36 @@ impl Had {
 /// again (`State::host_compute_lost`, `State::set_again`). A dword written
 /// alone into a block of constants leaves the block not known
 /// ([`Sent::forget`]).
+/// Parses `LARP_ROOT_ARG_SKIP=auto|1|0` (also accepting `on|off|true|false|yes|no`).
+/// Returns `Some(true)` / `Some(false)` for explicit overrides, or `None` for
+/// `auto`/unset so the active console profile decides.
+fn parse_root_arg_skip_env(raw: Option<&str>) -> Option<bool> {
+    match raw
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("1" | "on" | "true" | "yes") => Some(true),
+        Some("0" | "off" | "false" | "no") => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+fn root_arg_skip_for(raw: Option<&str>, pc_optimized: bool) -> bool {
+    parse_root_arg_skip_env(raw).unwrap_or(pc_optimized)
+}
+
+/// Whether graphics root-argument redundancy elimination is enabled for the
+/// current process (`LARP_ROOT_ARG_SKIP=auto|1|0`).
+#[inline]
+fn root_arg_skip() -> bool {
+    static ENV: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    let override_val = *ENV.get_or_init(|| parse_root_arg_skip_env(std::env::var("LARP_ROOT_ARG_SKIP").ok().as_deref()));
+    override_val.unwrap_or_else(crate::console::is_pc_optimized)
+}
+
 #[derive(Default)]
 struct Sent {
     had: [Vec<Had>; 2],
@@ -2590,6 +2620,13 @@ impl Sent {
     /// known.
     fn begin(&mut self, compute: bool) {
         self.had[usize::from(compute)].iter_mut().for_each(|h| h.kind = 0);
+    }
+
+    /// Invalidates both graphics and compute shadow slots (e.g. on list clear,
+    /// cut/replay, foreign pass, or descriptor heap switch).
+    fn invalidate_all(&mut self) {
+        self.begin(false);
+        self.begin(true);
     }
 
     fn forget(&mut self, compute: bool, param: u32) {
@@ -2607,6 +2644,48 @@ impl Sent {
         &mut had[param as usize]
     }
 
+    /// Checks and updates the shadow slot for a root view/table. Returns `true`
+    /// when the COM `Set*Root*` call must be emitted, or `false` when `skip` is
+    /// enabled and the exact same `(kind, value)` is already bound.
+    #[inline]
+    fn check_set(&mut self, compute: bool, param: u32, kind: Arg, value: u64, skip: bool) -> bool {
+        let had = self.at(compute, param);
+        if skip && (had.kind, had.value) == (kind as u8, value) {
+            return false;
+        }
+        (had.kind, had.value) = (kind as u8, value);
+        true
+    }
+
+    /// Checks and updates the shadow slot for a root 32-bit constants block.
+    /// Returns `None` when `skip` is enabled and all words match; otherwise
+    /// returns `Some((lo, end))` covering the half-open slice of words to emit.
+    #[inline]
+    fn check_constants(&mut self, compute: bool, param: u32, values: &[u32], skip: bool) -> Option<(usize, usize)> {
+        let had = self.at(compute, param);
+        if skip && had.kind == Arg::Constants as u8 {
+            let prev = had.words();
+            if prev.len() == values.len() {
+                let mut lo = 0usize;
+                while lo < values.len() && prev[lo] == values[lo] {
+                    lo += 1;
+                }
+                if lo == values.len() {
+                    return None;
+                }
+                let mut hi = values.len() - 1;
+                while hi > lo && prev[hi] == values[hi] {
+                    hi -= 1;
+                }
+                had.words_mut()[lo..=hi].copy_from_slice(&values[lo..=hi]);
+                return Some((lo, hi + 1));
+            }
+        }
+        had.kind = Arg::Constants as u8;
+        had.set_words(values);
+        Some((0, values.len()))
+    }
+
     /// Sets the view at address `value`, or the table at handle `value`, at
     /// root parameter `param`, unless the list has it there.
     ///
@@ -2618,12 +2697,11 @@ impl Sent {
     unsafe fn set(&mut self, list: &HostList, compute: bool, param: u32, kind: Arg, value: u64) {
         use crate::tablefill::{N, add};
         let table = kind == Arg::Table;
-        let had = self.at(compute, param);
-        if (had.kind, had.value) == (kind as u8, value) {
+        let skip = compute || root_arg_skip();
+        if !self.check_set(compute, param, kind, value, skip) {
             add(if table { N::RootTablesSame } else { N::RootViewsSame }, 1);
             return;
         }
-        (had.kind, had.value) = (kind as u8, value);
         add(if table { N::RootTables } else { N::RootViews }, 1);
         let l = &list.list;
         // SAFETY: the caller's.
@@ -2651,47 +2729,20 @@ impl Sent {
     #[inline]
     unsafe fn constants(&mut self, list: &HostList, compute: bool, param: u32, values: &[u32]) {
         use crate::tablefill::{N, add};
-        let had = self.at(compute, param);
-        if had.kind == Arg::Constants as u8 {
-            let prev = had.words();
-            if prev.len() == values.len() {
-                let mut lo = 0usize;
-                while lo < values.len() && prev[lo] == values[lo] {
-                    lo += 1;
-                }
-                if lo == values.len() {
-                    add(N::RootConstantsSame, 1);
-                    return;
-                }
-                let mut hi = values.len() - 1;
-                while hi > lo && prev[hi] == values[hi] {
-                    hi -= 1;
-                }
-                let span = (hi - lo + 1) as u32;
-                had.words_mut()[lo..=hi].copy_from_slice(&values[lo..=hi]);
-                add(N::RootConstants, 1);
-                let l = &list.list;
-                // SAFETY: the caller's; `lo..=hi` lies within `values`.
-                unsafe {
-                    if compute {
-                        l.SetComputeRoot32BitConstants(param, span, values.as_ptr().add(lo).cast(), lo as u32);
-                    } else {
-                        l.SetGraphicsRoot32BitConstants(param, span, values.as_ptr().add(lo).cast(), lo as u32);
-                    }
-                }
-                return;
-            }
-        }
-        had.kind = Arg::Constants as u8;
-        had.set_words(values);
+        let skip = compute || root_arg_skip();
+        let Some((lo, end)) = self.check_constants(compute, param, values, skip) else {
+            add(N::RootConstantsSame, 1);
+            return;
+        };
         add(N::RootConstants, 1);
-        let (l, count) = (&list.list, values.len() as u32);
-        // SAFETY: the caller's.
+        let span = (end - lo) as u32;
+        let l = &list.list;
+        // SAFETY: the caller's; `lo..end` lies within `values`.
         unsafe {
             if compute {
-                l.SetComputeRoot32BitConstants(param, count, values.as_ptr().cast(), 0);
+                l.SetComputeRoot32BitConstants(param, span, values.as_ptr().add(lo).cast(), lo as u32);
             } else {
-                l.SetGraphicsRoot32BitConstants(param, count, values.as_ptr().cast(), 0);
+                l.SetGraphicsRoot32BitConstants(param, span, values.as_ptr().add(lo).cast(), lo as u32);
             }
         }
     }
@@ -2769,7 +2820,7 @@ impl State {
             views,
             host_pipeline,
             host_roots,
-            sent: _,
+            sent,
             host_heaps,
             heap_tables,
             dynamic,
@@ -2852,6 +2903,7 @@ impl State {
         views.reuse();
         *host_pipeline = 0;
         *host_roots = [0; 2];
+        sent.invalidate_all();
         *host_heaps = [0; 2];
         *heap_tables = [(0, 0); 2];
         dynamic.reuse();
@@ -3483,6 +3535,7 @@ impl State {
     pub(crate) fn host_compute_lost(&mut self) {
         self.host_pipeline = 0;
         self.host_roots[1] = 0;
+        self.sent.begin(true);
     }
 
     /// `list` is a new host list that continues the title's list (it was
@@ -3515,6 +3568,7 @@ impl State {
         self.rect_indirect_cache = None;
         self.host_pipeline = 0;
         self.host_roots = [0; 2];
+        self.sent.invalidate_all();
         self.host_heaps = [0; 2];
         self.input_vertex = None;
         self.input_index = None;
@@ -4085,6 +4139,7 @@ impl State {
             unsafe { l.SetDescriptorHeaps(&heaps[..count]) };
             self.host_heaps = self.heaps;
             self.host_roots = [0; 2];
+            self.sent.invalidate_all();
         }
         let root = p.root.as_raw() as usize;
         if self.host_roots[usize::from(compute)] != root {
@@ -8044,6 +8099,7 @@ impl State {
             if ran_compute || checked {
                 self.host_pipeline = 0;
                 self.host_roots[1] = 0;
+                self.sent.begin(true);
             }
             (clamped, at, exec_kind, exec_stride)
         };
@@ -8980,6 +9036,77 @@ mod tests {
         assert_eq!(s.vrs_sri_epoch, 0);
         assert!(!s.topology_set);
         assert_eq!(s.topology, 0);
+    }
+
+    #[test]
+    fn root_arg_skip_env_and_profile_defaults() {
+        assert!(root_arg_skip_for(None, true));
+        assert!(!root_arg_skip_for(None, false));
+        assert!(root_arg_skip_for(Some("auto"), true));
+        assert!(!root_arg_skip_for(Some("auto"), false));
+        assert!(root_arg_skip_for(Some("1"), false));
+        assert!(root_arg_skip_for(Some("on"), false));
+        assert!(root_arg_skip_for(Some("TRUE"), false));
+        assert!(!root_arg_skip_for(Some("0"), true));
+        assert!(!root_arg_skip_for(Some("off"), true));
+        assert!(!root_arg_skip_for(Some("false"), true));
+    }
+
+    #[test]
+    fn root_arg_shadow_cache_hit_miss_and_partial_constants() {
+        let mut sent = Sent::default();
+        // First bind emits; identical repeat skips; changed value or kind emits.
+        assert!(sent.check_set(false, 0, Arg::Table, 0x1000, true));
+        assert!(!sent.check_set(false, 0, Arg::Table, 0x1000, true));
+        assert!(sent.check_set(false, 0, Arg::Table, 0x2000, true));
+        assert!(sent.check_set(false, 0, Arg::Cbv, 0x2000, true));
+        assert!(!sent.check_set(false, 0, Arg::Cbv, 0x2000, true));
+        assert!(sent.check_set(false, 1, Arg::Srv, 0x3000, true));
+        assert!(!sent.check_set(false, 1, Arg::Srv, 0x3000, true));
+        assert!(sent.check_set(false, 2, Arg::Uav, 0x4000, true));
+        assert!(!sent.check_set(false, 2, Arg::Uav, 0x4000, true));
+
+        // When skip is disabled (`LARP_ROOT_ARG_SKIP=0`), identical binds always emit.
+        assert!(sent.check_set(false, 0, Arg::Cbv, 0x2000, false));
+
+        // Constants: first bind emits full range, identical skips, partial change emits minimal span.
+        assert_eq!(sent.check_constants(false, 3, &[1, 2, 3, 4], true), Some((0, 4)));
+        assert_eq!(sent.check_constants(false, 3, &[1, 2, 3, 4], true), None);
+        assert_eq!(sent.check_constants(false, 3, &[1, 9, 3, 4], true), Some((1, 2)));
+        assert_eq!(sent.check_constants(false, 3, &[1, 9, 3, 4], true), None);
+        assert_eq!(sent.check_constants(false, 3, &[1, 9, 3, 4], false), Some((0, 4)));
+    }
+
+    #[test]
+    fn root_arg_shadow_cache_invalidates_on_clear_replay_root_change_and_foreign() {
+        let mut s = State::default();
+        // Populate graphics root slots and verify hit.
+        assert!(s.sent.check_set(false, 0, Arg::Table, 0xAAAA, true));
+        assert_eq!(s.sent.check_constants(false, 1, &[10, 20], true), Some((0, 2)));
+        assert!(!s.sent.check_set(false, 0, Arg::Table, 0xAAAA, true));
+        assert_eq!(s.sent.check_constants(false, 1, &[10, 20], true), None);
+
+        // Root signature change (`host_roots[0]` -> `sent.begin(false)`) invalidates graphics only.
+        assert!(s.sent.check_set(true, 0, Arg::Cbv, 0xBBBB, true));
+        s.sent.begin(false);
+        assert!(s.sent.check_set(false, 0, Arg::Table, 0xAAAA, true));
+        assert_eq!(s.sent.check_constants(false, 1, &[10, 20], true), Some((0, 2)));
+        assert!(!s.sent.check_set(true, 0, Arg::Cbv, 0xBBBB, true));
+
+        // List cut (`mark_replay_needed(false)`) invalidates both graphics and compute.
+        s.mark_replay_needed(false);
+        assert!(s.sent.check_set(false, 0, Arg::Table, 0xAAAA, true));
+        assert!(s.sent.check_set(true, 0, Arg::Cbv, 0xBBBB, true));
+
+        // Foreign pass (`mark_replay_needed(true)` / `after_foreign`) invalidates both.
+        s.mark_replay_needed(true);
+        assert!(s.sent.check_set(false, 0, Arg::Table, 0xAAAA, true));
+        assert!(s.sent.check_set(true, 0, Arg::Cbv, 0xBBBB, true));
+
+        // `State::clear()` invalidates both.
+        s.clear();
+        assert!(s.sent.check_set(false, 0, Arg::Table, 0xAAAA, true));
+        assert!(s.sent.check_set(true, 0, Arg::Cbv, 0xBBBB, true));
     }
 }
 

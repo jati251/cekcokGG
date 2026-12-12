@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased (v0.3.x)
+
+### CPU Frame-Prep, Root-Arg Shadowing & PGO Build Pipeline
+- **Graphics root-argument dirty cache / redundancy elimination (`crates/larp-gpu/src/draw.rs`, `LARP_ROOT_ARG_SKIP=auto|1|0`):** Controls redundant `SetGraphicsRoot*` COM call elimination (descriptor tables, root CBV/SRV/UAV GPU VAs, and minimal dirty-span 32-bit root constants) — default ON in `pc-optimized` and `handheld` (opt-out via `LARP_ROOT_ARG_SKIP=0|off`), with explicit shadow-cache invalidation on `clear()`, `mark_replay_needed()`, root signature changes (`host_roots[0]`), foreign passes (`after_foreign`), descriptor heap switches, and list cuts.
+- **Adaptive `sendprep` batch weight on `<= 8T` CPUs (`crates/larp-gpu/src/host/sendprep.rs`):** Raised default `min_weight` to `768` on `<= 8` logical CPUs (keeping `256` on `> 8` CPUs; overridable via `LARP_SEND_AS_PREPARED_MIN_WEIGHT`) so 4C/8T CPUs avoid unnecessary small-batch submission splits.
+- **Two-stage Fat LTO + PGO build workflow (`scripts/build-release.ps1`, `scripts/deploy-americas.ps1`):** Added `-PgoGenerate` (compiles instrumented binary with `-Cprofile-generate=<dir>`) and `-PgoUse <profdata|dir>` (auto-merges `.profraw` via `llvm-profdata` when given a directory, then compiles with `-Cprofile-use=<profdata>` + Fat LTO + `x86-64-v3`/`-NativeCpu`).
+
 ## 0.3.0 — Project MSI Claw (1080p Handheld / Intel Arc UMA), ChronoRT, VelocityVRS, cekcokGG UI Redesign & Auto-Runtimes
 
 > **cekcokGG v0.3.0** is a landmark release unlocking **1080p Handheld gameplay on Intel Arc 16 GB UMA devices (MSI Claw Core Ultra 5 135H)** alongside major AAA engine upgrades (**VelocityVRS**, **ChronoRT**, **Native Async Compute on 8+ core CPUs**, **Vectorized `Load4/Store4` Heap Scatter**, **Reflex Hardware FPS Cap**, **E-Core isolation**, **Exact `dx.viewIdState` + `PSV0`**), a **full cekcokGG Obsidian/Ember/Cyan UI redesign** (in-game overlay + Tauri Launcher), **F10 Resolution selection**, and **pre-flight automatic runtime downloading**.
