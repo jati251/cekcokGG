@@ -10,8 +10,10 @@
 //! - `foveated-aggressive` / `turbo`: tighter Tier-2 foveated Shading Rate Image
 //!   (`VRS++`: `1x1` center ellipse `<= 0.55`, `2x1`/`1x2` mid-ring `0.55..=0.76`,
 //!   `2x2` outer periphery `> 0.76`).
-//! - `auto` / unset: `foveated-aggressive` when `console::is_turbo()`, else
-//!   `foveated` when `console::is_pc_optimized()`, else `on`.
+//! - `auto` / unset: `foveated-aggressive` on handheld 720p, `off` on Intel Arc
+//!   or Pascal 4GB (SW-VRS), and `on` (native content-aware RAGE VRS, zero forced
+//!   2x2 edge blocks) on desktop GPUs. Forced foveation (`VRS+`/`VRS++`) remains
+//!   opt-in via `LARP_VRS=foveated` or `LARP_VRS=foveated-aggressive`.
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -381,11 +383,15 @@ pub fn mode() -> Mode {
                 // Intel Arc uses XeSS; Pascal GP107 lacks hardware VRS and routes
                 // foveated shading through software velocity-stencil VRS instead.
                 Mode::Off
-            } else if crate::console::is_turbo() {
+            } else if crate::console::is_handheld() {
+                // Handheld small 720p screens hide peripheral coarse shading well.
                 Mode::FoveatedAggressive
-            } else if crate::console::is_pc_optimized() {
-                Mode::Foveated
             } else {
+                // Native content-aware RAGE VRS only (`1x1` on high-contrast
+                // textures/lamps/cutscene edges; avoids visible 2x2/4x2 blocks
+                // on screen peripheries when paired with DLSS/FSR).
+                // Forced foveation remains opt-in via `LARP_VRS=foveated` or
+                // `LARP_VRS=foveated-aggressive`.
                 Mode::On
             }
         }

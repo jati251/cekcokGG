@@ -167,21 +167,21 @@ pub fn velocity_scale_relief(angular_vel_rad_s: f32, base_scale: f32, floor: f32
 }
 
 /// Parses `LARP_DRS` into an optional target base FPS (`20..=120`) for all profiles.
-/// Defaults to `30` FPS on `pascal-4gb`, `35` FPS on `handheld`, and `60` FPS on
-/// `ultra-light`; explicit `LARP_DRS` overrides always take precedence.
+/// Parses `LARP_DRS` into an optional target base FPS (`20..=120`).
+/// Defaults to `30` FPS on `pascal-4gb` and `35` FPS on `handheld`; desktop
+/// `ultra-light` respects the user's chosen upscaler mode by default (opt-in
+/// via `LARP_DRS=60`). Explicit `LARP_DRS` overrides always take precedence.
 pub fn parse_target_fps_for_profile(
     raw: Option<&str>,
     handheld: bool,
     pascal_4gb: bool,
-    ultra_light: bool,
+    _ultra_light: bool,
     _turbo: bool,
 ) -> Option<u32> {
     let default = if pascal_4gb {
         Some(crate::pascal::DEFAULT_TARGET_FPS)
     } else if handheld {
         Some(35)
-    } else if ultra_light {
-        Some(ULTRA_LIGHT_DEFAULT_TARGET_FPS)
     } else {
         None
     };
@@ -402,7 +402,7 @@ pub(crate) fn on_frame() {
 mod tests {
     use super::{
         Controller, DEFAULT_SCALE_FLOOR, PASCAL_4GB_SCALE_FLOOR, TIERS,
-        ULTRA_LIGHT_DEFAULT_TARGET_FPS, ULTRA_LIGHT_SCALE_FLOOR, VEL_RELIEF_DEADZONE_RAD_S,
+        ULTRA_LIGHT_SCALE_FLOOR, VEL_RELIEF_DEADZONE_RAD_S,
         VEL_RELIEF_SATURATION_RAD_S, parse_target_fps, parse_target_fps_for,
         parse_target_fps_for_profile, policy_for, velocity_scale_relief,
     };
@@ -429,14 +429,15 @@ mod tests {
 
     #[test]
     fn parse_target_fps_for_profile_covers_pascal_ultra_light_and_malformed_env() {
-        // Ultra-light defaults to 60 FPS; pascal-4gb defaults to 30 FPS and takes precedence.
+        // Desktop ultra-light respects the user's upscaler mode (None by default);
+        // pascal-4gb defaults to 30 FPS and takes precedence.
         assert_eq!(
             parse_target_fps_for_profile(None, false, false, true, true),
-            Some(ULTRA_LIGHT_DEFAULT_TARGET_FPS)
+            None
         );
         assert_eq!(
             parse_target_fps_for_profile(Some("auto"), false, false, true, true),
-            Some(ULTRA_LIGHT_DEFAULT_TARGET_FPS)
+            None
         );
         assert_eq!(
             parse_target_fps_for_profile(None, false, true, true, true),
@@ -472,7 +473,7 @@ mod tests {
             );
             assert_eq!(
                 parse_target_fps_for_profile(Some(bad), false, false, true, true),
-                Some(ULTRA_LIGHT_DEFAULT_TARGET_FPS),
+                None,
                 "ultra-light fallback failed for {bad:?}"
             );
             assert_eq!(
