@@ -178,16 +178,12 @@ const PASCAL_4GB_CATEGORY_TARGET: u64 = 768 << 20;
 /// (`768 MiB`). Under `Console::Handheld`, cap to [`HANDHELD_CATEGORY_TARGET`]
 /// (`960 MiB`). Otherwise, for an adapter under 10 GiB, use a third of the
 /// lesser of its effective memory and the current process budget, rounded to 64 KiB.
-/// Brutal streamed category cap (`1,280 MiB`) under `Console::UltraLight`.
-const ULTRA_LIGHT_CATEGORY_TARGET: u64 = 1_280 << 20;
-
 fn auto_category_target_for(
     asked: u64,
     process_budget: u64,
     physical: u64,
     handheld: bool,
     pascal_4gb: bool,
-    ultra_light: bool,
 ) -> u64 {
     if asked != 0 {
         return asked;
@@ -208,14 +204,6 @@ fn auto_category_target_for(
         };
         return cap & !0xFFFF;
     }
-    if ultra_light {
-        let cap = match (process_budget, physical) {
-            (0, 0) => ULTRA_LIGHT_CATEGORY_TARGET,
-            (p, 0) | (0, p) => (p / 3).min(ULTRA_LIGHT_CATEGORY_TARGET),
-            (p, ph) => (p.min(ph) / 3).min(ULTRA_LIGHT_CATEGORY_TARGET),
-        };
-        return cap & !0xFFFF;
-    }
     if physical == 0 || physical >= (10 << 30) {
         return 0;
     }
@@ -224,7 +212,7 @@ fn auto_category_target_for(
 
 #[cfg(test)]
 fn auto_category_target(asked: u64, process_budget: u64, physical: u64, handheld: bool) -> u64 {
-    auto_category_target_for(asked, process_budget, physical, handheld, false, false)
+    auto_category_target_for(asked, process_budget, physical, handheld, false)
 }
 
 /// The target the launch asked for (`larp run --stream-budget`) lowers
@@ -252,21 +240,18 @@ fn lower_categories() {
     let asked = ASKED.load(Relaxed) & !0xFFFF;
     let handheld = crate::console::is_handheld();
     let pascal_4gb = crate::console::is_pascal_4gb();
-    let ultra_light = false;
     let source = if asked != 0 {
         "--stream-budget"
     } else if pascal_4gb {
         "pascal-4gb 4 GB GDDR5 target"
     } else if handheld {
         "handheld 16 GB UMA target"
-    } else if ultra_light {
-        "ultra-light brutal RAM/VRAM diet target"
     } else {
         "auto for this card's memory"
     };
     let physical = crate::host::host().map_or(0, |h| h.adapter_memory());
     let process = crate::cardmem::figures().map_or(0, |f| f.budget);
-    let asked = auto_category_target_for(asked, process, physical, handheld, pascal_4gb, ultra_light);
+    let asked = auto_category_target_for(asked, process, physical, handheld, pascal_4gb);
     if asked == 0 {
         return;
     }
