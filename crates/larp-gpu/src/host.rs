@@ -1644,6 +1644,7 @@ static HOST_UMA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 static HOST_CACHE_COHERENT_UMA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static HOST_GPU_UPLOAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static HOST_INTEL_GPU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static HOST_AMD_GPU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Tripped if a `D3D12_HEAP_TYPE_GPU_UPLOAD` or UMA L0 upload allocation fails
 /// with a non-OOM driver error so we fall back permanently to standard upload.
 static GPU_UPLOAD_FALLBACK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1797,6 +1798,11 @@ pub fn is_intel_gpu() -> bool {
     HOST_INTEL_GPU.load(Ordering::Acquire)
 }
 
+/// Whether the host D3D12 adapter is an AMD Radeon GPU (`VendorId == 0x1002`).
+pub fn is_amd_gpu() -> bool {
+    HOST_AMD_GPU.load(Ordering::Acquire)
+}
+
 /// Effective physical adapter memory in bytes for streaming/budget heuristics.
 ///
 /// Discrete GPUs report their true VRAM size in `DedicatedVideoMemory`.
@@ -1892,6 +1898,7 @@ fn create() -> windows::core::Result<Host> {
         let adapter_desc = adapter.as_ref().and_then(|a| a.GetDesc1().ok());
         let vendor_id = adapter_desc.map_or(0, |d| d.VendorId);
         let nvidia = vendor_id == 0x10de;
+        let amd = vendor_id == 0x1002;
         let intel = vendor_id == 0x8086;
         let mut arch1 = D3D12_FEATURE_DATA_ARCHITECTURE1::default();
         let uma = device
@@ -1916,6 +1923,7 @@ fn create() -> windows::core::Result<Host> {
         HOST_CACHE_COHERENT_UMA.store(cache_coherent_uma, Ordering::Release);
         HOST_GPU_UPLOAD.store(gpu_upload_supported, Ordering::Release);
         HOST_INTEL_GPU.store(intel, Ordering::Release);
+        HOST_AMD_GPU.store(amd, Ordering::Release);
         let upload_mode = gpu_upload_mode();
         let upload_kind = resolve_upload_heap(upload_mode, gpu_upload_supported, uma, cache_coherent_uma);
         tracing::info!(

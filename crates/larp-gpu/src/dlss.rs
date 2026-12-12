@@ -177,15 +177,15 @@ fn resolve_upscaler(
     resolve_upscaler_for(asked, intel_or_handheld, false, dlss_ready, fsr_ready, xess_ready)
 }
 
-/// The upscaler asked for, as it can answer: the default is FSR 3.1 compute
-/// under `pascal-4gb`, else DLSS where it is ready, else XeSS (preferred on
-/// Intel Arc / Handheld) or FSR where ready, else the title's own; one asked
-/// that is not ready leaves the title's own ([`status`] says why).
+/// The upscaler asked for, as it can answer: the default is FSR 3.1/4
+/// under `pascal-4gb` or AMD Radeon GPUs, else DLSS where it is ready, else
+/// XeSS (preferred on Intel Arc / Handheld) or FSR where ready, else the
+/// title's own; one asked that is not ready leaves the title's own ([`status`] says why).
 fn asked_upscaler() -> u32 {
     resolve_upscaler_for(
         ASKED_UPSCALER.load(Relaxed),
         crate::host::is_intel_gpu() || crate::console::is_handheld(),
-        crate::console::is_pascal_4gb(),
+        crate::console::is_pascal_4gb() || crate::host::is_amd_gpu(),
         ready(DLSS),
         ready(FSR),
         ready(XESS),

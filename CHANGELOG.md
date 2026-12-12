@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.3 — Real Low-End / Balanced / High Engine Profiles & AMD Radeon Support
+
+- **Real engine profiles:** `performance_profile` (or `LARP_PROFILE`) now selects the actual engine console mode when `--console` is omitted: `low-end` -> Ultra-Light, `balanced` -> PC-Optimized, `high` -> Series X. High maxes all visual/RT settings; Balanced uses medium visuals + DLSS Balanced; Low-End trims draw distance, density, lighting/GI/shadows for FPS.
+- **AMD Radeon support:** detects `VendorId 0x1002`, auto-selects AMD FSR, skips NVIDIA DXCache trimmer, PC Setup reports AMD as supported.
+- **CI:** removed failing pnpm cache post-step from the release workflow.
+
 ## 0.4.2 â€” Audio Sync & Dropout Fix, Crisp Moving Asphalt & Ultra-Light Polish
 
 > **cekcokGG v0.4.2** fixes audio dropouts/desync under `LARP_AUDIO_LITE` and eliminates moving asphalt pixelation in `ultra-light` with **0% shader-cache invalidation**.

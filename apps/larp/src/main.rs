@@ -172,8 +172,9 @@ enum Command {
         #[arg(long)]
         execute: bool,
         /// The console model or profile the title sees (low-end / ultra-light [default], balanced / pc-optimized, high / series-x, handheld, pascal-4gb, series-s).
-        #[arg(long, value_enum, default_value_t = Console::UltraLight)]
-        console: Console,
+        /// When omitted, follows `LARP_PROFILE` / `performance_profile` in `settings.ini` (defaulting to `ultra-light`).
+        #[arg(long, value_enum)]
+        console: Option<Console>,
         /// Target in MB for lowering texture and geometry category budgets,
         /// relative to the console's streaming pool. The native total pool
         /// stays available for required loads. The title drops levels to fit
@@ -334,7 +335,7 @@ mod tests {
         let Command::Run { console, .. } = cli.command else {
             panic!("expected Run subcommand");
         };
-        assert_eq!(console, Console::PcOptimized);
+        assert_eq!(console, Some(Console::PcOptimized));
     }
 
     #[test]
@@ -344,7 +345,7 @@ mod tests {
         let Command::Run { console, .. } = cli.command else {
             panic!("expected Run subcommand");
         };
-        assert_eq!(console, Console::Handheld);
+        assert_eq!(console, Some(Console::Handheld));
     }
 
     #[test]
@@ -354,7 +355,7 @@ mod tests {
         let Command::Run { console, .. } = cli.command else {
             panic!("expected Run subcommand");
         };
-        assert_eq!(console, Console::Pascal4Gb);
+        assert_eq!(console, Some(Console::Pascal4Gb));
     }
 
     #[test]
@@ -364,7 +365,7 @@ mod tests {
         let Command::Run { console: default_console, .. } = default_cli.command else {
             panic!("expected Run subcommand");
         };
-        assert_eq!(default_console, Console::UltraLight);
+        assert_eq!(default_console, None);
 
         let explicit_cli =
             Cli::try_parse_from(["cekcokgg", "run", "game.exe", "--console", "ultra-light"])
@@ -372,7 +373,7 @@ mod tests {
         let Command::Run { console, .. } = explicit_cli.command else {
             panic!("expected Run subcommand");
         };
-        assert_eq!(console, Console::UltraLight);
+        assert_eq!(console, Some(Console::UltraLight));
 
         for (flag, expected) in [
             ("low-end", Console::UltraLight),
@@ -384,7 +385,7 @@ mod tests {
             let Command::Run { console, .. } = cli.command else {
                 panic!("expected Run subcommand");
             };
-            assert_eq!(console, expected);
+            assert_eq!(console, Some(expected));
         }
     }
 }

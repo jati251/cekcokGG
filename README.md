@@ -1,11 +1,11 @@
 ![cekcokGG Banner](assets/banner.png)
 
-# cekcokGG v0.4.2
+# cekcokGG v0.4.3
 
 > [!WARNING]
 > **Experimental Project:** `cekcokGG` is an experimental fork of **VODKA** (`larp`) built around **aggressive pass/feature cuts and brutal RAM/VRAM optimizations** (`ultra-light`, `pascal-4gb`, `handheld`, DXIL shedding, working-set trims, DSP bypasses, and emergency DRS). Expect occasional visual trade-offs, hardware-specific quirks, or instability compared to stock upstream builds — use `--console balanced` / `--console series-x` if you prefer conservative defaults.
 
-**cekcokGG** (`v0.4.2`) is a high-efficiency Windows x64 Xbox Series compatibility layer (forked from **VODKA** / `larp`) engineered for maximum frame rates, brutal RAM/VRAM efficiency, entry-level RTX & 4 GB non-DXR GPUs, Intel Arc 16 GB UMA handhelds, and flicker-free PC gameplay.
+**cekcokGG** (`v0.4.3`) is a high-efficiency Windows x64 Xbox Series compatibility layer (forked from **VODKA** / `larp`) engineered for maximum frame rates, brutal RAM/VRAM efficiency, entry-level RTX & 4 GB non-DXR GPUs, Intel Arc 16 GB UMA handhelds, and flicker-free PC gameplay.
 
 > **No game files included.** This repository and its release archives contain no original game files, game code, game assets, saves, caches, or proprietary SDK binaries. Supply your own copy of the Xbox Series title. This project is independent of the game's developer and publisher. Replacement HLSL shaders are written by hand or adapted from the layer's own translation output — see [`shaders/replace/README.md`](shaders/replace/README.md).
 
@@ -65,7 +65,8 @@ cekcokGG offers a unified 3-tier selector (**Low-End [Default]**, **Balanced**, 
 
 - **Windows 10 or 11 x64** and an **x86-64-v3 CPU** (AVX2).
 - **Direct3D 12 GPU & driver** with Shader Model 6.6 & Resource Binding Tier 3:
-  - **NVIDIA GeForce RTX 20/30/40/50** (full DLSS SR/RR/FG, Reflex, hardware RTGI/ChronoRT — recommended).
+  - **NVIDIA GeForce RTX 20/30/40/50** (full DLSS SR/RR/FG, Reflex, hardware RTGI/ChronoRT).
+  - **AMD Radeon RX 6000/7000/9000 & Ryzen Z1/Z2 APUs** (auto AMD FSR 3.1/4 + FSR Frame Generation).
   - **Intel Arc / Core Ultra UMA Handhelds** (supported via `--console handheld` with Intel XeSS).
   - **4 GB / Legacy GPUs** (experimental Zero-DXR path via `--console pascal-4gb`).
 - **Direct3D 12 Agility SDK 1.620.2** & optional upscaler/input DLLs beside `cekcokgg.exe` — auto-downloaded before launch via `cekcokgg.exe`, the GUI Launcher, or `scripts/get-runtimes.ps1` (opt-out with `LARP_NO_AUTO_RUNTIMES=1`).

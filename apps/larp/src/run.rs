@@ -9,7 +9,7 @@ pub struct RunOptions<'a> {
     pub unimplemented: Unimplemented,
     pub strict: bool,
     pub execute: bool,
-    pub console: Console,
+    pub console: Option<Console>,
     pub stream_budget: Option<u64>,
     pub card_budget: Option<u64>,
     pub title_args: &'a [String],
@@ -90,14 +90,11 @@ pub fn run(opts: RunOptions<'_>) -> Result<()> {
     let temp = cfg.data_subdir(&format!("{:08X}/temp", title.id))?;
     larp_hle::modules::files::mount_at('T', &temp);
     larp_hle::runtime::set_title(larp_hle::runtime::Title { storage, ..title });
-    let console = match console {
-        Console::SeriesX => larp_hle::console::Console::SeriesX,
-        Console::SeriesS => larp_hle::console::Console::SeriesS,
-        Console::PcOptimized => larp_hle::console::Console::PcOptimized,
-        Console::Handheld => larp_hle::console::Console::Handheld,
-        Console::Pascal4Gb => larp_hle::console::Console::Pascal4Gb,
-        Console::UltraLight => larp_hle::console::Console::UltraLight,
-    };
+    let console = resolve_console(
+        console,
+        std::env::var("LARP_PROFILE").ok().as_deref(),
+        &larp_hle::runtime::title().settings_file(),
+    );
     larp_hle::console::set(console);
     println!("console        {}", console.name());
     tracing::info!(profile = console.name(), "active console profile");
@@ -618,5 +615,104 @@ fn install_prompts(image: &larp_loader::LoadedImage, hash: &str) {
     match unsafe { larp_game::prompts::hook::install(image, b.key_prompts, styles, pick) } {
         Ok(()) => println!("prompts        {label}: hook placed"),
         Err(refused) => println!("prompts        {label}: {refused}"),
+    }
+}
+
+fn parse_profile_to_console(raw: &str) -> Option<larp_hle::console::Console> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "2" | "high" | "ultra" | "series-x" => Some(larp_hle::console::Console::SeriesX),
+        "1" | "balanced" | "med" | "medium" | "pc-optimized" => {
+            Some(larp_hle::console::Console::PcOptimized)
+        }
+        "0" | "low-end" | "lowend" | "low" | "ultra-light" | "potato" => {
+            Some(larp_hle::console::Console::UltraLight)
+        }
+        "handheld" => Some(larp_hle::console::Console::Handheld),
+        "pascal-4gb" => Some(larp_hle::console::Console::Pascal4Gb),
+        "series-s" => Some(larp_hle::console::Console::SeriesS),
+        _ => None,
+    }
+}
+
+fn read_ini_performance_profile(text: &str) -> Option<String> {
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with(';') || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once('=')
+            && k.trim().eq_ignore_ascii_case("performance_profile")
+        {
+            let val = v.trim();
+            if !val.eq_ignore_ascii_case("default") && !val.is_empty() {
+                return Some(val.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn resolve_console(
+    cli_console: Option<Console>,
+    env_profile: Option<&str>,
+    settings_path: &Path,
+) -> larp_hle::console::Console {
+    if let Some(c) = cli_console {
+        return match c {
+            Console::SeriesX => larp_hle::console::Console::SeriesX,
+            Console::SeriesS => larp_hle::console::Console::SeriesS,
+            Console::PcOptimized => larp_hle::console::Console::PcOptimized,
+            Console::Handheld => larp_hle::console::Console::Handheld,
+            Console::Pascal4Gb => larp_hle::console::Console::Pascal4Gb,
+            Console::UltraLight => larp_hle::console::Console::UltraLight,
+        };
+    }
+    if let Some(env_val) = env_profile.and_then(parse_profile_to_console) {
+        return env_val;
+    }
+    if let Ok(text) = std::fs::read_to_string(settings_path)
+        && let Some(ini_val) = read_ini_performance_profile(&text).and_then(|v| parse_profile_to_console(&v))
+    {
+        return ini_val;
+    }
+    larp_hle::console::Console::UltraLight
+}
+
+#[cfg(test)]
+mod console_profile_tests {
+    use super::*;
+
+    #[test]
+    fn settings_ini_performance_profile_maps_to_real_console_mode() {
+        assert_eq!(parse_profile_to_console("high"), Some(larp_hle::console::Console::SeriesX));
+        assert_eq!(parse_profile_to_console("balanced"), Some(larp_hle::console::Console::PcOptimized));
+        assert_eq!(parse_profile_to_console("low-end"), Some(larp_hle::console::Console::UltraLight));
+        assert_eq!(
+            read_ini_performance_profile("[picture]\n; comment\nperformance_profile = high\n").as_deref(),
+            Some("high")
+        );
+        assert_eq!(
+            read_ini_performance_profile("[picture]\nperformance_profile = default\n"),
+            None
+        );
+        // Explicit CLI --console always wins over env/ini.
+        assert_eq!(
+            resolve_console(Some(Console::SeriesS), Some("high"), Path::new("missing.ini")),
+            larp_hle::console::Console::SeriesS
+        );
+        // Env LARP_PROFILE resolves when CLI is omitted.
+        assert_eq!(
+            resolve_console(None, Some("high"), Path::new("missing.ini")),
+            larp_hle::console::Console::SeriesX
+        );
+        assert_eq!(
+            resolve_console(None, Some("balanced"), Path::new("missing.ini")),
+            larp_hle::console::Console::PcOptimized
+        );
+        // Default fallback is UltraLight (low-end).
+        assert_eq!(
+            resolve_console(None, None, Path::new("missing.ini")),
+            larp_hle::console::Console::UltraLight
+        );
     }
 }

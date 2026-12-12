@@ -399,11 +399,10 @@ fn check_gpu(facts: &Facts) -> Check {
         0x1002 => Check::new(
             "gpu",
             title,
-            Status::Warn,
-            format!("{vram}. cekcokGG is tuned and tested on NVIDIA and Intel Arc (Handheld 1080p); AMD cards often crash in the shader compiler. LarpCity has a separate AMD build."),
-        )
-        .fix("Open LarpCity releases", false, false),
-        _ => Check::new("gpu", title, Status::Warn, format!("{vram}. cekcokGG is tuned and tested on NVIDIA and Intel Arc (Handheld 1080p).")),
+            Status::Ok,
+            format!("{vram}. AMD Radeon GPU detected — use AMD FSR (FSR 3.1 / FSR 4) + FSR Frame Generation."),
+        ),
+        _ => Check::new("gpu", title, Status::Warn, format!("{vram}. cekcokGG supports NVIDIA RTX, AMD Radeon (FSR), and Intel Arc (XeSS).")),
     }
 }
 

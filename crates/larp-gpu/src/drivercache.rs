@@ -137,7 +137,7 @@ pub(crate) fn start() {
     static STARTED: Once = Once::new();
     STARTED.call_once(|| {
         let ram_trim = ram_trim_mode();
-        let cache_cfg = if crate::host::is_intel_gpu() {
+        let cache_cfg = if crate::host::is_intel_gpu() || crate::host::is_amd_gpu() {
             None
         } else {
             switch()

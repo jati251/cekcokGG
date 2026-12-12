@@ -528,20 +528,21 @@ const ULTRA_LIGHT_SOFT_DEFAULTS: &[(&str, &str)] = &[
     ("frame_generator", "dlss"),
     ("async_compute_enabled", "on"),
     ("vrs_enabled", "off"),
-    ("draw_scale", "100%"),
-    ("lod_scale", "0.75"),
-    ("grass_lod", "0.5"),
+    ("draw_scale", "85%"),
+    ("lod_scale", "0.5"),
+    ("grass_lod", "0.25"),
     ("small_cull_threshold", "2"),
-    ("crowd_density", "65%"),
-    ("traffic_density", "65%"),
+    ("max_tex_upgrades_per_frame", "2"),
+    ("crowd_density", "50%"),
+    ("traffic_density", "50%"),
     ("vehicle_hd_count", "1"),
     ("directional_screen_space_shadow_quality", "0"),
     ("world_height_shadow_quality", "0"),
-    ("lighting_quality", "medium"),
+    ("lighting_quality", "low"),
     ("volumetrics_quality", "low"),
     ("volumetrics_lighting_quality", "low"),
     ("volumetrics_raymarch_resolution_unclamped", "off"),
-    ("subsurface_scatter_quality", "medium"),
+    ("subsurface_scatter_quality", "low"),
     ("pom_quality", "low"),
     ("mirror_quality", "low"),
     ("alpha_transmission", "low"),
@@ -553,14 +554,14 @@ const ULTRA_LIGHT_SOFT_DEFAULTS: &[(&str, &str)] = &[
     ("tree_tessellation_enabled", "off"),
     ("water_tessellation_quality", "low"),
     ("water_lighting_quality", "low"),
-    ("ssro_sample_count", "2"),
+    ("ssro_sample_count", "1"),
     ("map_msaa", "off"),
     ("deepsurface_quality", "medium"),
     ("imposter_quality", "low"),
     ("decal_quality", "low"),
     ("particle_quality", "medium"),
-    ("directional_shadow_quality", "medium"),
-    ("shadow_soft_shadows", "medium"),
+    ("directional_shadow_quality", "low"),
+    ("shadow_soft_shadows", "low"),
     ("shadow_grass_shadows", "low"),
     ("shadow_long_shadows", "off"),
     ("shadow_particle_shadows", "off"),
@@ -577,18 +578,18 @@ const ULTRA_LIGHT_SOFT_DEFAULTS: &[(&str, &str)] = &[
     ("rt_lod_light_shadows", "off"),
     ("rt_dynamic_shadows", "on"),
     ("reflection_quality", "low"),
-    ("global_illumination_quality", "medium"),
+    ("global_illumination_quality", "low"),
     ("bvh_quality", "low"),
     ("water_reflection_ssr", "off"),
     ("water_reflection_res_x", "256"),
     ("water_reflection_res_y", "128"),
 ];
 
-/// Balanced soft defaults (`performance_profile = balanced` in `settings.ini`
-/// or F10 Picture tab): smooth 60+ FPS with crisp visuals & higher density.
+/// Balanced soft defaults (`performance_profile = balanced` -> `Console::PcOptimized`):
+/// smooth 60+ FPS with crisp medium visuals, balanced DLSS, and 75% world density.
 const BALANCED_SOFT_DEFAULTS: &[(&str, &str)] = &[
     ("upscaler", "dlss"),
-    ("upscaler_mode", "performance"),
+    ("upscaler_mode", "balanced"),
     ("upscaler_sharpening", "0.4"),
     ("frame_generator", "dlss"),
     ("async_compute_enabled", "on"),
@@ -599,18 +600,26 @@ const BALANCED_SOFT_DEFAULTS: &[(&str, &str)] = &[
     ("small_cull_threshold", "2"),
     ("crowd_density", "75%"),
     ("traffic_density", "75%"),
+    ("lighting_quality", "medium"),
+    ("global_illumination_quality", "medium"),
+    ("reflection_quality", "medium"),
     ("volumetrics_quality", "low"),
     ("volumetrics_lighting_quality", "low"),
     ("volumetrics_raymarch_resolution_unclamped", "off"),
+    ("directional_shadow_quality", "medium"),
+    ("shadow_soft_shadows", "medium"),
+    ("shadow_grass_shadows", "low"),
+    ("subsurface_scatter_quality", "medium"),
+    ("deepsurface_quality", "medium"),
+    ("particle_quality", "medium"),
+    ("tree_quality", "medium"),
     ("rt_lod_light_shadows", "off"),
     ("rt_dynamic_shadows", "on"),
-    ("reflection_quality", "low"),
-    ("global_illumination_quality", "medium"),
     ("motion_blur", "off"),
 ];
 
-/// High-fidelity soft defaults (`performance_profile = high` in `settings.ini`
-/// or F10 Picture tab): visual priority while keeping pc-optimized stability.
+/// High-fidelity soft defaults (`performance_profile = high` / Series X in
+/// `settings.ini` or F10 Picture tab): full Xbox Series X visual fidelity.
 const HIGH_SOFT_DEFAULTS: &[(&str, &str)] = &[
     ("upscaler", "dlss"),
     ("upscaler_mode", "quality"),
@@ -619,10 +628,35 @@ const HIGH_SOFT_DEFAULTS: &[(&str, &str)] = &[
     ("async_compute_enabled", "on"),
     ("vrs_enabled", "on"),
     ("draw_scale", "100%"),
-    ("lod_scale", "1.0"),
-    ("grass_lod", "0.8"),
+    ("lod_scale", "1"),
+    ("grass_lod", "1"),
     ("crowd_density", "100%"),
     ("traffic_density", "100%"),
+    ("lighting_quality", "high"),
+    ("global_illumination_quality", "high"),
+    ("reflection_quality", "high"),
+    ("volumetrics_quality", "high"),
+    ("volumetrics_lighting_quality", "high"),
+    ("directional_shadow_quality", "high"),
+    ("shadow_soft_shadows", "high"),
+    ("shadow_grass_shadows", "high"),
+    ("shadow_long_shadows", "on"),
+    ("subsurface_scatter_quality", "high"),
+    ("pom_quality", "high"),
+    ("mirror_quality", "high"),
+    ("hair_simulation_quality", "high"),
+    ("tree_quality", "high"),
+    ("tessellation", "high"),
+    ("tree_tessellation_enabled", "on"),
+    ("water_tessellation_quality", "high"),
+    ("water_lighting_quality", "high"),
+    ("water_reflection_ssr", "on"),
+    ("deepsurface_quality", "high"),
+    ("particle_quality", "high"),
+    ("rt_directional_shadows", "high"),
+    ("rt_local_shadows", "high"),
+    ("rt_dynamic_shadows", "on"),
+    ("bvh_quality", "high"),
 ];
 
 /// Keys actively taking effect from each soft-default layer (not overridden by
@@ -687,7 +721,10 @@ fn apply_soft_defaults(
             }
         }
     };
-    if (pc_optimized || turbo || handheld || ultra_light || pascal_4gb) && rage_tuning {
+    if profile_choice != 2
+        && (pc_optimized || turbo || handheld || ultra_light || pascal_4gb)
+        && rage_tuning
+    {
         apply_layer(PC_OPT_SOFT_DEFAULTS, &mut pc_opt_applied);
     }
     match profile_choice {
@@ -2457,7 +2494,9 @@ shadow_long_shadows = on
     fn performance_profile_switches_between_low_end_balanced_and_high() {
         let low = file::File::parse("performance_profile = low-end\n");
         let (opts_low, _) = build_opts_full(&low, Path::new("settings.ini"), |_| None, true, true, true, true, false, true, false);
-        assert_eq!(opt_by_key(&opts_low, "crowd_density").written(), Some(0.65));
+        assert_eq!(opt_by_key(&opts_low, "draw_scale").written(), Some(0.85));
+        assert_eq!(opt_by_key(&opts_low, "crowd_density").written(), Some(0.5));
+        assert_eq!(opt_by_key(&opts_low, "global_illumination_quality").written(), Some(0.0));
         assert_eq!(opt_by_key(&opts_low, "upscaler_sharpening").written(), Some(0.3));
 
         let bal = file::File::parse("performance_profile = balanced\n");
@@ -2470,6 +2509,7 @@ shadow_long_shadows = on
         let (opts_high, _) = build_opts_full(&high, Path::new("settings.ini"), |_| None, true, true, true, true, false, true, false);
         assert_eq!(opt_by_key(&opts_high, "draw_scale").written(), Some(1.0));
         assert_eq!(opt_by_key(&opts_high, "crowd_density").written(), Some(1.0));
+        assert_eq!(opt_by_key(&opts_high, "global_illumination_quality").written(), Some(2.0));
         assert_eq!(opt_by_key(&opts_high, "upscaler_mode").written(), Some(2.0 / 3.0));
         assert_eq!(opt_by_key(&opts_high, "upscaler_sharpening").written(), Some(0.2));
     }
