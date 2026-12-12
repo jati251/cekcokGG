@@ -17,13 +17,17 @@ jobs:
   build-windows:
     name: Build & Publish Windows x64 Release
     runs-on: windows-latest
+    env:
+      RUSTUP_TOOLCHAIN: stable
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
 
       - name: Setup Rust cache
         uses: Swatinem/rust-cache@v2
