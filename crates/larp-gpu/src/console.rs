@@ -255,13 +255,11 @@ pub fn is_chrono_rt() -> bool {
         parse_turbo_env(std::env::var("LARP_CHRONO_RT").ok().as_deref())
     });
     let enabled = env_override.unwrap_or_else(|| {
-        (is_handheld() || is_ultra_light()) && !is_no_rt_lightweight()
+        is_handheld() && !is_no_rt_lightweight()
     });
     if enabled && !LOGGED.swap(true, Ordering::Relaxed) {
         let via = if env_override == Some(true) {
             "LARP_CHRONO_RT"
-        } else if is_ultra_light() {
-            "ultra-light default (90 m ChronoRTGI)"
         } else {
             "handheld default"
         };
