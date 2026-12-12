@@ -95,7 +95,9 @@ fn mode() -> &'static Mode {
     static MODE: OnceLock<Mode> = OnceLock::new();
     MODE.get_or_init(|| {
         let raw = std::env::var("LARP_COMPUTE_THROTTLE").ok();
-        let default_on = crate::console::is_turbo() || crate::console::is_handheld();
+        let default_on = crate::console::is_turbo()
+            || crate::console::is_handheld()
+            || crate::console::is_pascal_4gb();
         let m = parse_mode(raw.as_deref(), default_on);
         match &m {
             Mode::DefaultVolumetrics => tracing::info!(

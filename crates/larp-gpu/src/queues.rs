@@ -90,6 +90,10 @@ pub(crate) const COMPUTE: usize = 1;
 pub(crate) fn async_compute() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
+        if crate::pascal::single_queue_pascal_mode() {
+            tracing::info!("host queues: async compute disabled in pascal-4gb single-queue mode");
+            return false;
+        }
         let on = !one()
             && matches!(
                 std::env::var("LARP_ASYNC_COMPUTE").ok().as_deref().map(str::trim),
@@ -128,14 +132,19 @@ pub(crate) fn for_kind(kind: u32) -> usize {
 
 /// Pure helper resolving single-queue submission (`LARP_ONE_QUEUE`):
 /// - explicit `LARP_ONE_QUEUE` (`1|on|true|yes` / `0|off|false|no`) wins;
-/// - explicit `LARP_ASYNC_COMPUTE=1|on|true|yes` forces two queues so async compute can run;
-/// - otherwise defaults to `true` on `PcOptimized` and `Handheld` (eliminating cross-queue
-///   fence waits and WDDM 3D-queue context switches between two `DIRECT` queues).
-pub(crate) fn resolve_one_queue(
+/// - in `pascal_4gb` mode, always folds into a single Direct Queue (eliminating
+///   Pascal GP107 async-compute preemption stalls);
+/// - in `ultra_light` mode (RTX 20/30/40), keeps Async Compute / dual-queue
+///   submission enabled unless `LARP_ONE_QUEUE=1` is set;
+/// - explicit `LARP_ASYNC_COMPUTE=1|on|true|yes` forces two queues outside `pascal_4gb`;
+/// - otherwise defaults to `true` on `PcOptimized` and `Handheld`.
+pub(crate) fn resolve_one_queue_for(
     raw_one_queue: Option<&str>,
     raw_async_compute: Option<&str>,
     pc_optimized: bool,
     handheld: bool,
+    pascal_4gb: bool,
+    ultra_light: bool,
 ) -> bool {
     if let Some(v) = raw_one_queue.map(str::trim).filter(|s| !s.is_empty()) {
         match v.to_ascii_lowercase().as_str() {
@@ -143,6 +152,12 @@ pub(crate) fn resolve_one_queue(
             "0" | "off" | "false" | "no" => return false,
             _ => {}
         }
+    }
+    if pascal_4gb {
+        return true;
+    }
+    if ultra_light {
+        return false;
     }
     if matches!(
         raw_async_compute.map(str::trim),
@@ -153,22 +168,44 @@ pub(crate) fn resolve_one_queue(
     pc_optimized || handheld
 }
 
+/// Backwards-compatible wrapper over [`resolve_one_queue_for`] (`pascal_4gb = false, ultra_light = false`).
+#[cfg(test)]
+pub(crate) fn resolve_one_queue(
+    raw_one_queue: Option<&str>,
+    raw_async_compute: Option<&str>,
+    pc_optimized: bool,
+    handheld: bool,
+) -> bool {
+    resolve_one_queue_for(raw_one_queue, raw_async_compute, pc_optimized, handheld, false, false)
+}
+
 /// `LARP_ONE_QUEUE=1|0`: routes the title's compute queues onto the host graphics queue so
 /// cross-queue `ID3D12CommandQueue::Wait` stalls and WDDM 3D context switches are eliminated.
-/// Default ON under `Console::PcOptimized` and `Console::Handheld` (unless `LARP_ASYNC_COMPUTE=1`).
+/// Default ON under `Console::PcOptimized`, `Console::Handheld`, and `Console::Pascal4Gb`;
+/// default OFF under `Console::UltraLight` so RTX 20/30/40 keep Async Compute enabled.
 fn one() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
         let one_env = std::env::var("LARP_ONE_QUEUE").ok();
         let async_env = std::env::var("LARP_ASYNC_COMPUTE").ok();
-        let on = resolve_one_queue(
+        let pascal_4gb = crate::pascal::single_queue_pascal_mode();
+        let ultra_light = crate::console::is_ultra_light() && !pascal_4gb;
+        let on = resolve_one_queue_for(
             one_env.as_deref(),
             async_env.as_deref(),
             crate::console::is_pc_optimized(),
             crate::console::is_handheld(),
+            pascal_4gb,
+            ultra_light,
         );
         if on {
-            let via = if one_env.is_some() { "LARP_ONE_QUEUE=1" } else { "pc-optimized/handheld default" };
+            let via = if one_env.is_some() {
+                "LARP_ONE_QUEUE=1"
+            } else if pascal_4gb {
+                "pascal-4gb single-queue mode"
+            } else {
+                "pc-optimized/handheld default"
+            };
             tracing::info!(via, "host queues: one (compute submissions run on the graphics host queue)");
         }
         on
@@ -527,7 +564,7 @@ pub(crate) fn line(frames: f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_one_queue;
+    use super::{resolve_one_queue, resolve_one_queue_for};
 
     #[test]
     fn resolve_one_queue_defaults_on_for_pc_optimized_and_handheld() {
@@ -544,5 +581,16 @@ mod tests {
         // Explicit LARP_ASYNC_COMPUTE=1 disables default single-queue.
         assert!(!resolve_one_queue(None, Some("1"), true, true));
         assert!(!resolve_one_queue(None, Some("on"), true, false));
+    }
+
+    #[test]
+    fn pascal_4gb_forces_single_direct_queue_even_with_async_compute_env() {
+        assert!(resolve_one_queue_for(None, None, true, false, true, false));
+        assert!(resolve_one_queue_for(None, Some("1"), true, false, true, false));
+        // Explicit LARP_ONE_QUEUE=0 still allows debugging override.
+        assert!(!resolve_one_queue_for(Some("0"), None, true, false, true, false));
+        // Ultra-Light (RTX 20/30/40) keeps Async Compute enabled (dual queue) by default.
+        assert!(!resolve_one_queue_for(None, None, true, false, false, true));
+        assert!(resolve_one_queue_for(Some("1"), None, true, false, false, true));
     }
 }

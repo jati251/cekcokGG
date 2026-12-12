@@ -120,6 +120,9 @@ pub struct EnvSnapshot {
     /// `--console handheld` (or `LARP_HANDHELD=1`): Intel Arc / MSI Claw defaults
     /// to the XeSS upscaler and XeSS frame generation stack instead of NVIDIA's.
     pub handheld: bool,
+    /// `--console pascal-4gb` (or `LARP_PASCAL_MODE=1`): Pascal 4 GB GPUs
+    /// (GTX 1050 Ti) lack Tensor Cores / OFA and default to FSR 3.1 compute.
+    pub pascal_4gb: bool,
 }
 
 impl EnvSnapshot {
@@ -146,6 +149,7 @@ impl EnvSnapshot {
             fsr_path: get("LARP_FSR_PATH"),
             xess_path: get("LARP_XESS_PATH"),
             handheld: larp_gpu::console::is_handheld(),
+            pascal_4gb: larp_gpu::console::is_pascal_4gb(),
         }
     }
 }
@@ -263,6 +267,9 @@ pub fn required_components(settings: &SettingsSnapshot, env: &EnvSnapshot) -> Ve
     let xess_fg_on = xess_fg_env_active(env.xess_fg.as_deref());
     let upscaler_off = matches!(upscaler.as_deref(), Some("off" | "0"));
     let explicit_dlss = matches!(upscaler.as_deref(), Some("dlss" | "1"));
+    let prefer_fsr = env.pascal_4gb
+        || matches!(upscaler.as_deref(), Some("fsr" | "2"))
+        || matches!(fg_backend.as_deref(), Some("fsr" | "2"));
     let prefer_xess = env.handheld
         || matches!(upscaler.as_deref(), Some("xess" | "3"))
         || matches!(fg_backend.as_deref(), Some("xess" | "3"))
@@ -273,6 +280,7 @@ pub fn required_components(settings: &SettingsSnapshot, env: &EnvSnapshot) -> Ve
         Some("fsr" | "2") => mark(Component::Fsr),
         Some("xess" | "3") => mark(Component::XeSs),
         Some("dlss" | "1") => mark(Component::Dlss),
+        None if env.pascal_4gb => mark(Component::Fsr),
         None if prefer_xess => mark(Component::XeSs),
         None | Some(_) => mark(Component::Dlss),
     }
@@ -314,6 +322,8 @@ pub fn required_components(settings: &SettingsSnapshot, env: &EnvSnapshot) -> Ve
         }
         Some("fsr" | "2") => mark(Component::Fsr),
         Some("xess" | "3") => mark(Component::XeSs),
+        // Pascal 4GB defaults to FSR 3.1 compute (never NVIDIA Streamline / MFG).
+        None if prefer_fsr && env.pascal_4gb && !upscaler_off && !explicit_dlss => mark(Component::Fsr),
         // Handheld / XeSS stacks generate frames with XeSS-FG + XeLL by
         // default, never NVIDIA Streamline / MFG-Unlocker.
         None if prefer_xess && !upscaler_off && !explicit_dlss => mark(Component::XeSs),
@@ -501,8 +511,8 @@ fn present_env_bindings(exe_dir: &Path, env: &EnvSnapshot) -> Vec<(&'static str,
                 }
             }
             Component::Mfg => {
-                // Never auto-inject NVIDIA MFG-Unlocker in Handheld (Intel Arc / UMA) mode.
-                if !env.handheld && env.mfg_unlocker.is_none() {
+                // Never auto-inject NVIDIA MFG-Unlocker in Handheld or Pascal 4GB mode.
+                if !env.handheld && !env.pascal_4gb && env.mfg_unlocker.is_none() {
                     bindings.push(("LARP_MFG_UNLOCKER", dir.join("MFGUnlocker.dll")));
                 }
             }
