@@ -527,8 +527,8 @@ const ULTRA_LIGHT_SOFT_DEFAULTS: &[(&str, &str)] = &[
     ("upscaler_sharpening", "0.3"),
     ("frame_generator", "dlss"),
     ("async_compute_enabled", "on"),
-    ("vrs_enabled", "on"),
-    ("draw_scale", "85%"),
+    ("vrs_enabled", "off"),
+    ("draw_scale", "100%"),
     ("lod_scale", "0.75"),
     ("grass_lod", "0.5"),
     ("small_cull_threshold", "2"),
@@ -555,7 +555,7 @@ const ULTRA_LIGHT_SOFT_DEFAULTS: &[(&str, &str)] = &[
     ("water_lighting_quality", "low"),
     ("ssro_sample_count", "2"),
     ("map_msaa", "off"),
-    ("deepsurface_quality", "low"),
+    ("deepsurface_quality", "medium"),
     ("imposter_quality", "low"),
     ("decal_quality", "low"),
     ("particle_quality", "medium"),
@@ -2444,7 +2444,7 @@ shadow_long_shadows = on
         assert!(applied.pascal_4gb.is_empty());
         assert_eq!(opt_by_key(&opts, "upscaler").written(), Some(1.0)); // dlss
         assert_eq!(opt_by_key(&opts, "frame_generator").written(), Some(1.0)); // dlss (MFG)
-        assert_eq!(opt_by_key(&opts, "vrs_enabled").written(), Some(1.0)); // HW VRS++ ON
+        assert_eq!(opt_by_key(&opts, "vrs_enabled").written(), Some(0.0)); // VRS OFF on ultra-light (prevents moving asphalt pixelation)
         assert_eq!(opt_by_key(&opts, "async_compute_enabled").written(), Some(1.0)); // Async Compute ON
         assert_eq!(opt_by_key(&opts, "motion_blur").written(), Some(0.0));
         assert_eq!(opt_by_key(&opts, "depth_of_field").written(), Some(0.0));

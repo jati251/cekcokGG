@@ -10,10 +10,12 @@
 //! - `foveated-aggressive` / `turbo`: tighter Tier-2 foveated Shading Rate Image
 //!   (`VRS++`: `1x1` center ellipse `<= 0.55`, `2x1`/`1x2` mid-ring `0.55..=0.76`,
 //!   `2x2` outer periphery `> 0.76`).
-//! - `auto` / unset: `foveated-aggressive` on handheld 720p, `off` on Intel Arc
-//!   or Pascal 4GB (SW-VRS), and `on` (native content-aware RAGE VRS, zero forced
-//!   2x2 edge blocks) on desktop GPUs. Forced foveation (`VRS+`/`VRS++`) remains
-//!   opt-in via `LARP_VRS=foveated` or `LARP_VRS=foveated-aggressive`.
+//! - `auto` / unset: `foveated-aggressive` on handheld 720p, `off` on Intel Arc,
+//!   Pascal 4GB (SW-VRS), or `ultra-light` (prevents `2x2`/`4x2` coarse blocks on
+//!   moving asphalt when paired with DLSS Performance + `draw_scale`), and `on`
+//!   (native content-aware RAGE VRS) on other desktop GPUs. Forced foveation
+//!   (`VRS+`/`VRS++`) remains opt-in via `LARP_VRS=foveated` or
+//!   `LARP_VRS=foveated-aggressive`.
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -379,9 +381,15 @@ pub fn mode() -> Mode {
         Asked::Foveated => Mode::Foveated,
         Asked::FoveatedAggressive => Mode::FoveatedAggressive,
         Asked::Auto => {
-            if crate::host::is_intel_gpu() || crate::console::is_pascal_4gb() {
+            if crate::host::is_intel_gpu()
+                || crate::console::is_pascal_4gb()
+                || crate::console::is_ultra_light()
+            {
                 // Intel Arc uses XeSS; Pascal GP107 lacks hardware VRS and routes
-                // foveated shading through software velocity-stencil VRS instead.
+                // foveated shading through software velocity-stencil VRS instead;
+                // ultra-light pairs DLSS Performance with 85% draw_scale where
+                // RAGE's motion-based 2x2/4x2 VRS produces pixelated blocks on
+                // moving asphalt. Explicit `LARP_VRS=on|foveated` still overrides.
                 Mode::Off
             } else if crate::console::is_handheld() {
                 // Handheld small 720p screens hide peripheral coarse shading well.
