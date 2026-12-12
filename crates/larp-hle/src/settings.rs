@@ -558,7 +558,9 @@ const ULTRA_LIGHT_SOFT_DEFAULTS: &[(&str, &str)] = &[
     ("deepsurface_quality", "low"),
     ("imposter_quality", "low"),
     ("decal_quality", "low"),
-    ("particle_quality", "low"),
+    ("particle_quality", "medium"),
+    ("directional_shadow_quality", "medium"),
+    ("shadow_soft_shadows", "medium"),
     ("shadow_grass_shadows", "low"),
     ("shadow_long_shadows", "off"),
     ("shadow_particle_shadows", "off"),
@@ -573,7 +575,7 @@ const ULTRA_LIGHT_SOFT_DEFAULTS: &[(&str, &str)] = &[
     ("rt_directional_shadows", "low"),
     ("rt_local_shadows", "low"),
     ("rt_lod_light_shadows", "off"),
-    ("rt_dynamic_shadows", "off"),
+    ("rt_dynamic_shadows", "on"),
     ("reflection_quality", "low"),
     ("global_illumination_quality", "low"),
     ("bvh_quality", "low"),
@@ -2447,7 +2449,7 @@ shadow_long_shadows = on
         assert_eq!(opt_by_key(&opts, "motion_blur").written(), Some(0.0));
         assert_eq!(opt_by_key(&opts, "depth_of_field").written(), Some(0.0));
         assert_eq!(opt_by_key(&opts, "rt_lod_light_shadows").written(), Some(0.0));
-        assert_eq!(opt_by_key(&opts, "rt_dynamic_shadows").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "rt_dynamic_shadows").written(), Some(1.0));
         assert_eq!(opt_by_key(&opts, "volumetrics_quality").written(), Some(0.0));
     }
 
