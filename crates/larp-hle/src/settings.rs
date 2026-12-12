@@ -441,6 +441,7 @@ const PASCAL_4GB_SOFT_DEFAULTS: &[(&str, &str)] = &[
     ("resolution", "1280x720"),
     ("upscaler", "fsr"),
     ("upscaler_mode", "performance"),
+    ("upscaler_sharpening", "0.7"),
     ("frame_rate", "30"),
     ("frame_generator", "fsr"),
     ("frame_generation", "off"),
@@ -515,6 +516,7 @@ const PASCAL_4GB_SOFT_DEFAULTS: &[(&str, &str)] = &[
 const ULTRA_LIGHT_SOFT_DEFAULTS: &[(&str, &str)] = &[
     ("upscaler", "dlss"),
     ("upscaler_mode", "performance"),
+    ("upscaler_sharpening", "0.6"),
     ("frame_generator", "dlss"),
     ("async_compute_enabled", "on"),
     ("vrs_enabled", "on"),
