@@ -1,12 +1,19 @@
 ![cekcokGG Banner](assets/banner.png)
 
-# cekcokGG v0.4.0
+# cekcokGG v0.4.1
 
-**cekcokGG** (`v0.4.0`) is a high-efficiency Windows x64 Xbox Series compatibility layer (forked from **VODKA** / `larp`) engineered for maximum frame rates, brutal RAM/VRAM efficiency, entry-level RTX & 4 GB non-DXR GPUs, Intel Arc 16 GB UMA handhelds, and flicker-free PC gameplay.
+**cekcokGG** (`v0.4.1`) is a high-efficiency Windows x64 Xbox Series compatibility layer (forked from **VODKA** / `larp`) engineered for maximum frame rates, brutal RAM/VRAM efficiency, entry-level RTX & 4 GB non-DXR GPUs, Intel Arc 16 GB UMA handhelds, and flicker-free PC gameplay.
 
 > **No game files included.** This repository and its release archives contain no original game files, game code, game assets, saves, caches, or proprietary SDK binaries. Supply your own copy of the Xbox Series title. This project is independent of the game's developer and publisher. Replacement HLSL shaders are written by hand or adapted from the layer's own translation output — see [`shaders/replace/README.md`](shaders/replace/README.md).
 
-## What's New in v0.4.0
+## What's New in v0.4.1
+
+- **Aiming / Zoom Anti-Stutter (`dstorage/inflate_cache.rs`):** 16-shard CLOCK zlib inflate cache reuses recently decoded texture payloads to eliminate recurring aiming/zoom frame spikes while keeping cekcokGG's DirectStorage RAM diet intact.
+- **GPU Barrier Merge & Scoped RT UAV Barriers (`barriers.rs`, `rt.rs`):** OceanDrive global barrier merging (`LARP_BARRIER_MERGE`), scoped per-resource RT UAV barriers, `#2004` meshlet/BLAS NaN sanitization, and `#5484` deduped `rt::copied` barriers.
+- **Post-Warmup DXIL Shedding & Low-RAM Pipeline Saves (`pipeline*.rs`):** Releases unneeded translated DXIL buffers after warmup (`LARP_SHED_DXIL=1`), streams pipeline cache files with 1 MiB buffers, and unlocks responsive first-menu input during startup compilation.
+- **Fat LTO, Mimalloc Tuning, Thread Scheduling & DLSS Polish:** Default `lto = "fat"` release profile, Windows `mimalloc` purge/on-demand commit tuning, `ABOVE_NORMAL` relay priority (no MMCSS inversion), `heapfeed` spin backoff, `LARP_DLSS_KEEP_SR` (smooth RR↔SR cutscene switches), VRAM reclaim on mode change, and 16-pixel reflection tile alignment.
+
+### Highlights from v0.4.0
 
 - **Ultra-Light RAGE 9 Diet (New Default Profile — `--console ultra-light`):** Combines flicker-free **RTGI-Only + ChronoRT (`120 m` RTGI / `250 m` lean reflections)**, brutal RAM/VRAM cuts (`8/16 MiB` texheap blocks, `0/32 MiB` arena keep, `5 GB` VRAM cap, `0-byte` dropped-mip cache, continuous 30s DXCache trim), DX12 `SetResidencyPriority`, `LARP_AUDIO_LITE` convolution DSP bypass, Smart Hot-Set precompile (`LARP_HOT_PIPELINES=1`), crisp AMD RCAS sharpening (`0.6`), and **15 FPS Emergency DRS Rescue**.
 - **PascalForge 4 GB / Zero-DXR (`--console pascal-4gb`):** 7 dedicated modular crates (`pascal-vram`, `pascal-mesh`, `pascal-gi`, `pascal-vrs-sw`, `pascal-scheduler`, `pascal-fg-offload`, `rage-diet`) delivering a `3.45 GB` VRAM budget, Zero-DXR Radiance Cascades GI fallback, BC7→BC1 transcoding, compute meshlet culling, and software stencil VRS. See the [Pascal 4 GB / Zero-DXR Architecture](docs/PASCAL_1050TI_ARCHITECTURE.md).
@@ -14,7 +21,7 @@
 - **Original cekcokGG Top Command Deck UI:** Completely redesigned Tauri Launcher layout (zero left sidebar — integrated `56px` Top Command Bar with horizontal glass pill navigation, full-width centered canvas, and floating bottom glass Command Dock) paired with Obsidian/Ember/Cyan F9/F10 in-game overlays.
 - **CPU, Audio & Draw-Call Turbo:** Root-argument dirty cache (`LARP_ROOT_ARG_SKIP`), L1 `tablefill.rs` descriptor cache, 4-frame staggered compute decimation (`compute_throttle`), safe micro-geometry draw culling (`draw_cull`), `dstorage` worker/scratch RAM diet + `LARP_RAM_TRIM`, and two-stage **Fat LTO + PGO** build scripts.
 
-See [`CHANGELOG.md`](CHANGELOG.md) for the complete `v0.4.0` release notes and full version history.
+See [`CHANGELOG.md`](CHANGELOG.md) for the complete `v0.4.1` release notes and full version history.
 
 ## Console Profiles
 

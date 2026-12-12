@@ -41,6 +41,9 @@ param(
     [switch]$NativeCpu,
     [switch]$PgoGenerate,
     [string]$PgoUse,
+    [ValidateSet('fat', 'thin', 'off')]
+    [string]$Lto = 'fat',
+    [int]$CodegenUnits = 1,
     [switch]$Help
 )
 
@@ -244,25 +247,29 @@ if ($SkipBuild) {
         $encodedFlags += '-Cllvm-args=-pgo-warn-missing-function'
         Write-Host "PGO stage 2 (use): optimizing with Fat LTO + '$profdata'."
     }
+    Write-Host "[1/4] Building cekcokgg.exe (LTO=$Lto, codegen-units=$CodegenUnits, cpu=$cpuFlag)..."
     Invoke-Build $repo @{
         DXC = $dxc
         RUSTFLAGS = $null
         CARGO_ENCODED_RUSTFLAGS = ($encodedFlags -join [char]0x1f)
         CARGO_TARGET_DIR = $TargetDir
-        CARGO_PROFILE_RELEASE_LTO = 'fat'
-        CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '1'
+        CARGO_PROFILE_RELEASE_LTO = $Lto
+        CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "$CodegenUnits"
         CEKCOKGG_BUILD_ID = $buildId
     } { cargo build --release --locked -p larp --target $targetTriple }
 
     # cekcokgg-launcher.exe: the web UI, then the Tauri program that embeds it.
-    Invoke-Build $launcherDir @{} { & $pnpm[0] @pnpmArgs install --frozen-lockfile }
-    Invoke-Build $launcherDir @{} { & $pnpm[0] @pnpmArgs build }
+    Write-Host "[2/4] Building launcher web UI..."
+    Invoke-Build $launcherDir @{ COREPACK_ENABLE_AUTO_PIN = '0' } { & $pnpm[0] @pnpmArgs install --frozen-lockfile }
+    Invoke-Build $launcherDir @{ COREPACK_ENABLE_AUTO_PIN = '0' } { & $pnpm[0] @pnpmArgs build }
+    Write-Host "[3/4] Building cekcokgg-launcher.exe..."
     Invoke-Build (Join-Path $launcherDir 'src-tauri') @{
         RUSTFLAGS = $null
         CARGO_ENCODED_RUSTFLAGS = $null
         CARGO_TARGET_DIR = $launcherTargetDir
         CEKCOKGG_BUILD_ID = $buildId
     } { cargo build --release --locked }
+    Write-Host "[4/4] Verifying build IDs, shaders, and packaging ZIP..."
 }
 
 Assert-BuildId 'cekcokgg.exe' ([IO.File]::ReadAllBytes($exe)) $buildId

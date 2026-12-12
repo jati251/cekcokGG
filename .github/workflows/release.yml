@@ -16,7 +16,8 @@ permissions:
 jobs:
   build-windows:
     name: Build & Publish Windows x64 Release
-    runs-on: windows-latest
+    runs-on: windows-2025
+    timeout-minutes: 45
     env:
       RUSTUP_TOOLCHAIN: stable
 
@@ -34,7 +35,6 @@ jobs:
         with:
           workspaces: |
             . -> target
-            launcher/src-tauri -> launcher/src-tauri/target
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -57,7 +57,7 @@ jobs:
       - name: Build release package
         shell: pwsh
         run: |
-          .\scripts\build-release.ps1
+          .\scripts\build-release.ps1 -Lto thin -CodegenUnits 4
 
       - name: Extract release notes from CHANGELOG.md
         id: notes

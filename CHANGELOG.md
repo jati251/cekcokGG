@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.4.1 — Upstream VODKA v0.6.x Optimization Wave: Aiming Inflate Cache, Barrier Merge, Scoped RT UAV, DXIL Shedding, Fat LTO & DLSS Alignment
+
+> **cekcokGG v0.4.1** ports the highest-impact Tier 1 performance, memory, ray-tracing, and anti-stutter optimizations from upstream **VODKA v0.6.0–v0.6.3** (excluding reverted Wave 4 & nightclub volumetric regressions) while preserving all cekcokGG Ultra-Light, PascalForge 4 GB, Intel Arc Handheld, and Top Command Deck features. **0% shader translation cache invalidation.**
+
+### GPU Barriers & Ray Tracing (`crates/larp-gpu/src/barriers.rs`, `rt.rs`)
+- **OceanDrive Barrier Merge (`barriers.rs`):** Merges consecutive same-sync global D3D12 barriers with aggregate sync (`DRAW`/`ALL_SHADING`) and `ACCESS_COMMON` subsumption while preserving split barriers and `NO_ACCESS` (`LARP_BARRIER_MERGE=0` kill-switch).
+- **Scoped Per-Resource RT UAV Barriers (`rt.rs`):** Replaces broad global UAV syncs across decoded inputs, instance dispatches, and pre/inter/post AS builds with targeted per-resource UAV barriers.
+- **Wave 8 RT Safety & Barrier Deduplication (`rt.rs`):** Added `#2004` meshlet header/block/index/vertex-count bounds checks + quiet-NaN sanitization for NaN/Inf/`|coord|>1e10` BLAS positions, and `#5484` deduped `rt::copied` pre/post-copy barriers.
+
+### RAM Diet, Pipeline Caching & Startup Responsiveness (`crates/larp-gpu/src/pipeline*.rs`, `apps/larp/src/hooks.rs`)
+- **Post-Warmup DXIL Shedding (`LARP_SHED_DXIL`, default on):** Releases unneeded translated DXIL byte buffers after pipeline warmup (`DarlingLucia 03ad2d8`), reducing steady-state host RAM footprint.
+- **Low-Memory Streaming Pipeline Save (`pipeline/created.rs`, `blobs.rs`):** Holds `Arc<Shader>` references instead of cloning containers, streams `created-pipelines.bin` / `created-shaders.bin` with 1 MiB buffered I/O, and keeps compute pipelines out of the warm graphics manifest.
+- **Responsive Startup Menu Input (`pipeline.rs`, `make.rs`, `hooks.rs`):** Decouples background startup worker lifetime (`startup_active()`) from menu input gating (`holding_input()`) once the render-phase loading barrier is installed, so keyboard/mouse/controller input works immediately on the first menu.
+
+### Aiming / Zoom Anti-Stutter (`crates/larp-hle/src/modules/dstorage/`)
+- **DirectStorage Zlib Inflate Cache (`dstorage/inflate_cache.rs`, `dstorage.rs`):** 16-shard CLOCK cache reusing recently decoded zlib texture payloads to eliminate recurring frame spikes when zooming/aiming, plus mip buffer tail zeroing and 6C/12T streaming worker cap integrated with cekcokGG's profile caps and scratch RAM diet.
+
+### System, Allocator, Scheduling & DLSS Tuning (`Cargo.toml`, `apps/larp/src/main.rs`, `heapfeed.rs`, `host.rs`, `dlss.rs`)
+- **Fat LTO Default & Mimalloc v3 Tuning:** Switched workspace `[profile.release]` to `lto = "fat"` and configured Windows `mimalloc` (`MI_OPTION_PURGE_DELAY = 200`, `MI_OPTION_PAGE_COMMIT_ON_DEMAND = 1`) at startup.
+- **Thread Scheduling & CPU Fence Wait Fix (`host.rs`, `heapfeed.rs`):** Defaulted relay priority to `THREAD_PRIORITY_ABOVE_NORMAL` (avoiding MMCSS priority inversion; `LARP_MMCSS_RELAY=1` opt-in), added 1 ms `heapfeed` spin backoff, and prevented CPU fence waits (`settle_now()`) from triggering GPU device initialization.
+- **DLSS SR/RR Smooth Switch, VRAM Reclaim & 16-Pixel Alignment (`dlss.rs`):** Keeps DLSS Super Resolution resident alongside Ray Reconstruction (`LARP_DLSS_KEEP_SR`, default on) to eliminate cutscene switch hitches, reclaims VRAM cleanly on mode changes, and restores 16-pixel tile alignment for scaled DLSS reflection tiles while keeping native 1:1 DLAA.
+
+### CI & Release Packaging (`.github/workflows/release.yml`, `scripts/build-release.ps1`)
+- **Fixed Windows GitHub Actions Release Pipeline:** Switched CI runner to `windows-2025`, fixed Rust cache workspace path, added `-Lto thin -CodegenUnits 4` CI build option to prevent 16 GB runner LTO OOM failures (local `build-release.ps1` builds remain Fat LTO by default), and added stage progress banners.
+
 ## 0.4.0 — Ultra-Light RAGE 9 Diet (Default), PascalForge 4 GB / Zero-DXR, Intel Arc Handheld Stability, RAM/VRAM Diet & Original cekcokGG Command Deck UI
 
 > **cekcokGG v0.4.0** is a major architectural milestone introducing the **Ultra-Light RAGE 9 Diet** as the new default profile, the **PascalForge 4 GB / Zero-DXR** 7-crate subsystem (`pascal-vram`, `pascal-mesh`, `pascal-gi`, `pascal-vrs-sw`, `pascal-scheduler`, `pascal-fg-offload`, `rage-diet`), **Intel Arc UMA** 720p handheld stability fixes, **brutal RAM & VRAM cuts**, **flicker-free desktop RTGI-Only / ChronoRT**, **emergency DRS rescue**, and a **brand-new cekcokGG Top Command Deck UI** completely redesigned away from VODKA's left-rail layout.
