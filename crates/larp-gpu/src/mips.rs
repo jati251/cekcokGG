@@ -1816,7 +1816,9 @@ impl Store {
             f,
             kept_cap(),
             crate::console::is_pc_optimized(),
-            crate::console::is_handheld(),
+            crate::console::is_handheld()
+                || crate::console::is_ultra_light()
+                || crate::console::is_pascal_4gb(),
         );
         self.trim_to_limit(frame);
         let going: u64 = self.going.iter().map(|g| g.2).sum();

@@ -28,10 +28,21 @@ fn parse_switch(env_val: Option<&str>, pc_optimized: bool) -> Option<(u64, bool,
 }
 
 fn switch() -> Option<(u64, bool, bool)> {
-    parse_switch(
+    let continuous = crate::console::is_pc_optimized()
+        || crate::console::is_ultra_light()
+        || crate::console::is_pascal_4gb();
+    let base = parse_switch(
         std::env::var("LARP_DRIVER_CACHE_TRIM").ok().as_deref(),
-        crate::console::is_pc_optimized(),
-    )
+        continuous,
+    );
+    // In Ultra-Light / Pascal 4GB mode, trim cold DXCache mappings every 30 s
+    // when unset so NVIDIA shader cache never balloons system RAM to 9+ GB.
+    if std::env::var_os("LARP_DRIVER_CACHE_TRIM").is_none()
+        && (crate::console::is_ultra_light() || crate::console::is_pascal_4gb())
+    {
+        return base.map(|(_, trim, cont)| (30, trim, cont));
+    }
+    base
 }
 
 /// Sleep duration in seconds before `look` (1-based), or `None` when done.
