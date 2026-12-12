@@ -300,21 +300,24 @@ pub fn parse_no_rt_lightweight(raw: Option<&str>, default_on: bool) -> bool {
 }
 
 /// Zero-RT Super-Lightweight mode (`LARP_NO_RT_LIGHTWEIGHT=1`, or automatic
-/// under `Console::Pascal4Gb` / `LARP_PASCAL_MODE=1`):
+/// under `Console::UltraLight` (default) and `Console::Pascal4Gb` / `LARP_PASCAL_MODE=1`):
 /// skips host BLAS/TLAS builds & sparse RT positions pool (~1 MiB RT VRAM) and substitutes
 /// all 24 heavy RT compute shaders (including ScreenProbes RTGI) with zero-ray variants.
+/// Opt out with `LARP_NO_RT_LIGHTWEIGHT=0` on RTX GPUs to re-enable lean ChronoRTGI.
 pub fn is_no_rt_lightweight() -> bool {
     static NO_RT_ENV: OnceLock<Option<bool>> = OnceLock::new();
     static LOGGED: AtomicBool = AtomicBool::new(false);
     let env_override = *NO_RT_ENV.get_or_init(|| {
         parse_turbo_env(std::env::var("LARP_NO_RT_LIGHTWEIGHT").ok().as_deref())
     });
-    let enabled = env_override.unwrap_or_else(is_pascal_4gb);
+    let enabled = env_override.unwrap_or_else(|| is_pascal_4gb() || is_ultra_light());
     if enabled && !LOGGED.swap(true, Ordering::Relaxed) {
         let via = if env_override == Some(true) {
             "LARP_NO_RT_LIGHTWEIGHT"
-        } else {
+        } else if is_pascal_4gb() {
             "pascal-4gb default"
+        } else {
+            "ultra-light default (playable-first zero-RT bypass)"
         };
         tracing::info!(
             via,
@@ -324,8 +327,8 @@ pub fn is_no_rt_lightweight() -> bool {
     enabled
 }
 
-/// RTGI-Only Ultra-Lite mode (`LARP_RTGI_ONLY`, default ON under `PcOptimized` and `Handheld`,
-/// opt-out via `LARP_RTGI_ONLY=0`):
+/// RTGI-Only Ultra-Lite mode (`LARP_RTGI_ONLY`, default ON under `PcOptimized`, `Handheld`,
+/// and `UltraLight` when `LARP_NO_RT_LIGHTWEIGHT=0`, opt-out via `LARP_RTGI_ONLY=0`):
 /// cuts 100% of secondary RT rays (0-ray RT Shadows, 0-ray RT Reflections -> SSR/cubemap,
 /// 0-ray Particle Collision) while keeping ultra-lean ChronoRT ScreenProbes RTGI (cap 8, 120 m)
 /// active so interiors never suffer HDR sky-blowout or pitch-black rooms.
@@ -335,7 +338,7 @@ pub fn is_rtgi_only() -> bool {
     let env_override = *RTGI_ONLY_ENV.get_or_init(|| {
         parse_turbo_env(std::env::var("LARP_RTGI_ONLY").ok().as_deref())
     });
-    let default_on = (is_pc_optimized() || is_handheld()) && !is_no_rt_lightweight();
+    let default_on = (is_pc_optimized() || is_handheld() || is_ultra_light()) && !is_no_rt_lightweight();
     let enabled = env_override.unwrap_or(default_on);
     if enabled && !LOGGED.swap(true, Ordering::Relaxed) {
         let via = if env_override == Some(true) {

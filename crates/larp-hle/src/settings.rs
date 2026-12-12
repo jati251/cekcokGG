@@ -438,6 +438,7 @@ const HANDHELD_SOFT_DEFAULTS: &[(&str, &str)] = &[
 /// single-queue submission (`async_compute_enabled = off`), RT shadows &
 /// reflections off (0-ray), and Zero-DXR GI fallback (`is_zero_dxr_gi_fallback`).
 const PASCAL_4GB_SOFT_DEFAULTS: &[(&str, &str)] = &[
+    ("resolution", "1280x720"),
     ("upscaler", "fsr"),
     ("upscaler_mode", "performance"),
     ("frame_rate", "30"),
@@ -446,32 +447,66 @@ const PASCAL_4GB_SOFT_DEFAULTS: &[(&str, &str)] = &[
     ("async_compute_enabled", "off"),
     ("vrs_enabled", "off"),
     ("texture_detail", "2 levels down"),
-    ("draw_scale", "50%"),
+    ("draw_scale", "30%"),
     ("lod_scale", "0.5"),
     ("grass_lod", "0.25"),
     ("small_cull_threshold", "4"),
-    ("crowd_density", "50%"),
-    ("traffic_density", "50%"),
+    ("crowd_density", "25%"),
+    ("traffic_density", "25%"),
+    ("vehicle_hd_count", "1"),
+    ("directional_screen_space_shadow_quality", "0"),
+    ("world_height_shadow_quality", "0"),
+    ("lighting_quality", "low"),
     ("volumetrics_quality", "low"),
     ("volumetrics_lighting_quality", "low"),
     ("volumetrics_raymarch_resolution_unclamped", "off"),
+    ("subsurface_scatter_quality", "low"),
+    ("pom_quality", "low"),
+    ("mirror_quality", "low"),
+    ("alpha_transmission", "low"),
+    ("fur_display_quality", "low"),
+    ("hair_simulation_quality", "low"),
+    ("hair_gpu_memory_budget", "low"),
+    ("tree_quality", "low"),
+    ("tree_tessellation_enabled", "off"),
+    ("tessellation", "low"),
+    ("water_tessellation_quality", "low"),
+    ("water_lighting_quality", "low"),
+    ("water_reflection_ssr", "off"),
+    ("water_reflection_res_x", "256"),
+    ("water_reflection_res_y", "128"),
+    ("ssro_sample_count", "1"),
+    ("map_msaa", "off"),
+    ("shadow_grass_shadows", "low"),
+    ("shadow_long_shadows", "off"),
+    ("shadow_particle_shadows", "off"),
+    ("shadow_alpha_tinted_shadows", "off"),
+    ("deepsurface_quality", "low"),
+    ("imposter_quality", "low"),
+    ("decal_quality", "low"),
+    ("particle_quality", "low"),
+    ("motion_blur", "off"),
+    ("depth_of_field", "off"),
+    ("vignette", "off"),
+    ("aim_vignette", "off"),
+    ("dark_edges", "off"),
+    ("heat_haze", "off"),
+    ("lens_flares_screen_res_div_exponent", "3"),
     ("rt_directional_shadows", "low"),
     ("rt_local_shadows", "low"),
     ("rt_lod_light_shadows", "off"),
     ("rt_dynamic_shadows", "off"),
     ("reflection_quality", "low"),
     ("global_illumination_quality", "low"),
-    ("water_reflection_ssr", "off"),
-    ("water_reflection_res_x", "256"),
-    ("water_reflection_res_y", "128"),
-    ("vehicle_hd_count", "1"),
+    ("bvh_quality", "low"),
 ];
 
 /// Layer 4.5: Ultra-Light RAGE 9 Diet soft defaults (DEFAULT profile for
 /// RTX 20 / 30 / 40 via `--console ultra-light`, `LARP_ULTRA_LIGHT=1`, or
-/// `LARP_RAGE_DIET=1`). Strips heavy volumetrics, hair, tessellation, grass
-/// shadows, and post-FX; disables RT shadows & reflections; runs ultra-lean
-/// ChronoRTGI (90 m clamp, or optional Zero-DXR); keeps hardware VRS++,
+/// `LARP_RAGE_DIET=1`). Playable-first maximum cuts: strips volumetrics,
+/// hair, fur, SSS, POM, mirrors, tessellation, grass/long/particle shadows,
+/// water SSR, map MSAA, and all heavy post-FX; pairs with Zero-RT Lightweight
+/// bypass & 100% volumetric compute bypass while keeping hardware VRS++,
 /// Mesh Shaders, Async Compute, and DLSS + MFG 2x-4x enabled on RTX.
 const ULTRA_LIGHT_SOFT_DEFAULTS: &[(&str, &str)] = &[
     ("upscaler", "dlss"),
@@ -479,28 +514,47 @@ const ULTRA_LIGHT_SOFT_DEFAULTS: &[(&str, &str)] = &[
     ("frame_generator", "dlss"),
     ("async_compute_enabled", "on"),
     ("vrs_enabled", "on"),
-    ("draw_scale", "70%"),
+    ("draw_scale", "50%"),
     ("lod_scale", "0.5"),
     ("grass_lod", "0.25"),
     ("small_cull_threshold", "4"),
-    ("crowd_density", "65%"),
-    ("traffic_density", "65%"),
-    ("vehicle_hd_count", "2"),
+    ("crowd_density", "40%"),
+    ("traffic_density", "40%"),
+    ("vehicle_hd_count", "1"),
+    ("directional_screen_space_shadow_quality", "0"),
+    ("world_height_shadow_quality", "0"),
+    ("lighting_quality", "low"),
     ("volumetrics_quality", "low"),
     ("volumetrics_lighting_quality", "low"),
     ("volumetrics_raymarch_resolution_unclamped", "off"),
+    ("subsurface_scatter_quality", "low"),
+    ("pom_quality", "low"),
+    ("mirror_quality", "low"),
+    ("alpha_transmission", "low"),
     ("hair_simulation_quality", "low"),
     ("hair_gpu_memory_budget", "low"),
     ("fur_display_quality", "low"),
+    ("tree_quality", "low"),
     ("tessellation", "low"),
     ("tree_tessellation_enabled", "off"),
     ("water_tessellation_quality", "low"),
+    ("water_lighting_quality", "low"),
+    ("ssro_sample_count", "1"),
+    ("map_msaa", "off"),
+    ("deepsurface_quality", "low"),
+    ("imposter_quality", "low"),
+    ("decal_quality", "low"),
+    ("particle_quality", "low"),
     ("shadow_grass_shadows", "low"),
     ("shadow_long_shadows", "off"),
     ("shadow_particle_shadows", "off"),
     ("shadow_alpha_tinted_shadows", "off"),
     ("motion_blur", "off"),
     ("depth_of_field", "off"),
+    ("vignette", "off"),
+    ("aim_vignette", "off"),
+    ("dark_edges", "off"),
+    ("heat_haze", "off"),
     ("lens_flares_screen_res_div_exponent", "3"),
     ("rt_directional_shadows", "low"),
     ("rt_local_shadows", "low"),
@@ -2263,10 +2317,14 @@ shadow_long_shadows = on
         assert_eq!(opt_by_key(&opts, "frame_rate").written(), Some(30.0));
         assert_eq!(opt_by_key(&opts, "async_compute_enabled").written(), Some(0.0));
         assert_eq!(opt_by_key(&opts, "vrs_enabled").written(), Some(0.0));
-        assert_eq!(opt_by_key(&opts, "draw_scale").written(), Some(0.5));
-        assert_eq!(opt_by_key(&opts, "crowd_density").written(), Some(0.5));
-        assert_eq!(opt_by_key(&opts, "traffic_density").written(), Some(0.5));
+        assert_eq!(opt_by_key(&opts, "draw_scale").written(), Some(0.3));
+        assert_eq!(opt_by_key(&opts, "crowd_density").written(), Some(0.25));
+        assert_eq!(opt_by_key(&opts, "traffic_density").written(), Some(0.25));
         assert_eq!(opt_by_key(&opts, "lod_scale").written(), Some(0.5));
+        assert_eq!(opt_by_key(&opts, "motion_blur").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "depth_of_field").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "vignette").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "heat_haze").written(), Some(0.0));
         assert_eq!(opt_by_key(&opts, "volumetrics_quality").written(), Some(0.0));
         assert_eq!(opt_by_key(&opts, "rt_lod_light_shadows").written(), Some(0.0));
         assert_eq!(opt_by_key(&opts, "rt_dynamic_shadows").written(), Some(0.0));
