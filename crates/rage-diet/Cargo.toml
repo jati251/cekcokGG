@@ -1,0 +1,12 @@
+[package]
+name = "rage-diet"
+description = "Super-Lightweight RAGE 9 Surgery & Multi-Tier GPU Optimizer for GTX 1050 Ti (Pascal) and RTX 20/30/40"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+# Intentionally zero external dependencies so this crate stays fast to compile
+# and portable across larp-gpu, larp-game, and launcher/CLI tools.
