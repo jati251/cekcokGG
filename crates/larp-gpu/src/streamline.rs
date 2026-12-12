@@ -380,13 +380,23 @@ pub(crate) fn init(device: &ID3D12Device) {
     }
 }
 
+fn mfg_unlocker_path() -> Option<std::ffi::OsString> {
+    let path = std::env::var_os("LARP_MFG_UNLOCKER").filter(|p| !p.is_empty())?;
+    if path.to_str().is_some_and(|s| {
+        matches!(s.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "none")
+    }) {
+        return None;
+    }
+    Some(path)
+}
+
 /// Loads the DLL requested by the user for the life of the process. Title
 /// startup calls this before creating the host device; `init` also calls it
 /// before `slInit` for callers that create the host directly.
 pub(crate) fn load_mfg_unlocker() {
     static LOAD: std::sync::Once = std::sync::Once::new();
     LOAD.call_once(|| {
-        let Some(path) = std::env::var_os("LARP_MFG_UNLOCKER").filter(|p| !p.is_empty()) else { return };
+        let Some(path) = mfg_unlocker_path() else { return };
         if dlss_int8_wanted() && dlss_int8_fg() {
             tracing::info!(
                 "MFG Unlocker: not loaded; DLSS INT8 provides frame generation (the two crash together; LARP_DLSS_INT8_FG)"
@@ -451,7 +461,7 @@ fn dlss_int8_fg() -> bool {
     match std::env::var("LARP_DLSS_INT8_FG").as_deref().map(str::trim) {
         Ok("1") => true,
         Ok("0") => false,
-        _ => std::env::var_os("LARP_MFG_UNLOCKER").is_some_and(|p| !p.is_empty()),
+        _ => mfg_unlocker_path().is_some(),
     }
 }
 

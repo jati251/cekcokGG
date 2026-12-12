@@ -224,10 +224,10 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "2" if s.target == Target::TextureDetail => Some(2.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
-        Target::RayReconstruction | Target::ScreenEffect(_) | Target::Hdr => {
+        Target::RayReconstruction | Target::ScreenEffect(_) | Target::Hdr | Target::SkipIntro => {
             match text.trim().to_ascii_lowercase().as_str() {
                 "0" | "off" | "false" | "no" => Some(0.0),
-                "1" | "on" | "true" | "yes" => Some(1.0),
+                "1" | "on" | "true" | "yes" | "all" => Some(1.0),
                 _ => None,
             }
         }
@@ -271,6 +271,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::FrameGenerator => larp_gpu::dlssfg::ask_generator(value.map(|v| v as u32)),
         Target::TextureDetail => larp_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
+        Target::SkipIntro => crate::modules::bink::ask_skip(value == Some(1.0)),
         // Read once, at the first translation; the aim vignette by `apps/larp` through
         // [`screen_effect_kept`].
         Target::ScreenEffect(effect) => {
@@ -308,6 +309,7 @@ fn ours_status(target: Target) -> String {
         Target::CrowdDensity => crate::population::crowd_status(),
         Target::TrafficDensity => crate::population::traffic_status(),
         Target::FirstPerson
+        | Target::SkipIntro
         | Target::ScreenEffect(_)
         | Target::DrawScale
         | Target::Field { .. }
@@ -345,7 +347,6 @@ const RT_LITE_SOFT_DEFAULTS: &[(&str, &str)] = &[
     ("rt_directional_shadows", "low"),
     ("rt_local_shadows", "low"),
     ("rt_lod_light_shadows", "off"),
-    ("rt_dynamic_shadows", "off"),
     ("reflection_quality", "low"),
     ("ssro_sample_count", "2"),
     ("water_reflection_res_x", "512"),
@@ -861,7 +862,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::Hdr
             | Target::DrawScale
             | Target::CrowdDensity
-            | Target::TrafficDensity => None,
+            | Target::TrafficDensity
+            | Target::SkipIntro => None,
         }
     }
 }
@@ -896,7 +898,8 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::Hdr
             | Target::DrawScale
             | Target::CrowdDensity
-            | Target::TrafficDensity => {}
+            | Target::TrafficDensity
+            | Target::SkipIntro => {}
         }
     }
 }
@@ -1748,7 +1751,8 @@ volumetrics_quality = high
         assert_eq!(opt_by_key(&opts, "rt_directional_shadows").written(), Some(0.0));
         assert_eq!(opt_by_key(&opts, "rt_local_shadows").written(), Some(0.0));
         assert_eq!(opt_by_key(&opts, "rt_lod_light_shadows").written(), Some(0.0));
-        assert_eq!(opt_by_key(&opts, "rt_dynamic_shadows").written(), Some(0.0));
+        // Preserved untouched to prevent flickering black flecks on buildings.
+        assert_eq!(opt_by_key(&opts, "rt_dynamic_shadows").written(), None);
         assert_eq!(opt_by_key(&opts, "reflection_quality").written(), Some(0.0));
         assert_eq!(opt_by_key(&opts, "ssro_sample_count").written(), Some(2.0));
         assert_eq!(opt_by_key(&opts, "water_reflection_res_x").written(), Some(512.0));
@@ -1779,7 +1783,7 @@ volumetrics_quality = high
             assert_eq!(read(b, 0x588, Kind::I32), 0.0);
             assert_eq!(read(b, 0x58c, Kind::I32), 0.0);
             assert_eq!(read(b, 0x590, Kind::Bool), 0.0);
-            assert_eq!(read(b, 0x591, Kind::Bool), 0.0);
+            assert_eq!(read(b, 0x591, Kind::Bool), 1.0);
             assert_eq!(read(b, 0x4c4, Kind::I32), 0.0);
             assert_eq!(read(b, 0x5b8, Kind::I32), 2.0);
             assert_eq!(read(b, 0x5f0, Kind::I32), 512.0);
@@ -1813,7 +1817,7 @@ volumetrics_quality = high
         // Layer 2 RT Lite stays active underneath (RTGI stays ON at low = 0.0!).
         assert_eq!(opt_by_key(&opts, "global_illumination_quality").written(), Some(0.0));
         assert_eq!(opt_by_key(&opts, "bvh_quality").written(), Some(0.0));
-        assert_eq!(opt_by_key(&opts, "rt_dynamic_shadows").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "rt_dynamic_shadows").written(), None);
 
         // Layer 1 pc-optimized stays active underneath.
         assert_eq!(opt_by_key(&opts, "vrs_enabled").written(), Some(1.0));

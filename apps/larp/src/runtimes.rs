@@ -469,42 +469,74 @@ fn set_env_if_unset(key: &str, value: &Path) {
     tracing::info!(
         var = key,
         path = %value.display(),
-        "runtimes: configured environment variable for freshly downloaded runtime"
+        "runtimes: configured environment variable for local runtime"
     );
 }
 
-fn populate_env_after_download(exe_dir: &Path, downloaded: &[Component]) {
-    for &component in downloaded {
+/// Computes the `(env_var, path)` pairs to wire up for runtime components
+/// already present beside `cekcokgg.exe` whose env vars are currently unset.
+fn present_env_bindings(exe_dir: &Path, env: &EnvSnapshot) -> Vec<(&'static str, PathBuf)> {
+    let mut bindings = Vec::new();
+    let mut seen_dlss = false;
+    for component in Component::ALL {
         let dir = component_dir(exe_dir, component);
         if !dir_has_all(&dir, component.required_dlls()) {
             continue;
         }
         match component {
-            Component::Dlss | Component::DlssRr => set_env_if_unset("LARP_DLSS_PATH", &dir),
-            Component::DlssInt8 => set_env_if_unset("LARP_DLSS_INT8_DIR", &dir),
-            Component::Streamline => set_env_if_unset("LARP_STREAMLINE_DIR", &dir),
-            Component::Mfg => {
-                set_env_if_unset("LARP_MFG_UNLOCKER", &dir.join("MFGUnlocker.dll"))
+            Component::Dlss | Component::DlssRr => {
+                if !seen_dlss && env.dlss_path.is_none() {
+                    seen_dlss = true;
+                    bindings.push(("LARP_DLSS_PATH", dir));
+                }
             }
-            Component::Fsr => set_env_if_unset("LARP_FSR_PATH", &dir),
-            Component::XeSs => set_env_if_unset("LARP_XESS_PATH", &dir),
+            Component::DlssInt8 => {
+                if env.dlss_int8_dir.is_none() {
+                    bindings.push(("LARP_DLSS_INT8_DIR", dir));
+                }
+            }
+            Component::Streamline => {
+                if env.streamline_dir.is_none() {
+                    bindings.push(("LARP_STREAMLINE_DIR", dir));
+                }
+            }
+            Component::Mfg => {
+                // Never auto-inject NVIDIA MFG-Unlocker in Handheld (Intel Arc / UMA) mode.
+                if !env.handheld && env.mfg_unlocker.is_none() {
+                    bindings.push(("LARP_MFG_UNLOCKER", dir.join("MFGUnlocker.dll")));
+                }
+            }
+            Component::Fsr => {
+                if env.fsr_path.is_none() {
+                    bindings.push(("LARP_FSR_PATH", dir));
+                }
+            }
+            Component::XeSs => {
+                if env.xess_path.is_none() {
+                    bindings.push(("LARP_XESS_PATH", dir));
+                }
+            }
             Component::D3D12 | Component::Sdl3 => {}
         }
+    }
+    bindings
+}
+
+fn populate_present_env(exe_dir: &Path, env: &EnvSnapshot) {
+    for (key, path) in present_env_bindings(exe_dir, env) {
+        set_env_if_unset(key, &path);
     }
 }
 
 /// Checks for missing required runtime DLLs beside `cekcokgg.exe` and downloads them
 /// via the embedded SHA-256-verified `get-runtimes.ps1` script before D3D12/upscaler/FG init.
 ///
-/// Fast path: returns immediately with zero downloads when all required DLLs exist or
-/// when `LARP_NO_AUTO_RUNTIMES=1|true|on` is set.
+/// Fast path: wires up `LARP_*` env vars for any locally present runtimes (DLSS,
+/// Streamline, MFG-Unlocker, FSR, XeSS) and returns immediately with zero downloads
+/// when all required DLLs exist or when `LARP_NO_AUTO_RUNTIMES=1|true|on` is set.
 /// Never fails hard if offline: logs a clear warning and allows the launch to continue.
 pub fn ensure_before_run(settings_file: &Path) {
     let env = EnvSnapshot::from_process();
-    if is_disabled(&env) {
-        tracing::debug!("runtimes: pre-flight auto-download disabled by LARP_NO_AUTO_RUNTIMES");
-        return;
-    }
     let Ok(exe_path) = std::env::current_exe() else {
         tracing::warn!("runtimes: could not locate current executable; skipping pre-flight check");
         return;
@@ -512,6 +544,16 @@ pub fn ensure_before_run(settings_file: &Path) {
     let Some(exe_dir) = exe_path.parent() else {
         return;
     };
+
+    // Always wire up locally present runtimes beside cekcokgg.exe (e.g. when
+    // launched from Americas Launcher's `custom` slot or standalone CLI where
+    // LARP_MFG_UNLOCKER / LARP_FSR_PATH / LARP_XESS_PATH are not pre-populated).
+    populate_present_env(exe_dir, &env);
+
+    if is_disabled(&env) {
+        tracing::debug!("runtimes: pre-flight auto-download disabled by LARP_NO_AUTO_RUNTIMES");
+        return;
+    }
 
     let settings = SettingsSnapshot::load(settings_file);
     let missing = missing_components(exe_dir, &settings, &env);
@@ -533,7 +575,7 @@ pub fn ensure_before_run(settings_file: &Path) {
 
     match run_get_runtimes(exe_dir, &missing) {
         Ok(true) => {
-            populate_env_after_download(exe_dir, &missing);
+            populate_present_env(exe_dir, &env);
             tracing::info!(
                 installed = %joined,
                 destination = %exe_dir.display(),
@@ -542,6 +584,7 @@ pub fn ensure_before_run(settings_file: &Path) {
             println!("runtimes       verified and ready [{joined}]");
         }
         Ok(false) => {
+            populate_present_env(exe_dir, &env);
             tracing::warn!(
                 missing = %joined,
                 destination = %exe_dir.display(),
@@ -832,5 +875,48 @@ mod tests {
                 "embedded get-runtimes.ps1 missing ValidateSet entry {needle}"
             );
         }
+    }
+
+    #[test]
+    fn present_local_runtimes_wire_env_on_fast_path() {
+        let dir = TestDir::new("present-env");
+        for component in [
+            Component::Dlss,
+            Component::Streamline,
+            Component::Mfg,
+            Component::Fsr,
+            Component::XeSs,
+        ] {
+            dir.install(component);
+        }
+
+        // Desktop: wires DLSS, Streamline, MFG-Unlocker, FSR, and XeSS.
+        let bindings = present_env_bindings(dir.path(), &EnvSnapshot::default());
+        assert!(bindings.contains(&("LARP_DLSS_PATH", dir.path().join("dlss"))));
+        assert!(bindings.contains(&("LARP_STREAMLINE_DIR", dir.path().join("streamline"))));
+        assert!(bindings.contains(&(
+            "LARP_MFG_UNLOCKER",
+            dir.path().join("mfg").join("MFGUnlocker.dll")
+        )));
+        assert!(bindings.contains(&("LARP_FSR_PATH", dir.path().join("fsr"))));
+        assert!(bindings.contains(&("LARP_XESS_PATH", dir.path().join("xess"))));
+
+        // Handheld mode never auto-injects MFG-Unlocker, while still wiring XeSS/FSR.
+        let handheld = EnvSnapshot {
+            handheld: true,
+            ..EnvSnapshot::default()
+        };
+        let hh_bindings = present_env_bindings(dir.path(), &handheld);
+        assert!(!hh_bindings.iter().any(|(k, _)| *k == "LARP_MFG_UNLOCKER"));
+        assert!(hh_bindings.contains(&("LARP_XESS_PATH", dir.path().join("xess"))));
+        assert!(hh_bindings.contains(&("LARP_FSR_PATH", dir.path().join("fsr"))));
+
+        // Explicit env opt-out (e.g. LARP_MFG_UNLOCKER=off) is respected.
+        let opt_out = EnvSnapshot {
+            mfg_unlocker: Some("off".into()),
+            ..EnvSnapshot::default()
+        };
+        let opt_out_bindings = present_env_bindings(dir.path(), &opt_out);
+        assert!(!opt_out_bindings.iter().any(|(k, _)| *k == "LARP_MFG_UNLOCKER"));
     }
 }

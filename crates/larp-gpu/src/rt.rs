@@ -135,21 +135,24 @@ pub fn resolve_rt_lite(raw: Option<&str>, turbo: bool) -> bool {
 /// Hybrid "RT Lite" mode (`LARP_RT_LITE`): keeps RTGI active while shifting
 /// secondary ray-traced passes and RT pools to lightweight budgets.
 ///
-/// Auto-enabled when [`crate::console::is_turbo`] is true unless explicitly
-/// opted out via `LARP_RT_LITE=0|off|false|no`. Caches only the parsed
-/// `LARP_RT_LITE` override so `console::set(...)` is always honored dynamically.
+/// Auto-enabled on `Console::Handheld` (MSI Claw / UMA) unless explicitly
+/// overridden via `LARP_RT_LITE=1|0`. Does NOT call `cardmem::ultra_tight_budget()`
+/// here because `is_rt_lite()` is queried during `settings::load()` before the
+/// host D3D12 device and Streamline should be initialized. Desktop GPUs keep
+/// full RTGI/RT-shadow quality by default to avoid building flicker artifacts
+/// (and low-VRAM desktop GPUs still get compact RT pools in `rt_positions_pool_mb`).
 pub fn is_rt_lite() -> bool {
     static RT_LITE_ENV: OnceLock<Option<bool>> = OnceLock::new();
     static LOGGED: AtomicBool = AtomicBool::new(false);
     let env_override = *RT_LITE_ENV.get_or_init(|| {
         parse_rt_lite_env(std::env::var("LARP_RT_LITE").ok().as_deref())
     });
-    let enabled = env_override.unwrap_or_else(crate::console::is_turbo);
+    let enabled = env_override.unwrap_or_else(crate::console::is_handheld);
     if enabled && !LOGGED.swap(true, Ordering::Relaxed) {
         let via = if env_override == Some(true) {
             "LARP_RT_LITE"
         } else {
-            "Turbo (auto)"
+            "Handheld (auto)"
         };
         tracing::info!(
             via,
