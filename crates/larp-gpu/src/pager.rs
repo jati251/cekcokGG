@@ -255,6 +255,126 @@ fn lower_categories() {
     );
 }
 
+/// Relative priority weights (percent, 100 = neutral) for the ten
+/// `g_mem_stream_category_budgets` entries when scaling under a tight VRAM/UMA
+/// budget. Higher weights protect hero/character/vehicle/lighting categories;
+/// lower weights trim distant SLOD/prop/environment bulk pools more aggressively
+/// while preserving the same overall target sum.
+const CATEGORY_WEIGHTS: [u32; CATEGORIES] = [
+    130, // 0: hero / core / map essentials
+    130, // 1: character / ped textures & geometry
+    125, // 2: vehicle assets
+    120, // 3: lighting / shaders / FX
+    105, // 4: interior / close-range world
+    95,  // 5: mid-range world / buildings
+    85,  // 6: exterior foliage / decals
+    75,  // 7: props / clutter
+    70,  // 8: distant LOD
+    65,  // 9: distant SLOD / horizon bulk
+];
+
+/// Whether weighted category budget scaling is enabled (`LARP_STREAM_WEIGHTS`,
+/// default on; set `0` to fall back to uniform scaling).
+fn stream_weights_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        !std::env::var("LARP_STREAM_WEIGHTS")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+    })
+}
+
+/// Computes weighted per-category streaming budgets for `old` when scaling from
+/// native pool `own` down to `asked`.
+///
+/// - Protects hero/character/vehicle/lighting categories (`CATEGORY_WEIGHTS > 100`)
+///   while trimming distant SLOD/prop categories (`CATEGORY_WEIGHTS < 100`) more
+///   aggressively.
+/// - Never exceeds any category's native budget `old[i]` (water-fills surplus
+///   from capped categories into remaining uncapped categories).
+/// - Keeps total sum `<=` the uniform-scaled target sum and rounds every entry
+///   to 64 KiB (`& !0xFFFF`).
+/// - Never modifies `g_mem_stream_pool_budget` (`own` is read-only).
+fn compute_weighted_categories(
+    old: [u64; CATEGORIES],
+    own: u64,
+    asked: u64,
+    weighted: bool,
+) -> Option<[u64; CATEGORIES]> {
+    if asked == 0 || own == 0 || asked >= own {
+        return None;
+    }
+    if !weighted {
+        let mut uniform = [0u64; CATEGORIES];
+        for i in 0..CATEGORIES {
+            uniform[i] = ((u128::from(old[i]) * u128::from(asked) / u128::from(own)) as u64) & !0xFFFF;
+        }
+        return Some(uniform);
+    }
+
+    let old_sum: u128 = old.iter().map(|&v| u128::from(v)).sum();
+    if old_sum == 0 {
+        return Some([0u64; CATEGORIES]);
+    }
+    let target_sum: u128 = old_sum * u128::from(asked) / u128::from(own);
+
+    let mut out = [0u64; CATEGORIES];
+    let mut capped = [false; CATEGORIES];
+    let mut remaining = target_sum;
+
+    // Water-filling pass: distribute `remaining` proportionally to
+    // `old[i] * CATEGORY_WEIGHTS[i]`, clamping any category that would exceed
+    // its native budget `old[i]` and redistributing the surplus.
+    for _ in 0..CATEGORIES {
+        let mut weighted_denom: u128 = 0;
+        for i in 0..CATEGORIES {
+            if !capped[i] && old[i] > 0 {
+                weighted_denom += u128::from(old[i]) * u128::from(CATEGORY_WEIGHTS[i]);
+            }
+        }
+        if weighted_denom == 0 || remaining == 0 {
+            break;
+        }
+        let mut newly_capped = false;
+        for i in 0..CATEGORIES {
+            if capped[i] || old[i] == 0 {
+                continue;
+            }
+            let share = remaining * (u128::from(old[i]) * u128::from(CATEGORY_WEIGHTS[i])) / weighted_denom;
+            if share >= u128::from(old[i]) {
+                out[i] = old[i] & !0xFFFF;
+                capped[i] = true;
+                remaining = remaining.saturating_sub(u128::from(out[i]));
+                newly_capped = true;
+            }
+        }
+        if !newly_capped {
+            for i in 0..CATEGORIES {
+                if capped[i] || old[i] == 0 {
+                    continue;
+                }
+                let share = remaining * (u128::from(old[i]) * u128::from(CATEGORY_WEIGHTS[i])) / weighted_denom;
+                out[i] = (share.min(u128::from(old[i])) as u64) & !0xFFFF;
+            }
+            break;
+        }
+    }
+
+    // Preserve a 64 KiB floor for any non-zero native category (>= 64 KiB) so
+    // an active category is never zeroed out under extreme scaling, provided
+    // the floor fits within `target_sum`.
+    let current_sum: u128 = out.iter().map(|&v| u128::from(v)).sum();
+    let mut headroom = target_sum.saturating_sub(current_sum);
+    for i in 0..CATEGORIES {
+        if old[i] >= PAGE as u64 && out[i] == 0 && headroom >= PAGE as u128 {
+            out[i] = PAGE as u64;
+            headroom -= PAGE as u128;
+        }
+    }
+
+    Some(out)
+}
+
 /// Lowers category targets without restricting the admission of required loads.
 /// Returns each category's old and new budget, or None for no reduction.
 ///
@@ -262,22 +382,27 @@ fn lower_categories() {
 /// The title's counters and category array are live and init is paused
 /// before any streaming worker can use them.
 unsafe fn scale_categories(t: &Title, asked: u64) -> Option<[[u64; 2]; CATEGORIES]> {
-    // SAFETY: the caller provides the native total pool counter.
+    // SAFETY: the caller provides the native total pool counter (read-only;
+    // `g_mem_stream_pool_budget` is NEVER lowered).
     let own = unsafe { (t.budget as *const u64).read_volatile() };
     if asked == 0 || own == 0 || asked >= own {
         return None;
     }
-    let mut categories = [[0u64; 2]; CATEGORIES];
-    for (i, c) in categories.iter_mut().enumerate() {
-        let at = (t.categories + i * 8) as *mut u64;
+    let mut old = [0u64; CATEGORIES];
+    for (i, slot) in old.iter_mut().enumerate() {
+        let at = (t.categories + i * 8) as *const u64;
         // SAFETY: the title's ten budgets, eight bytes each, in its mapped
         // image; its init thread is in the pager's init and nothing reads
         // them before a hand-out.
-        unsafe {
-            c[0] = at.read_volatile();
-            c[1] = ((u128::from(c[0]) * u128::from(asked) / u128::from(own)) as u64) & !0xFFFF;
-            at.write_volatile(c[1]);
-        }
+        *slot = unsafe { at.read_volatile() };
+    }
+    let new = compute_weighted_categories(old, own, asked, stream_weights_enabled())?;
+    let mut categories = [[0u64; 2]; CATEGORIES];
+    for i in 0..CATEGORIES {
+        let at = (t.categories + i * 8) as *mut u64;
+        categories[i] = [old[i], new[i]];
+        // SAFETY: as above; writes only `g_mem_stream_category_budgets`.
+        unsafe { at.write_volatile(new[i]) };
     }
     Some(categories)
 }
@@ -1568,14 +1693,20 @@ mod tests {
         with_map_pool(3977 * MIB, 2, |t, _| {
             // Captured from the Series S session that stalled at a 2500 MiB
             // total pool and recovered with only that total restored.
-            let mut categories = [1029, 96, 100, 80, 100, 16, 8, 16, 1, 0].map(|mb| mb * MIB);
+            let native = [1029, 96, 100, 80, 100, 16, 8, 16, 1, 0].map(|mb| mb * MIB);
+            let mut categories = native;
             let title = Title { categories: (&raw mut categories) as usize, ..*t.0 };
             // SAFETY: isolated live counters and category array, no workers.
             let changed = unsafe { scale_categories(&title, 2500 * MIB) }.unwrap();
-            assert_eq!(categories, [
+            let uniform = compute_weighted_categories(native, 3977 * MIB, 2500 * MIB, false).unwrap();
+            assert_eq!(uniform, [
                 678232064, 63242240, 65863680, 52690944, 65863680,
                 10485760, 5242880, 10485760, 655360, 0,
             ]);
+            let expected = compute_weighted_categories(native, 3977 * MIB, 2500 * MIB, stream_weights_enabled()).unwrap();
+            assert_eq!(categories, expected);
+            assert!(categories[0] >= uniform[0]);
+            assert!(categories[7] <= uniform[7]);
             assert_eq!(changed[0], [1029 * MIB, categories[0]]);
             assert_eq!(t.budget(), 3977 * MIB);
             // The recovered session needed about 3799 MiB despite those
@@ -2096,5 +2227,67 @@ mod tests {
         // Non-handheld behavior unchanged.
         assert_eq!(auto_category_target(0, 14 * GIB, 16 * GIB, false), 0);
         assert_eq!(auto_category_target(0, 4_800 * MIB, 8 * GIB, false), 1_600 * MIB);
+    }
+
+    #[test]
+    fn weighted_categories_protect_hero_and_trim_distant_slod_under_tight_budget() {
+        const MIB: u64 = 1 << 20;
+        let native = [400 * MIB; CATEGORIES];
+        let own = 4_000 * MIB;
+        let asked = 1_400 * MIB; // 35% of native pool (handheld 16 GB UMA)
+
+        let weighted = compute_weighted_categories(native, own, asked, true).expect("scaled");
+        let uniform = compute_weighted_categories(native, own, asked, false).expect("uniform");
+
+        // Every category is 64 KiB aligned and never exceeds its native budget.
+        for i in 0..CATEGORIES {
+            assert_eq!(weighted[i] & 0xFFFF, 0);
+            assert!(weighted[i] <= native[i]);
+        }
+        // Hero/character/vehicle/lighting (0..=3) retain strictly more than uniform,
+        // while distant props/LOD/SLOD (7..=9) are trimmed more aggressively.
+        for i in 0..=3 {
+            assert!(weighted[i] > uniform[i], "protected cat {i} ({}) should exceed uniform ({})", weighted[i], uniform[i]);
+        }
+        for i in 7..CATEGORIES {
+            assert!(weighted[i] < uniform[i], "trimmed cat {i} ({}) should be below uniform ({})", weighted[i], uniform[i]);
+        }
+        // Monotonic non-increasing ratios matching CATEGORY_WEIGHTS.
+        assert!(weighted[0] > weighted[9]);
+        // Total sum stays within the overall target budget.
+        let total_weighted: u64 = weighted.iter().sum();
+        assert!(total_weighted <= asked);
+        assert!(total_weighted >= asked - (CATEGORIES as u64 * PAGE as u64));
+    }
+
+    #[test]
+    fn weighted_categories_waterfill_caps_at_native_budget_and_handles_edge_cases() {
+        const MIB: u64 = 1 << 20;
+        let native = [300 * MIB; CATEGORIES];
+        let own = 3_000 * MIB;
+        // Mild reduction (90%): 130% weight would overshoot 100%, so water-filling
+        // must clamp hero categories to `native[i]` and redistribute surplus.
+        let mild = compute_weighted_categories(native, own, 2_700 * MIB, true).expect("mild");
+        for i in 0..CATEGORIES {
+            assert!(mild[i] <= native[i], "cat {i} must never exceed native budget");
+        }
+        assert_eq!(mild[0], native[0]);
+        assert!(mild[9] < native[9]);
+        let sum_mild: u64 = mild.iter().sum();
+        assert!(sum_mild <= 2_700 * MIB);
+
+        // No reduction when asked == 0, own == 0, or asked >= own.
+        assert!(compute_weighted_categories(native, own, 0, true).is_none());
+        assert!(compute_weighted_categories(native, 0, 1_000 * MIB, true).is_none());
+        assert!(compute_weighted_categories(native, own, own, true).is_none());
+        assert!(compute_weighted_categories(native, own, own + MIB, true).is_none());
+
+        // Zero native categories remain zero.
+        let mut sparse = [0u64; CATEGORIES];
+        sparse[0] = 500 * MIB;
+        sparse[9] = 500 * MIB;
+        let scaled = compute_weighted_categories(sparse, 1_000 * MIB, 500 * MIB, true).expect("sparse");
+        assert_eq!(scaled[1], 0);
+        assert!(scaled[0] > scaled[9]);
     }
 }
