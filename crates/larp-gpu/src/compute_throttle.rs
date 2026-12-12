@@ -177,12 +177,10 @@ fn mode() -> &'static Mode {
     static MODE: OnceLock<Mode> = OnceLock::new();
     MODE.get_or_init(|| {
         let raw = std::env::var("LARP_COMPUTE_THROTTLE").ok();
-        let default_on = crate::console::is_turbo()
-            || crate::console::is_handheld()
-            || crate::console::is_ultra_light()
-            || crate::console::is_pascal_4gb();
-        // Use temporal half-rate (`DefaultVolumetrics`) by default: 100%
-        // volumetric bypass leaves stale/blocky cloud & froxel tiles on sky.
+        // Keep half-rate volumetric local-light throttling only on Handheld / Pascal 4GB
+        // (opt-in on desktop RTX via LARP_COMPUTE_THROTTLE=1) so nighttime streetlights
+        // never strobe on desktop GPUs.
+        let default_on = crate::console::is_handheld() || crate::console::is_pascal_4gb();
         let m = parse_mode_with_bypass(raw.as_deref(), default_on, false);
         match &m {
             Mode::BypassVolumetrics => tracing::info!(

@@ -334,7 +334,10 @@ pub fn is_rtgi_only() -> bool {
     let env_override = *RTGI_ONLY_ENV.get_or_init(|| {
         parse_turbo_env(std::env::var("LARP_RTGI_ONLY").ok().as_deref())
     });
-    let default_on = (is_pc_optimized() || is_handheld() || is_ultra_light()) && !is_no_rt_lightweight();
+    // Keep RTGI-Only (0-ray local/tiled RT shadows) on Handheld by default;
+    // desktop RTX keeps authentic RT local/tiled shadows to eliminate shadow &
+    // streetlight flicker (opt-in via LARP_RTGI_ONLY=1).
+    let default_on = is_handheld() && !is_no_rt_lightweight();
     let enabled = env_override.unwrap_or(default_on);
     if enabled && !LOGGED.swap(true, Ordering::Relaxed) {
         let via = if env_override == Some(true) {

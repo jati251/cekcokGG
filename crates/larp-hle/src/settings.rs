@@ -524,7 +524,7 @@ const PASCAL_4GB_SOFT_DEFAULTS: &[(&str, &str)] = &[
 const ULTRA_LIGHT_SOFT_DEFAULTS: &[(&str, &str)] = &[
     ("upscaler", "dlss"),
     ("upscaler_mode", "performance"),
-    ("upscaler_sharpening", "0.6"),
+    ("upscaler_sharpening", "0.3"),
     ("frame_generator", "dlss"),
     ("async_compute_enabled", "on"),
     ("vrs_enabled", "on"),
@@ -2458,7 +2458,7 @@ shadow_long_shadows = on
         let low = file::File::parse("performance_profile = low-end\n");
         let (opts_low, _) = build_opts_full(&low, Path::new("settings.ini"), |_| None, true, true, true, true, false, true, false);
         assert_eq!(opt_by_key(&opts_low, "crowd_density").written(), Some(0.65));
-        assert_eq!(opt_by_key(&opts_low, "upscaler_sharpening").written(), Some(0.6));
+        assert_eq!(opt_by_key(&opts_low, "upscaler_sharpening").written(), Some(0.3));
 
         let bal = file::File::parse("performance_profile = balanced\n");
         let (opts_bal, _) = build_opts_full(&bal, Path::new("settings.ini"), |_| None, true, true, true, true, false, true, false);
