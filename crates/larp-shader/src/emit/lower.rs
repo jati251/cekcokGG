@@ -2828,10 +2828,8 @@ fn user_zero_wanted(stage: HwStage) -> bool {
 }
 
 /// [`user_zero_wanted`] on a host that is NVIDIA's (`nvidia`) or not.
-/// Scoped to mesh/amplification/pixel stages (LarpCity #2811 affects mesh-shader pipelines;
-/// standard vertex and compute stages keep fast static constant-bank reads).
 fn user_zero_for(nvidia: bool, stage: HwStage) -> bool {
-    nvidia && matches!(stage, HwStage::Ps | HwStage::Ms)
+    nvidia && stage != HwStage::Cs
 }
 
 #[cfg(test)]
@@ -17140,8 +17138,7 @@ mod user_zero_tests {
     #[test]
     fn only_nvidia_graphics_stages_add_the_host_zero() {
         assert!(user_zero_for(true, HwStage::Ps));
-        assert!(user_zero_for(true, HwStage::Ms));
-        assert!(!user_zero_for(true, HwStage::Vs));
+        assert!(user_zero_for(true, HwStage::Vs));
         assert!(!user_zero_for(true, HwStage::Cs));
         assert!(!user_zero_for(false, HwStage::Ps));
     }

@@ -278,6 +278,46 @@ const NO_RT_LIGHTWEIGHT_OVERRIDES: &[(ReplacementHash, ReplacementHash)] = &[
     (ReplacementHash(0x9ac4_b1d1_24bf_5473), ReplacementHash(0xc4c2_0000_0000_0038)),
 ];
 
+/// Compute-stage RTGI-Only Ultra-Lite (`LARP_RTGI_ONLY=1`, default ON under `PcOptimized` &
+/// `Handheld`) substitutions: cuts 100% of secondary RT rays (0-ray RT shadows, 0-ray RT
+/// reflections -> SSR/cubemap, 0-ray particle collision) while keeping ultra-lean ChronoRT
+/// ScreenProbes RTGI (cap 8u + 120 m TMax) active so interiors stay natural with zero blowout.
+const RTGI_ONLY_OVERRIDES: &[(ReplacementHash, ReplacementHash)] = &[
+    // CollisionRaytraced -> zero-ray no-op.
+    (ReplacementHash(0xcaf9_6a32_2914_5fa6), ReplacementHash(0xc4c0_0000_0000_0001)),
+    // Local-light RT shadows (5 -> 0-ray clean miss).
+    (ReplacementHash(0x07c9_3bfb_77fe_cebb), ReplacementHash(0xc4c2_0000_0000_0001)),
+    (ReplacementHash(0x002e_93a6_cc2a_a355), ReplacementHash(0xc4c2_0000_0000_0002)),
+    (ReplacementHash(0x0e64_f14f_ae06_0d04), ReplacementHash(0xc4c2_0000_0000_0003)),
+    (ReplacementHash(0x96cc_b14e_f981_fd85), ReplacementHash(0xc4c2_0000_0000_0004)),
+    (ReplacementHash(0xdbdb_f362_9872_7135), ReplacementHash(0xc4c2_0000_0000_0005)),
+    // RT reflections (6 -> 0-ray clean miss, fallback to SSR + cubemap).
+    (ReplacementHash(0x08e5_0a38_1bf0_a55d), ReplacementHash(0xc4c2_0000_0000_0011)),
+    (ReplacementHash(0x0fa0_a1fc_b90a_8d21), ReplacementHash(0xc4c2_0000_0000_0012)),
+    (ReplacementHash(0x381e_f164_94cc_782d), ReplacementHash(0xc4c2_0000_0000_0013)),
+    (ReplacementHash(0x41d9_4341_5588_0e8a), ReplacementHash(0xc4c2_0000_0000_0014)),
+    (ReplacementHash(0x6d7f_e774_5ab9_c6d8), ReplacementHash(0xc4c2_0000_0000_0015)),
+    (ReplacementHash(0x8e5d_070d_8d47_93ea), ReplacementHash(0xc4c2_0000_0000_0016)),
+    // Tiled temporal RT shadows (4 -> 0-ray clean miss, rely on raster CSM).
+    (ReplacementHash(0x1250_dc06_56b3_c091), ReplacementHash(0xc4c2_0000_0000_0021)),
+    (ReplacementHash(0xffd9_788b_a9fe_c033), ReplacementHash(0xc4c2_0000_0000_0022)),
+    (ReplacementHash(0x693d_1d78_7d4a_22eb), ReplacementHash(0xc4c2_0000_0000_0023)),
+    (ReplacementHash(0x7ec1_22fc_9eed_f367), ReplacementHash(0xc4c2_0000_0000_0024)),
+    // ScreenProbes RTGI -> kept ON via lean ChronoRT (cap 8u + 120 m TMax) for clean interiors.
+    (ReplacementHash(0xca91_c139_2fd0_98a4), ReplacementHash(0xc4c0_0000_0000_0002)),
+    (ReplacementHash(0xd5f6_125b_5272_3fc9), ReplacementHash(0xc4c0_0000_0000_0002)),
+    (ReplacementHash(0x306e_8053_bb5c_7b83), ReplacementHash(0xc4c0_0000_0000_0003)),
+    (ReplacementHash(0xf22a_76fc_b967_ee59), ReplacementHash(0xc4c0_0000_0000_0004)),
+];
+
+/// Returns the RTGI-Only Ultra-Lite replacement hash for `(hash, stage)`, if one is defined.
+fn rtgi_only_override(hash: ReplacementHash, stage: &str) -> Option<ReplacementHash> {
+    if stage != "compute" {
+        return None;
+    }
+    RTGI_ONLY_OVERRIDES.iter().find_map(|&(src, dst)| (src == hash).then_some(dst))
+}
+
 /// Returns the Zero-RT Lightweight replacement hash for `(hash, stage)`, if one is defined.
 fn no_rt_lightweight_override(hash: ReplacementHash, stage: &str) -> Option<ReplacementHash> {
     if stage != "compute" {
@@ -315,6 +355,12 @@ fn file(hash: &str, stage: &str) -> Option<&'static File> {
     {
         return Some(override_file);
     }
+    if crate::console::is_rtgi_only()
+        && let Some(override_hash) = rtgi_only_override(parsed, stage)
+        && let Some(override_file) = map.get(&(override_hash, stage))
+    {
+        return Some(override_file);
+    }
     if crate::console::is_chrono_rt()
         && let Some(override_hash) = chrono_rt_override(parsed, stage)
         && let Some(override_file) = map.get(&(override_hash, stage))
@@ -344,8 +390,14 @@ fn files() -> &'static HashMap<ReplacementKey, File> {
 
 /// Combines the base replacements folder digest with active RT shader mode switches so
 /// `pipeline::manifest` never serves a stale warm PSO across ChronoRT / Half-Rate / Zero-RT switches.
-fn identity_with_rt_modes(base: [u8; 32], chrono_rt: bool, half_rate_rt: bool, no_rt: bool) -> [u8; 32] {
-    if !chrono_rt && !half_rate_rt && !no_rt {
+fn identity_with_rt_modes(
+    base: [u8; 32],
+    chrono_rt: bool,
+    half_rate_rt: bool,
+    no_rt: bool,
+    rtgi_only: bool,
+) -> [u8; 32] {
+    if !chrono_rt && !half_rate_rt && !no_rt && !rtgi_only {
         return base;
     }
     let mut hash = blake3::Hasher::new();
@@ -358,6 +410,9 @@ fn identity_with_rt_modes(base: [u8; 32], chrono_rt: bool, half_rate_rt: bool, n
     }
     if no_rt {
         hash.update(b"no_rt_lightweight=1");
+    }
+    if rtgi_only {
+        hash.update(b"rtgi_only=1");
     }
     *hash.finalize().as_bytes()
 }
@@ -415,6 +470,7 @@ pub(crate) fn identity() -> [u8; 32] {
         crate::console::is_chrono_rt(),
         crate::console::is_half_rate_rt(),
         crate::console::is_no_rt_lightweight(),
+        crate::console::is_rtgi_only(),
     )
 }
 
@@ -444,10 +500,15 @@ fn folder() -> Result<PathBuf, String> {
 /// an installed folder; skipping them by name keeps the translation in use.
 /// Take a name out of this list when a fixed replacement comes back.
 const RETIRED: &[&str] = &[
-    // Issue #109 / #123 / #31 / #63 / #80: hand-written pixel/vertex replacements whose
-    // constant-row user-data cbuffer reads bypass the #2811 NVIDIA USER_ZERO fix.
-    // The four foliage/PBR mesh shaders (adc5c689, 89a62261, a6a6702e, b7a81f5b) were fixed
-    // (packShift != 0 + dynamic SV_GroupID udZero indexing) and promoted back to shaders/replace/.
+    // Issue #16: vertex explosions on palms, plants and ground cover (v0.4.6–v0.4.8).
+    "adc5c689b0552cc2.mesh",
+    "89a622617919c92a.mesh",
+    "a6a6702e5c2a8ba9.mesh",
+    "b7a81f5b96f4ca93.mesh",
+    // Issue #109 / #123 / #31 / #63 / #80: orphaned foliage pixel replacements (paired with the
+    // retired mesh shaders above) plus hand-written graphics-stage replacements whose constant-row
+    // user-data cbuffer reads bypass the #2811 NVIDIA USER_ZERO fix (black objects, red foliage
+    // flicker, and tree model swapping on NVIDIA). Compute replacements remain active.
     "64ea0f3428db6a24.pixel",
     "6539386abadf88c7.pixel",
     "43e24028d4a1faef.pixel",
@@ -1099,10 +1160,10 @@ mod tests {
 
     #[test]
     fn retired_replacements_match_whole_names_only() {
-        assert!(retired("64ea0f3428db6a24.pixel.dxil"));
-        assert!(retired("43e24028d4a1faef.pixel.views"));
-        assert!(!retired("64ea0f3428db6a24.pixelx.dxil"));
-        assert!(!retired("adc5c689b0552cc2.mesh.dxil"));
+        assert!(retired("adc5c689b0552cc2.mesh.dxil"));
+        assert!(retired("b7a81f5b96f4ca93.mesh.views"));
+        assert!(!retired("adc5c689b0552cc2.meshx.dxil"));
+        assert!(!retired("adc5c689b0552cc2.pixel.dxil"));
         assert!(!retired("0000caed66eea3b1.compute.dxil"));
     }
 
@@ -1180,17 +1241,19 @@ mod tests {
     #[test]
     fn identity_with_rt_modes_distinguishes_all_combinations() {
         let base = [0x42u8; 32];
-        assert_eq!(identity_with_rt_modes(base, false, false, false), base);
-        let chrono_only = identity_with_rt_modes(base, true, false, false);
-        let half_only = identity_with_rt_modes(base, false, true, false);
-        let no_rt_only = identity_with_rt_modes(base, false, false, true);
-        let all = identity_with_rt_modes(base, true, true, true);
+        assert_eq!(identity_with_rt_modes(base, false, false, false, false), base);
+        let chrono_only = identity_with_rt_modes(base, true, false, false, false);
+        let half_only = identity_with_rt_modes(base, false, true, false, false);
+        let no_rt_only = identity_with_rt_modes(base, false, false, true, false);
+        let rtgi_only = identity_with_rt_modes(base, false, false, false, true);
+        let all = identity_with_rt_modes(base, true, true, true, true);
         assert_ne!(chrono_only, base);
         assert_ne!(half_only, base);
         assert_ne!(no_rt_only, base);
+        assert_ne!(rtgi_only, base);
         assert_ne!(all, base);
         assert_ne!(chrono_only, half_only);
-        assert_ne!(no_rt_only, half_only);
-        assert_ne!(all, no_rt_only);
+        assert_ne!(no_rt_only, rtgi_only);
+        assert_ne!(all, rtgi_only);
     }
 }

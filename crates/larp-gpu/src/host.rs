@@ -1688,12 +1688,12 @@ impl UploadHeapKind {
 /// path so tiny per-draw bind buffers continue using the placed upload suballocator.
 const FAST_UPLOAD_MIN_BYTES: u64 = 256 << 10;
 
-/// Parses `LARP_GPU_UPLOAD` (`auto` | `1` | `0`, with common boolean aliases).
+/// Parses `LARP_GPU_UPLOAD` (`0` default opt-in | `auto` | `1` | `rebar`).
 pub(crate) fn parse_gpu_upload_mode(val: Option<&str>) -> GpuUploadMode {
     match val.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-        Some("0" | "off" | "false" | "no" | "disabled") => GpuUploadMode::ForceOff,
+        Some("auto") => GpuUploadMode::Auto,
         Some("1" | "on" | "true" | "yes" | "rebar" | "enabled") => GpuUploadMode::ForceOn,
-        _ => GpuUploadMode::Auto,
+        _ => GpuUploadMode::ForceOff,
     }
 }
 
@@ -17338,8 +17338,8 @@ mod gpu_upload_tests {
 
     #[test]
     fn parse_gpu_upload_mode_handles_auto_on_off_and_aliases() {
-        assert_eq!(parse_gpu_upload_mode(None), GpuUploadMode::Auto);
-        assert_eq!(parse_gpu_upload_mode(Some("")), GpuUploadMode::Auto);
+        assert_eq!(parse_gpu_upload_mode(None), GpuUploadMode::ForceOff);
+        assert_eq!(parse_gpu_upload_mode(Some("")), GpuUploadMode::ForceOff);
         assert_eq!(parse_gpu_upload_mode(Some("auto")), GpuUploadMode::Auto);
         assert_eq!(parse_gpu_upload_mode(Some("AUTO")), GpuUploadMode::Auto);
         assert_eq!(parse_gpu_upload_mode(Some("1")), GpuUploadMode::ForceOn);
