@@ -118,9 +118,19 @@ pub(crate) struct Figures {
 
 impl Figures {
     /// What the layer aims to stay under: the budget less a sixteenth of
-    /// it, at least [`MARGIN_LEAST`].
+    /// it, at least [`MARGIN_LEAST`]. Under `pascal-4gb` mode, capped at the
+    /// tight 3,200 MiB soft limit ([`crate::pascal::VRAM_SOFT_LIMIT_BYTES`]).
     pub(crate) fn target(&self) -> u64 {
-        self.budget.saturating_sub((self.budget / 16).max(MARGIN_LEAST))
+        self.target_for(crate::console::is_pascal_4gb())
+    }
+
+    pub(crate) fn target_for(&self, pascal_4gb: bool) -> u64 {
+        let base = self.budget.saturating_sub((self.budget / 16).max(MARGIN_LEAST));
+        if pascal_4gb {
+            base.min(crate::pascal::VRAM_SOFT_LIMIT_BYTES)
+        } else {
+            base
+        }
     }
 
     /// The free space the streamed textures' heaps are held at while the
@@ -177,21 +187,28 @@ const UMA_16GB_MAX_PHYS_BYTES: u64 = 18 << 30;
 /// Effective card-memory ceiling (4,800 MiB) for `Console::Handheld` and
 /// `<= 18 GiB` UMA systems when `--card-budget` is unset.
 const HANDHELD_UMA_BUDGET_CAP: u64 = 4_800 << 20;
+/// Tight hard VRAM ceiling (3,450 MiB) for `Console::Pascal4Gb` (4 GB GDDR5)
+/// when `--card-budget` is unset.
+const PASCAL_4GB_BUDGET_CAP: u64 = crate::pascal::VRAM_HARD_CEILING_BYTES;
 
 fn cached_total_physical_ram() -> Option<u64> {
     static RAM: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     *RAM.get_or_init(crate::host::total_physical_ram)
 }
 
-fn effective_card_budget(
+fn effective_card_budget_for(
     system: u64,
     asked: u64,
     handheld: bool,
+    pascal_4gb: bool,
     uma: bool,
     total_phys: Option<u64>,
 ) -> u64 {
     if asked != 0 {
         return system.min(asked);
+    }
+    if pascal_4gb {
+        return system.min(PASCAL_4GB_BUDGET_CAP);
     }
     let uma_16gb = uma && total_phys.is_some_and(|ram| ram <= UMA_16GB_MAX_PHYS_BYTES);
     if handheld || uma_16gb {
@@ -199,6 +216,17 @@ fn effective_card_budget(
     } else {
         system
     }
+}
+
+#[cfg(test)]
+fn effective_card_budget(
+    system: u64,
+    asked: u64,
+    handheld: bool,
+    uma: bool,
+    total_phys: Option<u64>,
+) -> u64 {
+    effective_card_budget_for(system, asked, handheld, false, uma, total_phys)
 }
 
 fn refresh_look(l: &mut Look) {
@@ -209,21 +237,31 @@ fn refresh_look(l: &mut Look) {
     let new_frame = l.at.is_none() || l.frame != frame;
     let asked = ASKED.load(Relaxed);
     let handheld = crate::console::is_handheld();
+    let pascal_4gb = crate::console::is_pascal_4gb();
     let total_phys = cached_total_physical_ram();
     l.figures = crate::host::host().and_then(|h| h.video_memory()).map(|[system, used, ..]| {
         let uma = crate::host::is_uma();
-        let budget = effective_card_budget(system, asked, handheld, uma, total_phys);
+        let budget = effective_card_budget_for(system, asked, handheld, pascal_4gb, uma, total_phys);
         if asked == 0 && budget < system {
             static LOGGED_UMA_CAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             if !LOGGED_UMA_CAP.swap(true, Relaxed) {
-                tracing::info!(
-                    system_mb = system >> 20,
-                    budget_mb = budget >> 20,
-                    handheld,
-                    uma,
-                    total_ram_mb = total_phys.map_or(0, |b| b >> 20),
-                    "card memory: 16 GB UMA / Handheld budget cap active (override with --card-budget)"
-                );
+                if pascal_4gb {
+                    tracing::info!(
+                        system_mb = system >> 20,
+                        soft_limit_mb = crate::pascal::VRAM_SOFT_LIMIT_MIB,
+                        hard_ceiling_mb = budget >> 20,
+                        "card memory: Pascal 4GB tight VRAM ceiling active (soft 3200 MiB / hard 3450 MiB; override with --card-budget)"
+                    );
+                } else {
+                    tracing::info!(
+                        system_mb = system >> 20,
+                        budget_mb = budget >> 20,
+                        handheld,
+                        uma,
+                        total_ram_mb = total_phys.map_or(0, |b| b >> 20),
+                        "card memory: 16 GB UMA / Handheld budget cap active (override with --card-budget)"
+                    );
+                }
             }
         }
         Figures {
@@ -821,5 +859,20 @@ mod tests {
         assert_eq!(effective_texture_drop(1, 2), 2);
         assert_eq!(effective_texture_drop(2, 0), 2);
         assert_eq!(effective_texture_drop(2, 1), 2);
+    }
+
+    #[test]
+    fn pascal_4gb_enforces_3200_soft_and_3450_hard_vram_thresholds() {
+        let system_4gb = 4 * GIB;
+        let system_8gb = 8 * GIB;
+        let budget = effective_card_budget_for(system_4gb, 0, false, true, false, Some(16 * GIB));
+        assert_eq!(budget, 3_450 << 20);
+        let budget_8gb = effective_card_budget_for(system_8gb, 0, false, true, false, Some(16 * GIB));
+        assert_eq!(budget_8gb, 3_450 << 20);
+
+        let figs = Figures { budget, system: system_4gb, used: 0 };
+        assert!(figs.target_for(true) <= 3_200 << 20);
+        let figs_large = Figures { budget: system_8gb, system: system_8gb, used: 0 };
+        assert_eq!(figs_large.target_for(true), 3_200 << 20);
     }
 }

@@ -580,8 +580,10 @@ mod sampler {
 
     fn profile_header(console: crate::console::Console) -> &'static str {
         match console {
+            crate::console::Console::UltraLight => "cekcokGG · UltraLite",
             crate::console::Console::PcOptimized => "cekcokGG · PC-Opt",
             crate::console::Console::Handheld => "cekcokGG · Handheld",
+            crate::console::Console::Pascal4Gb => "cekcokGG · Pascal 4GB",
             crate::console::Console::SeriesS => "cekcokGG · Series S",
             crate::console::Console::SeriesX => "cekcokGG · Series X",
         }
@@ -860,7 +862,14 @@ mod sampler {
     #[test]
     fn header_rt_lite_and_turbo_badges_fit_alongside_every_profile() {
         use crate::console::Console;
-        for console in [Console::PcOptimized, Console::Handheld, Console::SeriesS, Console::SeriesX] {
+        for console in [
+            Console::UltraLight,
+            Console::PcOptimized,
+            Console::Handheld,
+            Console::Pascal4Gb,
+            Console::SeriesS,
+            Console::SeriesX,
+        ] {
             let left = profile_header(console).chars().count() as u16;
             for turbo in [false, true] {
                 for rt_lite in [false, true] {
@@ -882,6 +891,8 @@ mod sampler {
             }
         }
         assert_eq!(profile_header(Console::Handheld), "cekcokGG · Handheld");
+        assert_eq!(profile_header(Console::Pascal4Gb), "cekcokGG · Pascal 4GB");
+        assert_eq!(profile_header(Console::UltraLight), "cekcokGG · UltraLite");
         assert_eq!(header_badge(true, true, true, Some("VRS++")).0, "VRS++·CR");
         assert_eq!(header_badge(true, true, true, Some("VRS+")).0, "VRS+·CR");
         assert_eq!(header_badge(true, true, true, Some("VRS")).0, "VRS·CR");

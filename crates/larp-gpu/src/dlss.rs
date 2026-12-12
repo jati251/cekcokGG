@@ -133,11 +133,14 @@ fn upscaler_of(taken: u64) -> u32 {
 
 /// Pure upscaler selection helper:
 /// - Explicit `asked` (`OWN | DLSS | FSR | XESS`) is honored when ready (else `OWN`).
-/// - `DEFAULT` prefers `DLSS`, then on Intel Arc or `Console::Handheld` prefers `XESS`
-///   before `FSR` (and before falling back to stock TAA2 `OWN`); otherwise `[DLSS, FSR, XESS]`.
-fn resolve_upscaler(
+/// - Under `pascal_4gb`, `DEFAULT` prefers `FSR` (FSR 3.1 compute, pure FP32, no Tensor Cores)
+///   before `XESS` / `DLSS` / `OWN`.
+/// - On Intel Arc or `Console::Handheld`, `DEFAULT` prefers `[DLSS, XESS, FSR]`.
+/// - Otherwise `[DLSS, FSR, XESS]`.
+fn resolve_upscaler_for(
     asked: u32,
     intel_or_handheld: bool,
+    pascal_4gb: bool,
     dlss_ready: bool,
     fsr_ready: bool,
     xess_ready: bool,
@@ -150,7 +153,9 @@ fn resolve_upscaler(
     };
     match asked {
         DEFAULT => {
-            let order = if intel_or_handheld {
+            let order = if pascal_4gb {
+                [FSR, XESS, DLSS]
+            } else if intel_or_handheld {
                 [DLSS, XESS, FSR]
             } else {
                 [DLSS, FSR, XESS]
@@ -162,14 +167,26 @@ fn resolve_upscaler(
     }
 }
 
-/// The upscaler asked for, as it can answer: the default is DLSS where it
-/// is ready, else XeSS (preferred on Intel Arc / Handheld) or FSR where ready,
-/// else the title's own; one asked that is not ready leaves the title's own
-/// ([`status`] says why).
+#[cfg(test)]
+fn resolve_upscaler(
+    asked: u32,
+    intel_or_handheld: bool,
+    dlss_ready: bool,
+    fsr_ready: bool,
+    xess_ready: bool,
+) -> u32 {
+    resolve_upscaler_for(asked, intel_or_handheld, false, dlss_ready, fsr_ready, xess_ready)
+}
+
+/// The upscaler asked for, as it can answer: the default is FSR 3.1 compute
+/// under `pascal-4gb`, else DLSS where it is ready, else XeSS (preferred on
+/// Intel Arc / Handheld) or FSR where ready, else the title's own; one asked
+/// that is not ready leaves the title's own ([`status`] says why).
 fn asked_upscaler() -> u32 {
-    resolve_upscaler(
+    resolve_upscaler_for(
         ASKED_UPSCALER.load(Relaxed),
         crate::host::is_intel_gpu() || crate::console::is_handheld(),
+        crate::console::is_pascal_4gb(),
         ready(DLSS),
         ready(FSR),
         ready(XESS),
@@ -1900,6 +1917,14 @@ mod tests {
         assert_eq!(resolve_upscaler(OWN, true, false, true, true), OWN);
         assert_eq!(resolve_upscaler(XESS, false, true, true, true), XESS);
         assert_eq!(resolve_upscaler(XESS, true, false, true, false), OWN);
+    }
+
+    #[test]
+    fn resolve_upscaler_defaults_to_fsr_in_pascal_4gb_mode() {
+        assert_eq!(super::resolve_upscaler_for(DEFAULT, false, true, true, true, true), FSR);
+        assert_eq!(super::resolve_upscaler_for(DEFAULT, false, true, false, true, true), FSR);
+        assert_eq!(super::resolve_upscaler_for(DEFAULT, false, true, false, false, true), XESS);
+        assert_eq!(super::resolve_upscaler_for(OWN, false, true, true, true, true), OWN);
     }
 
     #[test]
