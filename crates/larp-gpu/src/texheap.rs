@@ -70,11 +70,18 @@ unsafe extern "C" {
 }
 
 /// Top-tier block sizes. Keep the branch's compact mode below a 10 GiB local budget,
-/// and step down to 16 MiB under `PcOptimized` when the local budget is under 7 GiB.
+/// step down to 16 MiB under `PcOptimized` when the local budget is under 7 GiB,
+/// and use 128 MiB streaming blocks on roomy GPUs (>= 6 GiB budget and >= 4 GiB headroom)
+/// to halve driver `CreateHeap` stalls during open-world streaming bursts.
 const BLOCK: u64 = 64 << 20;
 const BLOCK_COMPACT: u64 = 32 << 20;
 const BLOCK_ULTRA_COMPACT: u64 = 16 << 20;
 const BLOCK_HANDHELD: u64 = 8 << 20;
+const BLOCK_STREAMING: u64 = 128 << 20;
+
+fn has_streaming_headroom(figures: Option<crate::cardmem::Figures>) -> bool {
+    figures.is_some_and(|f| f.budget >= 6 << 30 && f.target().saturating_sub(f.used) >= 4 << 30)
+}
 
 fn select_block_size_for(
     override_mb: Option<&str>,
@@ -84,6 +91,7 @@ fn select_block_size_for(
     handheld: bool,
     ultra_light: bool,
     pascal_4gb: bool,
+    streaming_headroom: bool,
 ) -> u64 {
     if let Some(raw) = override_mb
         && let Ok(mb) = raw.trim().parse::<u64>()
@@ -97,6 +105,8 @@ fn select_block_size_for(
         BLOCK_ULTRA_COMPACT
     } else if tight_budget {
         BLOCK_COMPACT
+    } else if streaming_headroom {
+        BLOCK_STREAMING
     } else {
         BLOCK
     }
@@ -116,6 +126,7 @@ fn select_block_size(
         ultra_tight_budget,
         pc_optimized,
         handheld,
+        false,
         false,
         false,
     )
@@ -143,6 +154,7 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
     let override_mb = std::env::var("LARP_TEX_BLOCK_MB").ok();
     let tight = crate::cardmem::tight_budget();
     let ultra_tight = crate::cardmem::ultra_tight_budget();
+    let streaming_headroom = has_streaming_headroom(crate::cardmem::figures());
     let block = select_block_size_for(
         override_mb.as_deref(),
         tight,
@@ -151,6 +163,7 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
         crate::console::is_handheld(),
         false, // Desktop Low shares PcOptimized's healthy texheap block sizing
         crate::console::is_pascal_4gb(),
+        streaming_headroom,
     );
     let residency_on = crate::residency::enabled();
     let (rt_priority, streaming_priority) = if residency_on {
@@ -310,8 +323,8 @@ pub(crate) fn blocks() -> Option<[u64; 3]> {
 #[cfg(test)]
 mod tests {
     use super::{
-        BLOCK, BLOCK_COMPACT, BLOCK_HANDHELD, BLOCK_ULTRA_COMPACT, select_block_size,
-        select_block_size_for,
+        BLOCK, BLOCK_COMPACT, BLOCK_HANDHELD, BLOCK_STREAMING, BLOCK_ULTRA_COMPACT,
+        has_streaming_headroom, select_block_size, select_block_size_for,
     };
 
     #[test]
@@ -333,41 +346,52 @@ mod tests {
     fn profile_block_sizing_uses_16mib_for_ultra_light_and_8mib_for_pascal_4gb() {
         // ultra-light -> 16 MiB regardless of tight/ultra_tight flags.
         assert_eq!(
-            select_block_size_for(None, false, false, false, false, true, false),
+            select_block_size_for(None, false, false, false, false, true, false, true),
             16 << 20
         );
         assert_eq!(
-            select_block_size_for(None, true, false, false, false, true, false),
+            select_block_size_for(None, true, false, false, false, true, false, false),
             16 << 20
         );
         assert_eq!(
-            select_block_size_for(None, true, true, true, false, true, false),
+            select_block_size_for(None, true, true, true, false, true, false, false),
             16 << 20
         );
 
         // pascal-4gb -> 8 MiB regardless of other flags.
         assert_eq!(
-            select_block_size_for(None, false, false, false, false, false, true),
+            select_block_size_for(None, false, false, false, false, false, true, true),
             8 << 20
         );
         assert_eq!(
-            select_block_size_for(None, true, true, true, false, true, true),
+            select_block_size_for(None, true, true, true, false, true, true, false),
             8 << 20
+        );
+
+        // Roomy desktop GPU -> 128 MiB streaming blocks.
+        let card = |budget, used| Some(crate::cardmem::Figures { budget, used, system: 12 << 30 });
+        assert!(has_streaming_headroom(card(10 << 30, 1 << 30)));
+        assert!(!has_streaming_headroom(card(5 << 30, 0)));
+        assert!(!has_streaming_headroom(card(7 << 30, 3 << 30)));
+        assert!(!has_streaming_headroom(None));
+        assert_eq!(
+            select_block_size_for(None, false, false, true, false, false, false, true),
+            BLOCK_STREAMING
         );
 
         // Explicit valid LARP_TEX_BLOCK_MB override wins; negative/malformed falls back.
         assert_eq!(
-            select_block_size_for(Some("32"), false, false, false, false, true, false),
+            select_block_size_for(Some("32"), false, false, false, false, true, false, false),
             32 << 20
         );
         for bad in ["", "   ", "0", "-8", "7", "257", "abc", "16mb"] {
             assert_eq!(
-                select_block_size_for(Some(bad), false, false, false, false, true, false),
+                select_block_size_for(Some(bad), false, false, false, false, true, false, false),
                 16 << 20,
                 "malformed `{bad}` should fall back to 16 MiB on ultra-light"
             );
             assert_eq!(
-                select_block_size_for(Some(bad), false, false, false, false, false, true),
+                select_block_size_for(Some(bad), false, false, false, false, false, true, false),
                 8 << 20,
                 "malformed `{bad}` should fall back to 8 MiB on pascal-4gb"
             );
