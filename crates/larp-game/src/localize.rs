@@ -38,6 +38,14 @@ pub const STRING_ASSIGN_RVA: u32 = 0x00eb_ba60;
 /// `push rsi; push rdi; sub rsp, 0x28; mov rsi, rcx` (zero RIP-relative ops).
 pub const STRING_ASSIGN_ENTRY: &[u8] = &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x89, 0xCE];
 
+/// RVA of `CTextObject::SetResolvedText(this, const char* text) -> bool` in Scarlett 1.0.2.1
+/// (resolves Help Tips, `~INPUT_...~` prompts, and `TAUNT`/`GOODBYE` action labels).
+pub const TEXT_RESOLVE_RVA: u32 = 0x00c3_fa80;
+
+/// Verified 12-byte prologue at `0x00C3FA80`:
+/// `push r15; push r14; push r13; push r12; push rsi; push rdi; push rbp; push rbx` (zero RIP-relative ops).
+pub const TEXT_RESOLVE_ENTRY: &[u8] = &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53];
+
 /// Maximum string byte length considered for translation or capture.
 const MAX_TEXT_BYTES: usize = 2048;
 
@@ -94,6 +102,7 @@ pub const BUILTIN_ID_ID: &[(&str, &str)] = &[
     ("Use", "Gunakan"),
     ("Follow", "Ikuti"),
     ("Wait", "Tunggu"),
+    ("Goodbye", "Sampai Jumpa"),
     ("Workers", "Pekerja"),
     ("Worker", "Pekerja"),
     ("RESUME", "LANJUTKAN"),
@@ -257,15 +266,22 @@ impl Dictionary {
         self.by_hash.is_empty() && self.by_text.is_empty()
     }
 
-    /// Look up by exact English text first, then case-insensitive fallback
-    /// preserving ALL-CAPS when the input string is uppercase.
+    /// Look up by exact English text first, then trimmed / `~z~`-stripped, then
+    /// case-insensitive fallback preserving ALL-CAPS when the input is uppercase.
     pub fn lookup_str(&self, text: &str) -> Option<&CStr> {
         if let Some(exact) = self.by_text.get(text) {
             return Some(exact.as_c_str());
         }
-        let lower = text.to_lowercase();
+        let trimmed = text.trim();
+        let core = trimmed.strip_prefix("~z~").unwrap_or(trimmed).trim();
+        if core != text
+            && let Some(exact) = self.by_text.get(core)
+        {
+            return Some(exact.as_c_str());
+        }
+        let lower = core.to_lowercase();
         let (normal, upper) = self.by_lower.get(&lower)?;
-        if is_all_caps(text) {
+        if is_all_caps(core) {
             Some(upper.as_c_str())
         } else {
             Some(normal.as_c_str())
@@ -354,6 +370,12 @@ type StringAssignFn = unsafe extern "system" fn(*mut c_void, *const c_char);
 #[cfg(windows)]
 static STRING_ASSIGN_ORIG: AtomicUsize = AtomicUsize::new(0);
 
+#[cfg(windows)]
+type TextResolveFn = unsafe extern "system" fn(*mut c_void, *const c_char) -> u8;
+
+#[cfg(windows)]
+static TEXT_RESOLVE_ORIG: AtomicUsize = AtomicUsize::new(0);
+
 /// Returns `true` if `raw` requests the Indonesian (`id-ID`) translation mod.
 pub fn is_indonesian_locale(raw: Option<&str>) -> bool {
     let Some(tag) = raw.map(str::trim) else {
@@ -413,6 +435,24 @@ pub fn build_dictionary(extra_files: &[PathBuf]) -> Dictionary {
                         if let Some(hash) = parse_hash_key(&k) {
                             by_hash.insert(hash, c);
                         } else {
+                            // Also index plain "Tip: ..." and bare body for "~b~Tip:~b~ ..." entries
+                            // in case Scaleform receives pre-formatted text without RAGE ~b~ tags.
+                            if let Some(rest_en) = k.strip_prefix("~b~Tip:~b~ ") {
+                                let rest_id = v
+                                    .strip_prefix("~b~Tips:~b~ ")
+                                    .or_else(|| v.strip_prefix("~b~Tip:~b~ "))
+                                    .unwrap_or(&v);
+                                if let Ok(c_body) = CString::new(rest_id) {
+                                    insert_lower_fallback(&mut by_lower, rest_en, rest_id, &c_body);
+                                    by_text.entry(rest_en.to_owned()).or_insert(c_body);
+                                }
+                                let plain_en = format!("Tip: {rest_en}");
+                                let plain_id = format!("Tips: {rest_id}");
+                                if let Ok(c_plain) = CString::new(plain_id.as_str()) {
+                                    insert_lower_fallback(&mut by_lower, &plain_en, &plain_id, &c_plain);
+                                    by_text.entry(plain_en).or_insert(c_plain);
+                                }
+                            }
                             insert_lower_fallback(&mut by_lower, &k, &v, &c);
                             by_text.insert(k, c);
                         }
@@ -505,7 +545,7 @@ fn record_capture_entry(key: String, english: &str) {
     st.seen.insert(key.clone());
     st.ordered.insert(key, english.to_owned());
     st.unsaved += 1;
-    if st.unsaved >= 32 {
+    if st.unsaved >= 8 {
         st.unsaved = 0;
         flush_capture_locked(&st);
     }
@@ -597,6 +637,30 @@ unsafe extern "system" fn string_assign_hook(dst: *mut c_void, src: *const c_cha
     unsafe { orig(dst, src) };
 }
 
+#[cfg(windows)]
+unsafe extern "system" fn text_resolve_hook(obj: *mut c_void, text_ptr: *const c_char) -> u8 {
+    let orig_addr = TEXT_RESOLVE_ORIG.load(Ordering::Acquire);
+    if orig_addr == 0 {
+        return 0;
+    }
+    // SAFETY: `orig_addr` was written by `larp_loader::detour` before any title thread runs.
+    let orig: TextResolveFn = unsafe { std::mem::transmute(orig_addr) };
+    if text_ptr.is_null() {
+        return unsafe { orig(obj, text_ptr) };
+    }
+    // SAFETY: `text_ptr` is a NUL-terminated UTF-8 string passed to `CTextObject::SetResolvedText`.
+    let cstr = unsafe { CStr::from_ptr(text_ptr) };
+    if let Ok(text) = cstr.to_str() {
+        if CAPTURE.get().is_some() {
+            record_capture(text);
+        }
+        if let Some(translated) = lookup_text(text) {
+            return unsafe { orig(obj, translated.as_ptr()) };
+        }
+    }
+    unsafe { orig(obj, text_ptr) }
+}
+
 /// Installs the Indonesian runtime localization hooks (`CTextDatabase::Lookup`
 /// for subtitles/HUD/UI labels + `string_assign` for Scaleform UI) and/or
 /// opt-in English string auto-capture (`LARP_TEXT_DUMP=1`) on 1.0.2.1.
@@ -674,6 +738,23 @@ pub unsafe fn install(
         )
     }
     .map_err(|e| format!("string_assign detour failed: {e}"))?;
+
+    // 3. CTextObject::SetResolvedText (Help Tips, ~INPUT_~ prompts, action labels).
+    let resolve_at = image
+        .code_address(TEXT_RESOLVE_RVA)
+        .map_err(|e| e.to_string())?;
+    let resolve_replacement = text_resolve_hook as TextResolveFn as usize;
+    // SAFETY: verified 12-byte prologue at `0x00C3FA80` with no RIP-relative ops.
+    unsafe {
+        larp_loader::detour(
+            resolve_at,
+            TEXT_RESOLVE_ENTRY,
+            &[],
+            resolve_replacement,
+            &TEXT_RESOLVE_ORIG,
+        )
+    }
+    .map_err(|e| format!("CTextObject::SetResolvedText detour failed: {e}"))?;
     Ok(dict_len)
 }
 
