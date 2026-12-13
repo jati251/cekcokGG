@@ -1698,12 +1698,14 @@ impl UploadHeapKind {
 /// path so tiny per-draw bind buffers continue using the placed upload suballocator.
 const FAST_UPLOAD_MIN_BYTES: u64 = 256 << 10;
 
-/// Parses `LARP_GPU_UPLOAD` (`auto` default | `1` | `rebar` | `0`).
+/// Parses `LARP_GPU_UPLOAD` (`0` default opt-in | `auto` | `1` | `rebar`).
+/// Kept opt-in by default because `D3D12_HEAP_TYPE_GPU_UPLOAD` (`COMMON` state)
+/// can cause world shadow/lighting flicker on discrete ReBAR GPUs.
 pub(crate) fn parse_gpu_upload_mode(val: Option<&str>) -> GpuUploadMode {
     match val.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("auto") => GpuUploadMode::Auto,
         Some("1" | "on" | "true" | "yes" | "rebar" | "enabled") => GpuUploadMode::ForceOn,
-        Some("0" | "off" | "false" | "no" | "disabled") => GpuUploadMode::ForceOff,
-        _ => GpuUploadMode::Auto,
+        _ => GpuUploadMode::ForceOff,
     }
 }
 
@@ -3675,12 +3677,27 @@ struct HeapScatter {
 
 static HEAP_SCATTER: OnceLock<Option<HeapScatter>> = OnceLock::new();
 
+fn resolve_heap_scatter_for_upload(raw: Option<&str>, upload_kind: UploadHeapKind) -> bool {
+    if let Some(v) = parse_heap_scatter_env(raw) {
+        return v;
+    }
+    if raw
+        .map(|s| s.trim().eq_ignore_ascii_case("auto"))
+        .unwrap_or(false)
+    {
+        return upload_kind != UploadHeapKind::Standard;
+    }
+    false
+}
+
 fn heap_scatter_on() -> bool {
-    static ENV: OnceLock<Option<bool>> = OnceLock::new();
-    let env_override = *ENV.get_or_init(|| {
-        parse_heap_scatter_env(std::env::var("LARP_HEAP_SCATTER").ok().as_deref())
-    });
-    env_override.unwrap_or(false)
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        resolve_heap_scatter_for_upload(
+            std::env::var("LARP_HEAP_SCATTER").ok().as_deref(),
+            upload_heap_kind(),
+        )
+    })
 }
 
 impl HeapScatter {
@@ -3720,7 +3737,10 @@ impl HeapScatter {
         })();
         match made {
             Ok(s) => {
-                tracing::info!("heap scatter: compute shader ready (replaces batched CopyBufferRegion for fed heap)");
+                tracing::info!(
+                    upload_heap = upload_heap_kind().label(),
+                    "heap scatter: compute shader ready (replaces batched CopyBufferRegion for fed heap)"
+                );
                 Some(s)
             }
             Err(e) => {
@@ -17484,8 +17504,8 @@ mod gpu_upload_tests {
 
     #[test]
     fn parse_gpu_upload_mode_handles_auto_on_off_and_aliases() {
-        assert_eq!(parse_gpu_upload_mode(None), GpuUploadMode::Auto);
-        assert_eq!(parse_gpu_upload_mode(Some("")), GpuUploadMode::Auto);
+        assert_eq!(parse_gpu_upload_mode(None), GpuUploadMode::ForceOff);
+        assert_eq!(parse_gpu_upload_mode(Some("")), GpuUploadMode::ForceOff);
         assert_eq!(parse_gpu_upload_mode(Some("auto")), GpuUploadMode::Auto);
         assert_eq!(parse_gpu_upload_mode(Some("AUTO")), GpuUploadMode::Auto);
         assert_eq!(parse_gpu_upload_mode(Some("1")), GpuUploadMode::ForceOn);
@@ -17538,6 +17558,19 @@ mod gpu_upload_tests {
             resolve_upload_heap_for_vram(GpuUploadMode::ForceOff, true, true, true, 24 * 1024),
             UploadHeapKind::Standard
         );
+    }
+
+    #[test]
+    fn resolve_heap_scatter_supports_auto_rebar_and_explicit_overrides() {
+        assert!(!resolve_heap_scatter_for_upload(None, UploadHeapKind::GpuUpload));
+        assert!(!resolve_heap_scatter_for_upload(Some("auto"), UploadHeapKind::Standard));
+        assert!(resolve_heap_scatter_for_upload(Some("auto"), UploadHeapKind::GpuUpload));
+        assert!(resolve_heap_scatter_for_upload(
+            Some("auto"),
+            UploadHeapKind::UmaL0 { write_back: true }
+        ));
+        assert!(resolve_heap_scatter_for_upload(Some("1"), UploadHeapKind::Standard));
+        assert!(!resolve_heap_scatter_for_upload(Some("0"), UploadHeapKind::GpuUpload));
     }
 
     #[test]

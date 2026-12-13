@@ -142,6 +142,17 @@ fn parse(s: &Setting, value: &str) -> Option<Pick> {
     if value.eq_ignore_ascii_case("default") {
         return Some(None);
     }
+    if s.target == Target::PerformanceProfile {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "super-low" | "super_low" | "superlow" | "potato" | "experimental" => {
+                return Some(Some(0));
+            }
+            "low" | "low-end" | "lowend" | "ultra-light" => return Some(Some(1)),
+            "balanced" | "med" | "medium" => return Some(Some(2)),
+            "high" | "ultra" => return Some(Some(3)),
+            _ => {}
+        }
+    }
     if let Some(i) = s
         .choices
         .iter()
@@ -232,9 +243,10 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             }
         }
         Target::PerformanceProfile => match text.trim().to_ascii_lowercase().as_str() {
-            "0" | "low-end" | "lowend" | "low" | "ultra-light" | "potato" => Some(0.0),
-            "1" | "balanced" | "med" | "medium" => Some(1.0),
-            "2" | "high" | "ultra" => Some(2.0),
+            "0" | "super-low" | "super_low" | "superlow" | "potato" | "experimental" => Some(0.0),
+            "1" | "low" | "low-end" | "lowend" | "ultra-light" => Some(1.0),
+            "2" | "balanced" | "med" | "medium" => Some(2.0),
+            "3" | "high" | "ultra" => Some(3.0),
             _ => None,
         },
         Target::DisplayMode => match text.trim().to_ascii_lowercase().as_str() {
@@ -527,12 +539,12 @@ const ULTRA_LIGHT_SOFT_DEFAULTS: &[(&str, &str)] = &[
     ("upscaler_sharpening", "0.3"),
     ("frame_generator", "dlss"),
     ("async_compute_enabled", "on"),
-    ("vrs_enabled", "off"),
+    ("vrs_enabled", "on"),
     ("draw_scale", "85%"),
     ("lod_scale", "0.5"),
     ("grass_lod", "0.25"),
     ("small_cull_threshold", "2"),
-    ("max_tex_upgrades_per_frame", "2"),
+    ("max_tex_upgrades_per_frame", "8"),
     ("crowd_density", "50%"),
     ("traffic_density", "50%"),
     ("vehicle_hd_count", "1"),
@@ -554,14 +566,14 @@ const ULTRA_LIGHT_SOFT_DEFAULTS: &[(&str, &str)] = &[
     ("tree_tessellation_enabled", "off"),
     ("water_tessellation_quality", "low"),
     ("water_lighting_quality", "low"),
-    ("ssro_sample_count", "1"),
+    ("ssro_sample_count", "4"),
     ("map_msaa", "off"),
     ("deepsurface_quality", "medium"),
     ("imposter_quality", "low"),
     ("decal_quality", "low"),
     ("particle_quality", "medium"),
-    ("directional_shadow_quality", "low"),
-    ("shadow_soft_shadows", "low"),
+    ("directional_shadow_quality", "medium"),
+    ("shadow_soft_shadows", "medium"),
     ("shadow_grass_shadows", "low"),
     ("shadow_long_shadows", "off"),
     ("shadow_particle_shadows", "off"),
@@ -573,16 +585,56 @@ const ULTRA_LIGHT_SOFT_DEFAULTS: &[(&str, &str)] = &[
     ("dark_edges", "off"),
     ("heat_haze", "off"),
     ("lens_flares_screen_res_div_exponent", "3"),
-    ("rt_directional_shadows", "low"),
-    ("rt_local_shadows", "low"),
+    ("rt_directional_shadows", "medium"),
+    ("rt_local_shadows", "medium"),
     ("rt_lod_light_shadows", "off"),
     ("rt_dynamic_shadows", "on"),
     ("reflection_quality", "low"),
-    ("global_illumination_quality", "low"),
-    ("bvh_quality", "low"),
+    ("global_illumination_quality", "medium"),
+    ("bvh_quality", "medium"),
     ("water_reflection_ssr", "off"),
     ("water_reflection_res_x", "256"),
     ("water_reflection_res_y", "128"),
+    ("local_shadow_quality", "medium"),
+    ("shadow_alpha_shadow_quality", "medium"),
+    ("water_quality", "low"),
+    ("water_simulation_quality", "low"),
+    ("water_surface_wave_sim_quality", "low"),
+    ("damage_models_enabled", "off"),
+    ("decoration_resolution_shift", "2"),
+    ("vehicle_lod_bias", "0.5"),
+    ("texture_streaming_quality", "low"),
+    ("tex_lod_scale_slod1", "2"),
+    ("tex_lod_scale_slod2", "4"),
+    ("tex_lod_scale_slod3", "8"),
+    ("tex_lod_scale_slod4", "16"),
+];
+
+/// Layer 4.6: Experimental `Super Low` brutal-FPS soft defaults layered above
+/// `ULTRA_LIGHT_SOFT_DEFAULTS` when `performance_profile = super-low` (or
+/// `--console super-low` / `LARP_PROFILE=super-low`). Pairs with real RAGE 9
+/// RenderPhase pruning + 4-frame stagger, distance-capped RT TLAS, BVH
+/// micro-prop filtering, `0.45x` tree imposter scaling, and native DXIL
+/// shaders while keeping RTGI ON (`global_illumination_quality = low`) and
+/// `rt_dynamic_shadows = on` so interiors never blow out and player shadows
+/// remain intact.
+const SUPER_LOW_SOFT_DEFAULTS: &[(&str, &str)] = &[
+    ("upscaler_mode", "ultra performance"),
+    ("draw_scale", "50%"),
+    ("texture_detail", "2 levels down"),
+    ("vrs_enabled", "on"),
+    ("crowd_density", "25%"),
+    ("traffic_density", "25%"),
+    ("small_cull_threshold", "4"),
+    ("deepsurface_quality", "low"),
+    ("particle_quality", "low"),
+    ("max_tex_upgrades_per_frame", "8"),
+    ("ped_max_texture_quality", "low"),
+    ("ped_prop_max_texture_quality", "low"),
+    ("tex_lod_scale_slod1", "1"),
+    ("tex_lod_scale_slod2", "2"),
+    ("tex_lod_scale_slod3", "4"),
+    ("tex_lod_scale_slod4", "8"),
 ];
 
 /// Balanced soft defaults (`performance_profile = balanced` -> `Console::PcOptimized`):
@@ -616,6 +668,18 @@ const BALANCED_SOFT_DEFAULTS: &[(&str, &str)] = &[
     ("rt_lod_light_shadows", "off"),
     ("rt_dynamic_shadows", "on"),
     ("motion_blur", "off"),
+    ("local_shadow_quality", "medium"),
+    ("shadow_alpha_shadow_quality", "medium"),
+    ("water_quality", "medium"),
+    ("water_simulation_quality", "medium"),
+    ("water_surface_wave_sim_quality", "medium"),
+    ("damage_models_enabled", "on"),
+    ("decoration_resolution_shift", "1"),
+    ("vehicle_lod_bias", "0"),
+    ("tex_lod_scale_slod1", "3"),
+    ("tex_lod_scale_slod2", "6"),
+    ("tex_lod_scale_slod3", "12"),
+    ("tex_lod_scale_slod4", "24"),
 ];
 
 /// High-fidelity soft defaults (`performance_profile = high` / Series X in
@@ -657,6 +721,14 @@ const HIGH_SOFT_DEFAULTS: &[(&str, &str)] = &[
     ("rt_local_shadows", "high"),
     ("rt_dynamic_shadows", "on"),
     ("bvh_quality", "high"),
+    ("local_shadow_quality", "high"),
+    ("shadow_alpha_shadow_quality", "high"),
+    ("water_quality", "high"),
+    ("water_simulation_quality", "high"),
+    ("water_surface_wave_sim_quality", "high"),
+    ("damage_models_enabled", "on"),
+    ("decoration_resolution_shift", "0"),
+    ("vehicle_lod_bias", "0"),
 ];
 
 /// Keys actively taking effect from each soft-default layer (not overridden by
@@ -698,7 +770,7 @@ fn apply_soft_defaults(
         .iter()
         .find(|o| o.def.target == Target::PerformanceProfile)
         .and_then(|o| o.env.as_ref().map(|e| e.1 as usize).or(o.wanted))
-        .unwrap_or(0);
+        .unwrap_or_else(|| if larp_gpu::console::is_super_low() { 0 } else { 1 });
     let mut pc_opt_applied = Vec::new();
     let mut rt_lite_applied = Vec::new();
     let mut turbo_applied = Vec::new();
@@ -721,23 +793,40 @@ fn apply_soft_defaults(
             }
         }
     };
-    if profile_choice != 2
+    if profile_choice != 3
         && (pc_optimized || turbo || handheld || ultra_light || pascal_4gb)
         && rage_tuning
     {
         apply_layer(PC_OPT_SOFT_DEFAULTS, &mut pc_opt_applied);
     }
     match profile_choice {
-        1 => {
-            // Balanced: smooth 60+ FPS without extreme low-end cuts.
-            apply_layer(BALANCED_SOFT_DEFAULTS, &mut ultra_light_applied);
+        0 => {
+            // Super Low (Experimental): brutal FPS RAGE 9 diet + real phase/BVH/imposter/native-DXIL cuts.
+            if rt_lite {
+                apply_layer(RT_LITE_SOFT_DEFAULTS, &mut rt_lite_applied);
+            }
+            if turbo {
+                apply_layer(TURBO_SOFT_DEFAULTS, &mut turbo_applied);
+            }
+            if handheld {
+                apply_layer(HANDHELD_SOFT_DEFAULTS, &mut handheld_applied);
+            }
+            apply_layer(ULTRA_LIGHT_SOFT_DEFAULTS, &mut ultra_light_applied);
+            apply_layer(SUPER_LOW_SOFT_DEFAULTS, &mut ultra_light_applied);
+            if pascal_4gb {
+                apply_layer(PASCAL_4GB_SOFT_DEFAULTS, &mut pascal_4gb_applied);
+            }
         }
         2 => {
-            // High: visual priority with stability fixes only.
+            // Balanced: smooth 60+ FPS without extreme low cuts.
+            apply_layer(BALANCED_SOFT_DEFAULTS, &mut ultra_light_applied);
+        }
+        3 => {
+            // High: 1:1 Xbox Series X visual fidelity.
             apply_layer(HIGH_SOFT_DEFAULTS, &mut ultra_light_applied);
         }
         _ => {
-            // Low-End (0, default): brutal super-diet lightweight for potato PCs.
+            // Low (1, default): clean lightweight preset.
             if rt_lite {
                 apply_layer(RT_LITE_SOFT_DEFAULTS, &mut rt_lite_applied);
             }
@@ -1621,10 +1710,63 @@ pub unsafe fn updating(manager: usize) {
 /// # Safety
 /// `manager` must be the title's settings manager, at the entry of its
 /// update's condition.
+/// Minimum seconds between HyperDRS-driven `small_cull_threshold` updates.
+const DYNAMIC_CULL_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Last applied HyperDRS gear for dynamic `small_cull_threshold` (`0 = Cruise`).
+static LAST_DYNAMIC_CULL_GEAR: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(0);
+static LAST_DYNAMIC_CULL_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+/// Opt-in (`LARP_DYNAMIC_CULL=1`): kept OFF by default so live
+/// `frame_settings_mgr_apply` commits never disturb active shadow/lighting state.
+fn parse_dynamic_cull_env(raw: Option<&str>, _pc_optimized: bool) -> bool {
+    matches!(
+        raw.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "on" | "true" | "yes")
+    )
+}
+
+fn dynamic_cull_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        parse_dynamic_cull_env(
+            std::env::var("LARP_DYNAMIC_CULL").ok().as_deref(),
+            larp_gpu::console::is_pc_optimized(),
+        )
+    })
+}
+
+/// Computes the effective `small_cull_threshold` for a given baseline value and
+/// live [`larp_gpu::drs::HyperGear`].
+fn compute_dynamic_small_cull(base: f64, gear: larp_gpu::drs::HyperGear) -> f64 {
+    match gear {
+        larp_gpu::drs::HyperGear::Cruise => base,
+        larp_gpu::drs::HyperGear::Relief => (base + 1.0).min(5.0),
+        larp_gpu::drs::HyperGear::Overdrive => (base + 2.0).min(6.0),
+    }
+}
+
+fn dynamic_cull_pending_gear() -> Option<larp_gpu::drs::HyperGear> {
+    if !dynamic_cull_enabled() {
+        return None;
+    }
+    let gear = larp_gpu::drs::current_gear();
+    if gear as u8 == LAST_DYNAMIC_CULL_GEAR.load(Ordering::Relaxed) {
+        return None;
+    }
+    let guard = LAST_DYNAMIC_CULL_AT.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.is_some_and(|at| at.elapsed() < DYNAMIC_CULL_COOLDOWN) {
+        return None;
+    }
+    Some(gear)
+}
+
 pub unsafe fn asking(manager: usize) {
     #[cfg(feature = "diagnostics")]
     count::asked();
-    if !QUEUED.load(Ordering::Acquire) {
+    let dynamic_gear = dynamic_cull_pending_gear();
+    if !QUEUED.load(Ordering::Acquire) && dynamic_gear.is_none() {
         return;
     }
     #[cfg(feature = "diagnostics")]
@@ -1687,6 +1829,24 @@ pub unsafe fn asking(manager: usize) {
         let scale = draw_scale_value(&s.opts);
         // SAFETY: our copy, BLOCK_SIZE bytes.
         unsafe { apply_draw_scale(block, &s.opts, scale) };
+    }
+    if let Some(gear) = dynamic_gear {
+        if let Some(o) = s.opts.iter().find(|o| o.def.key == "small_cull_threshold")
+            && o.env.is_none()
+            && o.running.is_none()
+            && let Some(base) = o
+                .soft_default
+                .map(|i| o.def.choices[i].value)
+                .or(o.title)
+        {
+            let target_val = compute_dynamic_small_cull(base, gear);
+            // SAFETY: our copy, BLOCK_SIZE bytes.
+            unsafe { put(block, o.def.target, target_val) };
+            given.push(format!("small_cull_threshold(drs)={target_val:.1}"));
+        }
+        LAST_DYNAMIC_CULL_GEAR.store(gear as u8, Ordering::Relaxed);
+        *LAST_DYNAMIC_CULL_AT.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(std::time::Instant::now());
     }
     QUEUED.store(false, Ordering::Release);
     drop(guard);
@@ -1953,6 +2113,9 @@ mod tests {
             .chain(TURBO_SOFT_DEFAULTS.iter())
             .chain(HANDHELD_SOFT_DEFAULTS.iter())
             .chain(ULTRA_LIGHT_SOFT_DEFAULTS.iter())
+            .chain(SUPER_LOW_SOFT_DEFAULTS.iter())
+            .chain(BALANCED_SOFT_DEFAULTS.iter())
+            .chain(HIGH_SOFT_DEFAULTS.iter())
             .chain(PASCAL_4GB_SOFT_DEFAULTS.iter())
         {
             let def = SETTINGS
@@ -2481,29 +2644,57 @@ shadow_long_shadows = on
         assert!(applied.pascal_4gb.is_empty());
         assert_eq!(opt_by_key(&opts, "upscaler").written(), Some(1.0)); // dlss
         assert_eq!(opt_by_key(&opts, "frame_generator").written(), Some(1.0)); // dlss (MFG)
-        assert_eq!(opt_by_key(&opts, "vrs_enabled").written(), Some(0.0)); // VRS OFF on ultra-light (prevents moving asphalt pixelation)
+        assert_eq!(opt_by_key(&opts, "vrs_enabled").written(), Some(1.0)); // Native RAGE VRS ON
         assert_eq!(opt_by_key(&opts, "async_compute_enabled").written(), Some(1.0)); // Async Compute ON
         assert_eq!(opt_by_key(&opts, "motion_blur").written(), Some(0.0));
         assert_eq!(opt_by_key(&opts, "depth_of_field").written(), Some(0.0));
         assert_eq!(opt_by_key(&opts, "rt_lod_light_shadows").written(), Some(0.0));
         assert_eq!(opt_by_key(&opts, "rt_dynamic_shadows").written(), Some(1.0));
+        assert_eq!(opt_by_key(&opts, "global_illumination_quality").written(), Some(1.0)); // medium denoiser floor
+        assert_eq!(opt_by_key(&opts, "ssro_sample_count").written(), Some(4.0)); // anti-jitter contact shadows
         assert_eq!(opt_by_key(&opts, "volumetrics_quality").written(), Some(0.0));
     }
 
     #[test]
-    fn performance_profile_switches_between_low_end_balanced_and_high() {
-        let low = file::File::parse("performance_profile = low-end\n");
-        let (opts_low, _) = build_opts_full(&low, Path::new("settings.ini"), |_| None, true, true, true, true, false, true, false);
-        assert_eq!(opt_by_key(&opts_low, "draw_scale").written(), Some(0.85));
-        assert_eq!(opt_by_key(&opts_low, "crowd_density").written(), Some(0.5));
-        assert_eq!(opt_by_key(&opts_low, "global_illumination_quality").written(), Some(0.0));
-        assert_eq!(opt_by_key(&opts_low, "upscaler_sharpening").written(), Some(0.3));
+    fn performance_profile_switches_between_super_low_low_balanced_and_high() {
+        let super_low = file::File::parse("performance_profile = super-low\n");
+        let (opts_sl, _) = build_opts_full(&super_low, Path::new("settings.ini"), |_| None, true, true, true, true, false, true, false);
+        assert_eq!(opt_by_key(&opts_sl, "draw_scale").written(), Some(0.5));
+        assert_eq!(opt_by_key(&opts_sl, "crowd_density").written(), Some(0.25));
+        assert_eq!(opt_by_key(&opts_sl, "traffic_density").written(), Some(0.25));
+        assert_eq!(opt_by_key(&opts_sl, "texture_detail").written(), Some(2.0));
+        assert_eq!(opt_by_key(&opts_sl, "vrs_enabled").written(), Some(1.0));
+        assert_eq!(opt_by_key(&opts_sl, "small_cull_threshold").written(), Some(4.0));
+        assert_eq!(opt_by_key(&opts_sl, "global_illumination_quality").written(), Some(1.0));
+        assert_eq!(opt_by_key(&opts_sl, "ssro_sample_count").written(), Some(4.0));
+        assert_eq!(opt_by_key(&opts_sl, "rt_dynamic_shadows").written(), Some(1.0));
+
+        // Both `low` and legacy `low-end` resolve to the Low tier.
+        for low_ini in ["performance_profile = low\n", "performance_profile = low-end\n"] {
+            let low = file::File::parse(low_ini);
+            let (opts_low, _) = build_opts_full(&low, Path::new("settings.ini"), |_| None, true, true, true, true, false, true, false);
+            assert_eq!(opt_by_key(&opts_low, "draw_scale").written(), Some(0.85));
+            assert_eq!(opt_by_key(&opts_low, "crowd_density").written(), Some(0.5));
+            assert_eq!(opt_by_key(&opts_low, "vrs_enabled").written(), Some(1.0));
+            assert_eq!(opt_by_key(&opts_low, "global_illumination_quality").written(), Some(1.0));
+            assert_eq!(opt_by_key(&opts_low, "upscaler_sharpening").written(), Some(0.3));
+            assert_eq!(opt_by_key(&opts_low, "local_shadow_quality").written(), Some(1.0));
+            assert_eq!(opt_by_key(&opts_low, "water_simulation_quality").written(), Some(0.0));
+            assert_eq!(opt_by_key(&opts_low, "damage_models_enabled").written(), Some(0.0));
+            assert_eq!(opt_by_key(&opts_low, "decoration_resolution_shift").written(), Some(2.0));
+            assert_eq!(opt_by_key(&opts_low, "vehicle_lod_bias").written(), Some(0.5));
+            assert_eq!(opt_by_key(&opts_low, "rt_dynamic_shadows").written(), Some(1.0));
+        }
 
         let bal = file::File::parse("performance_profile = balanced\n");
         let (opts_bal, _) = build_opts_full(&bal, Path::new("settings.ini"), |_| None, true, true, true, true, false, true, false);
         assert_eq!(opt_by_key(&opts_bal, "draw_scale").written(), Some(0.85));
         assert_eq!(opt_by_key(&opts_bal, "crowd_density").written(), Some(0.75));
         assert_eq!(opt_by_key(&opts_bal, "upscaler_sharpening").written(), Some(0.4));
+        assert_eq!(opt_by_key(&opts_bal, "local_shadow_quality").written(), Some(1.0));
+        assert_eq!(opt_by_key(&opts_bal, "water_simulation_quality").written(), Some(1.0));
+        assert_eq!(opt_by_key(&opts_bal, "damage_models_enabled").written(), Some(1.0));
+        assert_eq!(opt_by_key(&opts_bal, "decoration_resolution_shift").written(), Some(1.0));
 
         let high = file::File::parse("performance_profile = high\n");
         let (opts_high, _) = build_opts_full(&high, Path::new("settings.ini"), |_| None, true, true, true, true, false, true, false);
@@ -2512,5 +2703,28 @@ shadow_long_shadows = on
         assert_eq!(opt_by_key(&opts_high, "global_illumination_quality").written(), Some(2.0));
         assert_eq!(opt_by_key(&opts_high, "upscaler_mode").written(), Some(2.0 / 3.0));
         assert_eq!(opt_by_key(&opts_high, "upscaler_sharpening").written(), Some(0.2));
+        assert_eq!(opt_by_key(&opts_high, "local_shadow_quality").written(), Some(2.0));
+        assert_eq!(opt_by_key(&opts_high, "water_simulation_quality").written(), Some(2.0));
+        assert_eq!(opt_by_key(&opts_high, "damage_models_enabled").written(), Some(1.0));
+        assert_eq!(opt_by_key(&opts_high, "decoration_resolution_shift").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts_high, "vehicle_lod_bias").written(), Some(0.0));
+    }
+
+    #[test]
+    fn hyper_drs_dynamic_small_cull_scales_and_clamps_safely() {
+        use larp_gpu::drs::HyperGear;
+
+        assert!(!parse_dynamic_cull_env(None, true));
+        assert!(!parse_dynamic_cull_env(None, false));
+        assert!(!parse_dynamic_cull_env(Some("0"), true));
+        assert!(!parse_dynamic_cull_env(Some("off"), true));
+        assert!(parse_dynamic_cull_env(Some("1"), false));
+
+        assert_eq!(compute_dynamic_small_cull(2.0, HyperGear::Cruise), 2.0);
+        assert_eq!(compute_dynamic_small_cull(2.0, HyperGear::Relief), 3.0);
+        assert_eq!(compute_dynamic_small_cull(2.0, HyperGear::Overdrive), 4.0);
+        // Caps stay bounded even on high baselines.
+        assert_eq!(compute_dynamic_small_cull(4.5, HyperGear::Relief), 5.0);
+        assert_eq!(compute_dynamic_small_cull(5.0, HyperGear::Overdrive), 6.0);
     }
 }

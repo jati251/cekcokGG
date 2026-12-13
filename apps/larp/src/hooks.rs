@@ -921,6 +921,9 @@ static INTERLEAVED_SKIPPED: AtomicU64 = AtomicU64::new(0);
 const PHASE_REFLECTION_MAP: u32 = 18;
 const PHASE_CSM_CASCADE_2: u32 = 25;
 const PHASE_CSM_CASCADE_3: u32 = 26;
+const PHASE_PED_DAMAGE: u32 = 38;
+const PHASE_MIRROR_REFLECTION: u32 = 43;
+const PHASE_TRAIL_MAP: u32 = 44;
 const PHASE_HAIR_CASCADE: u32 = 48;
 
 /// Initial frames rendered at full cadence before interleaved skipping begins,
@@ -932,6 +935,11 @@ const INTERLEAVED_WARMUP_FRAMES: u64 = 60;
 enum InterleavedPhasesMode {
     /// Disabled: every render phase runs every frame.
     Off,
+    /// Daytime + HyperDRS smart mode (`LARP_INTERLEAVED_PHASES=smart`):
+    /// keeps `PHASE_REFLECTION_MAP` (`18`) full-rate at night (0% headlight
+    /// flicker) and interleaves it to 30 Hz during daytime when HyperDRS is in
+    /// `Relief` or `Overdrive`.
+    Smart,
     /// Conservative zero-flicker default (`auto` on `pc-optimized`/`handheld`):
     /// interleaves only confirmed persistent envmap (`18`); keeps transient/cleared
     /// CSM (`25`/`26`) and hair shadow (`48`) phases at full cadence.
@@ -939,6 +947,13 @@ enum InterleavedPhasesMode {
     /// Full opt-in (`LARP_INTERLEAVED_PHASES=1|on|all`): staggers `18` & `25` on
     /// even frames and `26` & `48` on odd frames for 30 Hz off-screen cadence.
     All,
+    /// Experimental Super Low brutal-FPS mode (`performance_profile = super-low`
+    /// or `LARP_INTERLEAVED_PHASES=super-low`): hard-skips mirror (`43`),
+    /// trail map (`44`), ped damage (`38`), and hair cascade (`48`); staggers
+    /// CSM cascade 3 (`26`) & daytime reflection map (`18`) to 15 Hz (1-in-4
+    /// frames) and CSM cascade 2 (`25`) to 30 Hz (1-in-2 frames). Nighttime
+    /// `PHASE_REFLECTION_MAP` (`18`) stays full-rate to prevent headlight flicker.
+    SuperLow,
 }
 
 fn parse_interleaved_phases_env(raw: Option<&str>) -> Option<InterleavedPhasesMode> {
@@ -948,6 +963,8 @@ fn parse_interleaved_phases_env(raw: Option<&str>) -> Option<InterleavedPhasesMo
     }
     match value.to_ascii_lowercase().as_str() {
         "0" | "off" | "false" | "no" => Some(InterleavedPhasesMode::Off),
+        "smart" | "day" | "daytime" => Some(InterleavedPhasesMode::Smart),
+        "super-low" | "super_low" | "superlow" | "brutal" => Some(InterleavedPhasesMode::SuperLow),
         "1" | "on" | "true" | "yes" | "all" => Some(InterleavedPhasesMode::All),
         "safe" | "persistent" | "envmap" => Some(InterleavedPhasesMode::PersistentOnly),
         "auto" => None,
@@ -955,10 +972,20 @@ fn parse_interleaved_phases_env(raw: Option<&str>) -> Option<InterleavedPhasesMo
     }
 }
 
-fn resolve_interleaved_phases(raw: Option<&str>, _pc_optimized: bool, _handheld: bool) -> InterleavedPhasesMode {
-    // Default OFF: interleaving PHASE_REFLECTION_MAP (18) at 30 Hz causes car headlight/taillight
-    // disco flicker at night. Kept opt-in via LARP_INTERLEAVED_PHASES=safe|1.
-    parse_interleaved_phases_env(raw).unwrap_or(InterleavedPhasesMode::Off)
+fn resolve_interleaved_phases(
+    raw: Option<&str>,
+    _pc_optimized: bool,
+    _handheld: bool,
+    super_low: bool,
+) -> InterleavedPhasesMode {
+    // Explicit env always wins; otherwise default ON (SuperLow pruner + 4-frame
+    // stagger) only under Experimental Super Low, OFF elsewhere to guarantee
+    // zero night-time headlight flicker.
+    parse_interleaved_phases_env(raw).unwrap_or(if super_low {
+        InterleavedPhasesMode::SuperLow
+    } else {
+        InterleavedPhasesMode::Off
+    })
 }
 
 fn interleaved_phases_mode() -> InterleavedPhasesMode {
@@ -969,11 +996,12 @@ fn interleaved_phases_mode() -> InterleavedPhasesMode {
             raw.as_deref(),
             larp_gpu::console::is_pc_optimized(),
             larp_gpu::console::is_handheld(),
+            larp_gpu::console::is_super_low(),
         );
         if mode != InterleavedPhasesMode::Off {
             tracing::info!(
                 ?mode,
-                "hook: interleaved 30 Hz off-screen render phases enabled (LARP_INTERLEAVED_PHASES)"
+                "hook: interleaved off-screen render phases enabled (LARP_INTERLEAVED_PHASES)"
             );
         }
         mode
@@ -997,6 +1025,52 @@ fn should_skip_interleaved_phase(mode: InterleavedPhasesMode, id: u32, frame: u6
     is_odd != run_on_odd
 }
 
+/// Time-of-day & HyperDRS-aware interleaved phase decision.
+/// Under `Smart` mode (when `HyperGear >= Relief` past warmup):
+/// - `PHASE_REFLECTION_MAP` (`18`): interleaved 30 Hz ONLY during daytime (`!is_night`)
+///   so night-time car headlights/taillights never flicker.
+/// - `PHASE_MIRROR_REFLECTION` (`43`): runs on even frames (safe day & night).
+/// - `PHASE_TRAIL_MAP` (`44`) & `PHASE_PED_DAMAGE` (`38`): run on odd frames (safe day & night).
+fn should_skip_interleaved_phase_smart(
+    mode: InterleavedPhasesMode,
+    id: u32,
+    frame: u64,
+    is_night: bool,
+    gear: larp_gpu::drs::HyperGear,
+) -> bool {
+    if mode == InterleavedPhasesMode::SuperLow {
+        if frame < INTERLEAVED_WARMUP_FRAMES {
+            return false;
+        }
+        return match id {
+            // Hard-skip non-essential secondary passes (0 Hz).
+            PHASE_MIRROR_REFLECTION
+            | PHASE_TRAIL_MAP
+            | PHASE_PED_DAMAGE
+            | PHASE_HAIR_CASCADE => true,
+            // 4-frame stagger (15 Hz) for far shadow cascade & daytime envmap.
+            PHASE_CSM_CASCADE_3 => (frame & 3) != 0,
+            PHASE_REFLECTION_MAP if !is_night => (frame & 3) != 2,
+            // 2-frame stagger (30 Hz) for mid shadow cascade.
+            PHASE_CSM_CASCADE_2 => (frame & 1) != 0,
+            _ => false,
+        };
+    }
+    if mode == InterleavedPhasesMode::Smart {
+        if frame < INTERLEAVED_WARMUP_FRAMES || gear < larp_gpu::drs::HyperGear::Relief {
+            return false;
+        }
+        let run_on_odd = match id {
+            PHASE_REFLECTION_MAP if !is_night => false,
+            PHASE_MIRROR_REFLECTION => false,
+            PHASE_TRAIL_MAP | PHASE_PED_DAMAGE => true,
+            _ => return false,
+        };
+        return ((frame & 1) != 0) != run_on_odd;
+    }
+    should_skip_interleaved_phase(mode, id, frame)
+}
+
 /// In place of the title's call of a render phase: optionally applies safe 30 Hz
 /// interleaved cadence for eligible off-screen phases, and (when Tracy is on)
 /// names the phase to the layer for as long as it records
@@ -1010,7 +1084,13 @@ extern "system" fn phase_invoke(phase: usize) -> u64 {
     if mode != InterleavedPhasesMode::Off {
         let seq = RENDER_FRAME_SEQ.load(Ordering::Relaxed);
         let frame = if seq != 0 { seq } else { larp_gpu::frame::current() };
-        if should_skip_interleaved_phase(mode, id, frame) {
+        if should_skip_interleaved_phase_smart(
+            mode,
+            id,
+            frame,
+            crate::weather::is_night(),
+            larp_gpu::drs::current_gear(),
+        ) {
             INTERLEAVED_SKIPPED.fetch_add(1, Ordering::Relaxed);
             return 0;
         }
@@ -2160,6 +2240,7 @@ static SETTINGS_ASK: AtomicUsize = AtomicUsize::new(0);
 /// function applies it. Every reader of the settings reads them from the
 /// block this makes current.
 extern "system" fn settings_applied(manager: usize, settings: usize, flag: u32) -> u64 {
+    maybe_apply_imposter_scale();
     // SAFETY: the title's settings block, 0x6F8 bytes, which it is about to
     // read whole on this thread.
     unsafe { larp_hle::settings::applying(settings as *mut u8) };
@@ -2268,6 +2349,159 @@ pub fn rain_height_range(blake3_hex: &str, base: usize) {
 /// among them the frame-rate cap of `LARP_FRAME_RATE`) reach the title
 /// at its own points. Call before the title runs, after the settings are
 /// loaded.
+/// RAGE 9 float tunable getter (`title+0x501aca0`) trampoline and live controls.
+static TUNABLE_GET_FLOAT: AtomicUsize = AtomicUsize::new(0);
+static TUNABLE_OVERRIDES: std::sync::OnceLock<Vec<(u32, f32)>> = std::sync::OnceLock::new();
+static TUNABLE_LOG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static IMPOSTER_THRESHOLDS_ADDR: AtomicUsize = AtomicUsize::new(0);
+static IMPOSTER_SCALE_APPLIED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static IMPOSTER_SCALE_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Parses `LARP_TUNABLE_OVERRIDES="0xda898f87=0.5,0x90b32e35=1.2"` into a sorted
+/// `(joaat_hash, value)` table for O(log N) lock-free lookup.
+fn parse_tunable_overrides(raw: Option<&str>) -> Vec<(u32, f32)> {
+    let Some(s) = raw else { return Vec::new() };
+    let mut out = Vec::new();
+    for entry in s.split(|c: char| c == ',' || c == ';') {
+        let entry = entry.trim();
+        let Some((k, v)) = entry.split_once('=') else { continue };
+        let k = k.trim();
+        let hash = if let Some(hex) = k.strip_prefix("0x").or_else(|| k.strip_prefix("0X")) {
+            u32::from_str_radix(hex, 16).ok()
+        } else {
+            k.parse::<u32>().ok()
+        };
+        let val = v.trim().parse::<f32>().ok().filter(|x| x.is_finite());
+        if let (Some(h), Some(val)) = (hash, val) {
+            out.push((h, val));
+        }
+    }
+    out.sort_unstable_by_key(|&(h, _)| h);
+    out.dedup_by_key(|(h, _)| *h);
+    out
+}
+
+/// Parses `LARP_IMPOSTER_SCALE` (`0.35..=2.0`, default `None` = untouched).
+fn parse_imposter_scale(raw: Option<&str>) -> Option<f32> {
+    let val = raw?.trim().parse::<f32>().ok()?;
+    if val.is_finite() && (0.35..=2.0).contains(&val) && (val - 1.0).abs() > 1e-4 {
+        Some(val)
+    } else {
+        None
+    }
+}
+
+/// Resolves tree imposter threshold scale: explicit `LARP_IMPOSTER_SCALE` wins
+/// (with `1.0` explicitly disabling scaling), else `0.45` under Experimental
+/// `Super Low`.
+fn resolve_imposter_scale(raw: Option<&str>, super_low: bool) -> Option<f32> {
+    if let Some(text) = raw {
+        return parse_imposter_scale(Some(text));
+    }
+    super_low.then_some(0.45)
+}
+
+extern "system" fn tunable_get_float_hook(hash: u32, default: f32) -> f32 {
+    let original: extern "system" fn(u32, f32) -> f32 =
+        unsafe { std::mem::transmute(TUNABLE_GET_FLOAT.load(Ordering::Acquire)) };
+    let mut val = original(hash, default);
+    if let Some(table) = TUNABLE_OVERRIDES.get()
+        && let Ok(idx) = table.binary_search_by_key(&hash, |&(h, _)| h)
+    {
+        val = table[idx].1;
+    }
+    if TUNABLE_LOG.load(Ordering::Relaxed) {
+        tracing::info!(
+            hash = format_args!("{hash:#010x}"),
+            default,
+            value = val,
+            "rage tunable float"
+        );
+    }
+    val
+}
+
+/// Applies `LARP_IMPOSTER_SCALE` once to `imposter.trees.qualityThresholds`
+/// (`title+0x68bd180`) after RAGE startup has populated its defaults.
+fn maybe_apply_imposter_scale() {
+    let addr = IMPOSTER_THRESHOLDS_ADDR.load(Ordering::Acquire);
+    if addr == 0 || IMPOSTER_SCALE_APPLIED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let scale = f32::from_bits(IMPOSTER_SCALE_BITS.load(Ordering::Relaxed));
+    if !scale.is_finite() || scale <= 0.0 {
+        return;
+    }
+    // SAFETY: `addr` is `base + imposter_tree_thresholds` (`[f32; 4]` in `.data`),
+    // already initialized by startup before the first `frame_settings_mgr_apply`.
+    unsafe {
+        let ptr = addr as *mut [f32; 4];
+        let mut v = ptr.read_volatile();
+        if v.iter().all(|x| x.is_finite() && *x > 0.0) {
+            let orig = v;
+            for x in &mut v {
+                *x *= scale;
+            }
+            ptr.write_volatile(v);
+            tracing::info!(
+                scale,
+                from = ?orig,
+                to = ?v,
+                "tunables: scaled imposter.trees.qualityThresholds (LARP_IMPOSTER_SCALE)"
+            );
+        }
+    }
+}
+
+/// Installs opt-in RAGE 9 float tunable overrides (`LARP_TUNABLE_OVERRIDES` /
+/// `LARP_TUNABLE_LOG`) and `imposter.trees.qualityThresholds` scaling
+/// (`LARP_IMPOSTER_SCALE`). Zero detour overhead when all three are unset.
+pub fn tunables(blake3_hex: &str, base: usize) {
+    let Some(t) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.tunables) else {
+        return;
+    };
+    if let Some(scale) = resolve_imposter_scale(
+        std::env::var("LARP_IMPOSTER_SCALE").ok().as_deref(),
+        larp_gpu::console::is_super_low(),
+    ) {
+        IMPOSTER_SCALE_BITS.store(scale.to_bits(), Ordering::Relaxed);
+        IMPOSTER_THRESHOLDS_ADDR.store(base + t.imposter_tree_thresholds, Ordering::Release);
+    }
+    let overrides = parse_tunable_overrides(std::env::var("LARP_TUNABLE_OVERRIDES").ok().as_deref());
+    let log_on = std::env::var("LARP_TUNABLE_LOG")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"));
+    if overrides.is_empty() && !log_on {
+        return;
+    }
+    let override_count = overrides.len();
+    let _ = TUNABLE_OVERRIDES.set(overrides);
+    TUNABLE_LOG.store(log_on, Ordering::Relaxed);
+    // SAFETY: `t.get_float` entry bytes are verified by `larp_loader::detour` before patching.
+    match unsafe {
+        larp_loader::detour(
+            base + t.get_float.rva,
+            t.get_float.entry,
+            t.get_float.rip_relative,
+            tunable_get_float_hook as *const () as usize,
+            &TUNABLE_GET_FLOAT,
+        )
+    } {
+        Ok(()) => {
+            tracing::info!(
+                rva = format_args!("{:#x}", t.get_float.rva),
+                overrides = override_count,
+                log = log_on,
+                "hook: RAGE 9 float tunable getter active (LARP_TUNABLE_OVERRIDES / LARP_TUNABLE_LOG)"
+            );
+        }
+        Err(e) => {
+            tracing::warn!("tunables: get_float at title+{:#x} not placed: {e}", t.get_float.rva);
+        }
+    }
+}
+
 pub fn settings(blake3_hex: &str, base: usize) {
     let Some(m) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.settings.as_ref()) else {
         tracing::warn!("hook: none for this build (frame_settings_mgr_apply): the title's settings are not changed");
@@ -3050,25 +3284,119 @@ mod backbuffer_budget_tests {
             PHASE_HAIR_CASCADE, PHASE_REFLECTION_MAP, resolve_interleaved_phases, should_skip_interleaved_phase,
         };
 
-        // Auto / unset: default Off across all profiles to prevent car-light reflection flicker.
+        // Auto / unset: default Off across standard profiles; SuperLow auto-enables pruner + 4-frame stagger.
         for auto in [None, Some(""), Some("auto"), Some("AUTO"), Some("invalid")] {
-            assert_eq!(resolve_interleaved_phases(auto, false, false), InterleavedPhasesMode::Off);
-            assert_eq!(resolve_interleaved_phases(auto, true, false), InterleavedPhasesMode::Off);
-            assert_eq!(resolve_interleaved_phases(auto, false, true), InterleavedPhasesMode::Off);
-            assert_eq!(resolve_interleaved_phases(auto, true, true), InterleavedPhasesMode::Off);
+            assert_eq!(resolve_interleaved_phases(auto, false, false, false), InterleavedPhasesMode::Off);
+            assert_eq!(resolve_interleaved_phases(auto, true, false, false), InterleavedPhasesMode::Off);
+            assert_eq!(resolve_interleaved_phases(auto, false, true, false), InterleavedPhasesMode::Off);
+            assert_eq!(resolve_interleaved_phases(auto, true, true, false), InterleavedPhasesMode::Off);
+            assert_eq!(resolve_interleaved_phases(auto, true, false, true), InterleavedPhasesMode::SuperLow);
         }
-        // Explicit opt-out disables everywhere.
+        // Explicit opt-out disables everywhere (including SuperLow).
         for off in ["0", "off", "OFF", "false", "no"] {
-            assert_eq!(resolve_interleaved_phases(Some(off), true, true), InterleavedPhasesMode::Off);
+            assert_eq!(resolve_interleaved_phases(Some(off), true, true, true), InterleavedPhasesMode::Off);
         }
         // Explicit opt-in enables full staggered 30 Hz set everywhere.
         for all in ["1", "on", "true", "yes", "all", " ALL "] {
-            assert_eq!(resolve_interleaved_phases(Some(all), false, false), InterleavedPhasesMode::All);
+            assert_eq!(resolve_interleaved_phases(Some(all), false, false, false), InterleavedPhasesMode::All);
         }
         // Explicit safe/envmap mode enables PersistentOnly even on stock.
         for safe in ["safe", "persistent", "envmap"] {
-            assert_eq!(resolve_interleaved_phases(Some(safe), false, false), InterleavedPhasesMode::PersistentOnly);
+            assert_eq!(resolve_interleaved_phases(Some(safe), false, false, false), InterleavedPhasesMode::PersistentOnly);
         }
+        // Smart mode parses cleanly and only skips PHASE_REFLECTION_MAP during daytime + HyperGear >= Relief.
+        for smart in ["smart", "day", "daytime"] {
+            assert_eq!(resolve_interleaved_phases(Some(smart), false, false, false), InterleavedPhasesMode::Smart);
+        }
+        // SuperLow pruner hard-skips mirror/trail/ped-damage/hair, 4-frame staggers CSM3 & daytime envmap,
+        // and protects nighttime PHASE_REFLECTION_MAP.
+        let sl_frame = INTERLEAVED_WARMUP_FRAMES + 4; // divisible by 4
+        assert!(super::should_skip_interleaved_phase_smart(InterleavedPhasesMode::SuperLow, super::PHASE_MIRROR_REFLECTION, sl_frame, false, larp_gpu::drs::HyperGear::Cruise));
+        assert!(super::should_skip_interleaved_phase_smart(InterleavedPhasesMode::SuperLow, super::PHASE_TRAIL_MAP, sl_frame, false, larp_gpu::drs::HyperGear::Cruise));
+        assert!(super::should_skip_interleaved_phase_smart(InterleavedPhasesMode::SuperLow, super::PHASE_PED_DAMAGE, sl_frame, false, larp_gpu::drs::HyperGear::Cruise));
+        assert!(super::should_skip_interleaved_phase_smart(InterleavedPhasesMode::SuperLow, PHASE_HAIR_CASCADE, sl_frame, false, larp_gpu::drs::HyperGear::Cruise));
+        assert!(!super::should_skip_interleaved_phase_smart(InterleavedPhasesMode::SuperLow, PHASE_CSM_CASCADE_3, sl_frame, false, larp_gpu::drs::HyperGear::Cruise));
+        assert!(super::should_skip_interleaved_phase_smart(InterleavedPhasesMode::SuperLow, PHASE_CSM_CASCADE_3, sl_frame + 1, false, larp_gpu::drs::HyperGear::Cruise));
+        assert!(!super::should_skip_interleaved_phase_smart(InterleavedPhasesMode::SuperLow, PHASE_REFLECTION_MAP, sl_frame + 1, true, larp_gpu::drs::HyperGear::Cruise));
+        assert!(super::should_skip_interleaved_phase_smart(InterleavedPhasesMode::SuperLow, PHASE_REFLECTION_MAP, sl_frame + 1, false, larp_gpu::drs::HyperGear::Cruise));
+        assert!(!super::should_skip_interleaved_phase_smart(InterleavedPhasesMode::SuperLow, PHASE_REFLECTION_MAP, sl_frame + 2, false, larp_gpu::drs::HyperGear::Cruise));
+        assert!(crate::weather::is_night_hour(5));
+        assert!(!crate::weather::is_night_hour(6));
+        assert!(!crate::weather::is_night_hour(18));
+        assert!(crate::weather::is_night_hour(19));
+        let odd_post_warmup = INTERLEAVED_WARMUP_FRAMES + 1;
+        assert!(!super::should_skip_interleaved_phase_smart(
+            InterleavedPhasesMode::Smart,
+            PHASE_REFLECTION_MAP,
+            odd_post_warmup,
+            true,
+            larp_gpu::drs::HyperGear::Overdrive,
+        ));
+        assert!(!super::should_skip_interleaved_phase_smart(
+            InterleavedPhasesMode::Smart,
+            PHASE_REFLECTION_MAP,
+            odd_post_warmup,
+            false,
+            larp_gpu::drs::HyperGear::Cruise,
+        ));
+        assert!(super::should_skip_interleaved_phase_smart(
+            InterleavedPhasesMode::Smart,
+            PHASE_REFLECTION_MAP,
+            odd_post_warmup,
+            false,
+            larp_gpu::drs::HyperGear::Relief,
+        ));
+        assert!(!super::should_skip_interleaved_phase_smart(
+            InterleavedPhasesMode::Smart,
+            PHASE_CSM_CASCADE_3,
+            odd_post_warmup,
+            false,
+            larp_gpu::drs::HyperGear::Overdrive,
+        ));
+        // Secondary phases 43 (mirror), 44 (trail map), 38 (ped damage) stagger cleanly day & night under Relief/Overdrive.
+        let even_post_warmup = INTERLEAVED_WARMUP_FRAMES;
+        assert!(!super::should_skip_interleaved_phase_smart(
+            InterleavedPhasesMode::Smart,
+            super::PHASE_MIRROR_REFLECTION,
+            even_post_warmup,
+            true,
+            larp_gpu::drs::HyperGear::Relief,
+        ));
+        assert!(super::should_skip_interleaved_phase_smart(
+            InterleavedPhasesMode::Smart,
+            super::PHASE_MIRROR_REFLECTION,
+            odd_post_warmup,
+            true,
+            larp_gpu::drs::HyperGear::Relief,
+        ));
+        assert!(super::should_skip_interleaved_phase_smart(
+            InterleavedPhasesMode::Smart,
+            super::PHASE_TRAIL_MAP,
+            even_post_warmup,
+            true,
+            larp_gpu::drs::HyperGear::Relief,
+        ));
+        assert!(!super::should_skip_interleaved_phase_smart(
+            InterleavedPhasesMode::Smart,
+            super::PHASE_TRAIL_MAP,
+            odd_post_warmup,
+            true,
+            larp_gpu::drs::HyperGear::Relief,
+        ));
+        assert!(super::should_skip_interleaved_phase_smart(
+            InterleavedPhasesMode::Smart,
+            super::PHASE_PED_DAMAGE,
+            even_post_warmup,
+            false,
+            larp_gpu::drs::HyperGear::Overdrive,
+        ));
+        assert!(!super::should_skip_interleaved_phase_smart(
+            InterleavedPhasesMode::Smart,
+            super::PHASE_PED_DAMAGE,
+            even_post_warmup,
+            false,
+            larp_gpu::drs::HyperGear::Cruise,
+        ));
 
         // Warmup frames NEVER skip any phase.
         for f in [0, 1, INTERLEAVED_WARMUP_FRAMES - 1] {
@@ -3111,5 +3439,19 @@ mod backbuffer_budget_tests {
             assert!(!should_skip_interleaved_phase(InterleavedPhasesMode::All, id, even));
             assert!(!should_skip_interleaved_phase(InterleavedPhasesMode::All, id, odd));
         }
+    }
+
+    #[test]
+    fn tunable_overrides_and_imposter_scale_parsers_validate_inputs() {
+        let t = super::parse_tunable_overrides(Some("0xda898f87=0.5, 0x90b32e35 = 1.25; bad=NaN"));
+        assert_eq!(t, vec![(0x90b3_2e35, 1.25), (0xda89_8f87, 0.5)]);
+        assert!(super::parse_tunable_overrides(None).is_empty());
+
+        assert_eq!(super::parse_imposter_scale(None), None);
+        assert_eq!(super::parse_imposter_scale(Some("1.0")), None);
+        assert_eq!(super::parse_imposter_scale(Some("0.75")), Some(0.75));
+        assert_eq!(super::parse_imposter_scale(Some("1.5")), Some(1.5));
+        assert_eq!(super::parse_imposter_scale(Some("0.1")), None);
+        assert_eq!(super::parse_imposter_scale(Some("5.0")), None);
     }
 }

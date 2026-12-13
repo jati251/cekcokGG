@@ -20,8 +20,143 @@
 //! - `"<fps>"` (integer `10..=120`, e.g. `LARP_DRS=15` or `LARP_DRS=60`): enabled with
 //!   that target base FPS on any profile.
 
+use std::sync::atomic::{AtomicU32, AtomicU8, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
+
+/// Rolling frametime window size for zero-allocation 1% low (`p99`) tracking.
+const FRAMETIME_WINDOW: usize = 128;
+
+/// Minimum collected samples before `p99` influences HyperDRS pressure.
+const P99_MIN_SAMPLES: usize = 32;
+
+/// Weight applied to `p99_ms` when blending into effective frametime pressure
+/// (`effective_ms = ema_ms.max(p99_ms * P99_PRESSURE_WEIGHT)`). Keeps brief
+/// normal variance quiet while reacting to sustained 1% low dips.
+const P99_PRESSURE_WEIGHT: f32 = 0.78;
+
+/// EMA frametime multiplier (`1.45x target_ms`) that engages Overdrive fast-path.
+const SEVERE_MS_RATIO: f32 = 1.45;
+
+/// Sustained seconds in Overdrive (`ema_ms > 1.45x target_ms`) before fast downshift.
+const SEVERE_HOLD_SECS: f32 = 1.0;
+
+/// Closed-loop HyperDRS gearbox state, readable lock-free by HUD & GPU subsystems
+/// (e.g. RT TLAS culling or adaptive VRS).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u8)]
+pub enum HyperGear {
+    /// On target / ample headroom.
+    Cruise = 0,
+    /// Moderate sustained frametime or 1% low pressure (stepped down or holding relief).
+    Relief = 1,
+    /// Severe sustained frametime overrun (> 1.45x target); fast-path downshift active.
+    Overdrive = 2,
+}
+
+impl HyperGear {
+    #[inline]
+    pub const fn from_u8(raw: u8) -> Self {
+        match raw {
+            1 => HyperGear::Relief,
+            2 => HyperGear::Overdrive,
+            _ => HyperGear::Cruise,
+        }
+    }
+
+    #[inline]
+    pub const fn label(self) -> &'static str {
+        match self {
+            HyperGear::Cruise => "DRS",
+            HyperGear::Relief => "DRS·RLF",
+            HyperGear::Overdrive => "DRS·OVR",
+        }
+    }
+}
+
+/// Lock-free telemetry snapshot published once per frame by HyperDRS.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HyperDrsSnapshot {
+    pub active: bool,
+    pub target_fps: u32,
+    pub ema_ms: f32,
+    pub p99_ms: f32,
+    pub scale: f32,
+    pub gear: HyperGear,
+}
+
+static SNAP_TARGET_FPS: AtomicU32 = AtomicU32::new(0);
+static SNAP_EMA_MS_X10: AtomicU32 = AtomicU32::new(0);
+static SNAP_P99_MS_X10: AtomicU32 = AtomicU32::new(0);
+static SNAP_SCALE_X100: AtomicU32 = AtomicU32::new(0);
+static SNAP_GEAR: AtomicU8 = AtomicU8::new(0);
+
+/// Returns the current HyperDRS gearbox state in O(1) without locking.
+#[inline]
+pub fn current_gear() -> HyperGear {
+    HyperGear::from_u8(SNAP_GEAR.load(Relaxed))
+}
+
+/// Returns the latest lock-free HyperDRS telemetry snapshot.
+pub fn snapshot() -> HyperDrsSnapshot {
+    let target_fps = SNAP_TARGET_FPS.load(Relaxed);
+    HyperDrsSnapshot {
+        active: target_fps > 0,
+        target_fps,
+        ema_ms: SNAP_EMA_MS_X10.load(Relaxed) as f32 / 10.0,
+        p99_ms: SNAP_P99_MS_X10.load(Relaxed) as f32 / 10.0,
+        scale: SNAP_SCALE_X100.load(Relaxed) as f32 / 100.0,
+        gear: current_gear(),
+    }
+}
+
+fn publish_snapshot(target_fps: u32, ema_ms: f32, p99_ms: f32, scale: f32, gear: HyperGear) {
+    SNAP_TARGET_FPS.store(target_fps, Relaxed);
+    SNAP_EMA_MS_X10.store((ema_ms.clamp(0.0, 9999.0) * 10.0).round() as u32, Relaxed);
+    SNAP_P99_MS_X10.store((p99_ms.clamp(0.0, 9999.0) * 10.0).round() as u32, Relaxed);
+    SNAP_SCALE_X100.store((scale.clamp(0.0, 2.0) * 100.0).round() as u32, Relaxed);
+    SNAP_GEAR.store(gear as u8, Relaxed);
+}
+
+/// Fixed-capacity ring buffer computing 1% low (`p99`) frametime with zero heap allocations.
+struct FrametimeWindow {
+    samples: [f32; FRAMETIME_WINDOW],
+    cursor: usize,
+    len: usize,
+}
+
+impl FrametimeWindow {
+    const fn new() -> Self {
+        Self {
+            samples: [0.0; FRAMETIME_WINDOW],
+            cursor: 0,
+            len: 0,
+        }
+    }
+
+    fn push(&mut self, dt_ms: f32) {
+        self.samples[self.cursor] = dt_ms;
+        self.cursor = (self.cursor + 1) % FRAMETIME_WINDOW;
+        if self.len < FRAMETIME_WINDOW {
+            self.len += 1;
+        }
+    }
+
+    /// Returns the 99th-percentile frametime (ms) across the collected window,
+    /// or `None` until at least [`P99_MIN_SAMPLES`] frames have been recorded.
+    fn p99_ms(&self) -> Option<f32> {
+        if self.len < P99_MIN_SAMPLES {
+            return None;
+        }
+        let mut scratch = [0.0f32; FRAMETIME_WINDOW];
+        let slice = &mut scratch[..self.len];
+        slice.copy_from_slice(&self.samples[..self.len]);
+        // 99th percentile index (e.g. index 126 of 128).
+        let idx = ((self.len * 99) / 100).min(self.len - 1);
+        let (_, nth, _) = slice.select_nth_unstable_by(idx, f32::total_cmp);
+        Some(*nth)
+    }
+}
 
 /// Clean discrete upscaler render-scale tiers (Performance -> Ultra Quality).
 const TIERS: [f32; 4] = [0.50, 0.58, 0.67, 0.77];
@@ -177,16 +312,16 @@ pub fn parse_target_fps_for_profile(
     raw: Option<&str>,
     handheld: bool,
     pascal_4gb: bool,
-    ultra_light: bool,
+    _ultra_light: bool,
     _turbo: bool,
 ) -> Option<u32> {
     let default = if pascal_4gb {
         Some(crate::pascal::DEFAULT_TARGET_FPS)
     } else if handheld {
         Some(35)
-    } else if ultra_light {
-        Some(ULTRA_LIGHT_DEFAULT_TARGET_FPS)
     } else {
+        // Desktop profiles (Low / Super Low / Balanced / High) default OFF so
+        // DRS never triggers swapchain/DLSS reset hitches; opt-in via LARP_DRS=<fps>.
         None
     };
     let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
@@ -262,9 +397,13 @@ struct Controller {
     tier: usize,
     max_tier: usize,
     ema_ms: f32,
+    window: FrametimeWindow,
+    last_p99_ms: f32,
+    gear: HyperGear,
     elapsed_secs: f32,
     cooldown_secs: f32,
     low_hold_secs: f32,
+    severe_hold_secs: f32,
     high_hold_secs: f32,
     initialized: bool,
 }
@@ -290,17 +429,32 @@ impl Controller {
             tier: default_tier,
             max_tier: default_tier,
             ema_ms: target_ms,
+            window: FrametimeWindow::new(),
+            last_p99_ms: target_ms,
+            gear: HyperGear::Cruise,
             elapsed_secs: 0.0,
             cooldown_secs: 0.0,
             low_hold_secs: 0.0,
+            severe_hold_secs: 0.0,
             high_hold_secs: 0.0,
             initialized: false,
         }
     }
 
-    /// Feeds one base frame delta (`dt_secs`) and current render ratio.
-    /// Returns `Some(new_scale)` when a tier step should be requested.
+    #[cfg(test)]
     fn step(&mut self, dt_secs: f32, current_ratio: Option<f32>) -> Option<f32> {
+        self.step_with_context(dt_secs, current_ratio, false)
+    }
+
+    /// Feeds one base frame delta (`dt_secs`), current render ratio, and whether
+    /// VRAM is currently under pressure (`cardmem::under_pressure()`).
+    /// Returns `Some(new_scale)` when a tier step should be requested.
+    fn step_with_context(
+        &mut self,
+        dt_secs: f32,
+        current_ratio: Option<f32>,
+        vram_under_pressure: bool,
+    ) -> Option<f32> {
         // Ignore pauses / alt-tab / loading hitches (> 250 ms) or bogus tiny deltas.
         if !dt_secs.is_finite() || dt_secs <= 0.001 || dt_secs > 0.25 {
             return None;
@@ -315,29 +469,60 @@ impl Controller {
             self.initialized = true;
         }
         let dt_ms = dt_secs * 1000.0;
-        // ~60-frame EMA smoothing (alpha = 1/32).
+        // ~60-frame EMA smoothing (alpha = 1/32) + 128-frame rolling p99 (1% low).
         self.ema_ms = self.ema_ms * (31.0 / 32.0) + dt_ms * (1.0 / 32.0);
+        self.window.push(dt_ms);
+        let p99_ms = self.window.p99_ms().unwrap_or(self.ema_ms);
+        self.last_p99_ms = p99_ms;
+        let effective_ms = self.ema_ms.max(p99_ms * P99_PRESSURE_WEIGHT);
+
         self.elapsed_secs += dt_secs;
         if self.cooldown_secs > 0.0 {
             self.cooldown_secs = (self.cooldown_secs - dt_secs).max(0.0);
         }
+
+        // Hysteresis thresholds:
+        // - Severe overrun (Overdrive): EMA > 1.45x target_ms for 1.0s -> fast downshift
+        // - Too slow (Relief): effective_ms > target_ms / slow_fps_ratio
+        // - Plenty of headroom: effective_ms < target_ms / fast_fps_ratio AND VRAM not pressured
+        let slow_ms = self.target_ms / self.policy.slow_fps_ratio;
+        let fast_ms = self.target_ms / self.policy.fast_fps_ratio;
+        let severe_ms = self.target_ms * SEVERE_MS_RATIO;
+
+        // Update live HyperGear state even during cooldown so HUD & subsystems see real pressure.
+        self.gear = if self.ema_ms > severe_ms {
+            HyperGear::Overdrive
+        } else if effective_ms > slow_ms || self.tier < self.max_tier {
+            HyperGear::Relief
+        } else {
+            HyperGear::Cruise
+        };
+
         if self.elapsed_secs < self.policy.warmup_secs
             || self.cooldown_secs > 0.0
             || !self.initialized
         {
             self.low_hold_secs = 0.0;
+            self.severe_hold_secs = 0.0;
             self.high_hold_secs = 0.0;
             return None;
         }
 
-        // Hysteresis thresholds:
-        // - Too slow: frame time > target_ms / slow_fps_ratio (FPS < 90% of target)
-        // - Plenty of headroom: frame time < target_ms / fast_fps_ratio (FPS > 115% of target)
-        let slow_ms = self.target_ms / self.policy.slow_fps_ratio;
-        let fast_ms = self.target_ms / self.policy.fast_fps_ratio;
-
-        if self.ema_ms > slow_ms && self.tier > 0 {
+        // Severe Overdrive fast-path: downshift in 1.0s instead of waiting 3.0s.
+        if self.ema_ms > severe_ms && self.tier > 0 {
+            self.severe_hold_secs += dt_secs;
             self.low_hold_secs += dt_secs;
+            self.high_hold_secs = 0.0;
+            if self.severe_hold_secs >= SEVERE_HOLD_SECS {
+                self.tier -= 1;
+                self.severe_hold_secs = 0.0;
+                self.low_hold_secs = 0.0;
+                self.cooldown_secs = self.policy.cooldown_secs;
+                return Some(self.tiers[self.tier].max(self.policy.scale_floor));
+            }
+        } else if effective_ms > slow_ms && self.tier > 0 {
+            self.low_hold_secs += dt_secs;
+            self.severe_hold_secs = 0.0;
             self.high_hold_secs = 0.0;
             if self.low_hold_secs >= self.policy.step_down_hold_secs {
                 self.tier -= 1;
@@ -345,9 +530,10 @@ impl Controller {
                 self.cooldown_secs = self.policy.cooldown_secs;
                 return Some(self.tiers[self.tier].max(self.policy.scale_floor));
             }
-        } else if self.ema_ms < fast_ms && self.tier < self.max_tier {
+        } else if effective_ms < fast_ms && self.tier < self.max_tier && !vram_under_pressure {
             self.high_hold_secs += dt_secs;
             self.low_hold_secs = 0.0;
+            self.severe_hold_secs = 0.0;
             if self.high_hold_secs >= self.policy.step_up_hold_secs {
                 self.tier += 1;
                 self.high_hold_secs = 0.0;
@@ -356,9 +542,14 @@ impl Controller {
             }
         } else {
             self.low_hold_secs = 0.0;
+            self.severe_hold_secs = 0.0;
             self.high_hold_secs = 0.0;
         }
         None
+    }
+
+    fn current_scale(&self) -> f32 {
+        self.tiers[self.tier].max(self.policy.scale_floor)
     }
 }
 
@@ -391,12 +582,26 @@ pub(crate) fn on_frame() {
         return;
     };
     let dt = now.duration_since(prev).as_secs_f32();
-    if let Some(new_scale) = state.ctrl.step(dt, crate::dlss::render_ratio()) {
+    let vram_pressure = crate::cardmem::under_pressure();
+    let decision = state
+        .ctrl
+        .step_with_context(dt, crate::dlss::render_ratio(), vram_pressure);
+    publish_snapshot(
+        fps,
+        state.ctrl.ema_ms,
+        state.ctrl.last_p99_ms,
+        state.ctrl.current_scale(),
+        state.ctrl.gear,
+    );
+    if let Some(new_scale) = decision {
         tracing::info!(
             target_fps = fps,
             ema_ms = format_args!("{:.1}", state.ctrl.ema_ms),
+            p99_ms = format_args!("{:.1}", state.ctrl.last_p99_ms),
+            gear = ?state.ctrl.gear,
+            vram_pressure,
             new_scale,
-            "drs: adjusting upscaler render scale"
+            "hyper-drs: adjusting upscaler render scale"
         );
         crate::dlss::ask_scale(f64::from(new_scale));
     }
@@ -406,7 +611,7 @@ pub(crate) fn on_frame() {
 mod tests {
     use super::{
         Controller, DEFAULT_SCALE_FLOOR, PASCAL_4GB_SCALE_FLOOR, TIERS,
-        ULTRA_LIGHT_DEFAULT_TARGET_FPS, ULTRA_LIGHT_SCALE_FLOOR, VEL_RELIEF_DEADZONE_RAD_S,
+        ULTRA_LIGHT_SCALE_FLOOR, VEL_RELIEF_DEADZONE_RAD_S,
         VEL_RELIEF_SATURATION_RAD_S, parse_target_fps, parse_target_fps_for,
         parse_target_fps_for_profile, policy_for, velocity_scale_relief,
     };
@@ -433,15 +638,15 @@ mod tests {
 
     #[test]
     fn parse_target_fps_for_profile_covers_pascal_ultra_light_and_malformed_env() {
-        // Desktop ultra-light defaults to 15 FPS emergency rescue;
+        // Desktop ultra-light defaults OFF (avoids reset hitches);
         // pascal-4gb defaults to 30 FPS and takes precedence.
         assert_eq!(
             parse_target_fps_for_profile(None, false, false, true, true),
-            Some(ULTRA_LIGHT_DEFAULT_TARGET_FPS)
+            None
         );
         assert_eq!(
             parse_target_fps_for_profile(Some("auto"), false, false, true, true),
-            Some(ULTRA_LIGHT_DEFAULT_TARGET_FPS)
+            None
         );
         assert_eq!(
             parse_target_fps_for_profile(None, false, true, true, true),
@@ -477,7 +682,7 @@ mod tests {
             );
             assert_eq!(
                 parse_target_fps_for_profile(Some(bad), false, false, true, true),
-                Some(ULTRA_LIGHT_DEFAULT_TARGET_FPS),
+                None,
                 "ultra-light fallback failed for {bad:?}"
             );
             assert_eq!(
@@ -631,5 +836,105 @@ mod tests {
         for _ in 0..1000 {
             assert_eq!(c.step(0.010, Some(0.67)), None);
         }
+    }
+
+    #[test]
+    fn frametime_window_computes_p99_with_wraparound() {
+        use super::{FRAMETIME_WINDOW, FrametimeWindow, P99_MIN_SAMPLES};
+
+        let mut w = FrametimeWindow::new();
+        for _ in 0..(P99_MIN_SAMPLES - 1) {
+            w.push(16.0);
+            assert_eq!(w.p99_ms(), None);
+        }
+        w.push(16.0);
+        assert_eq!(w.p99_ms(), Some(16.0));
+
+        // Fill > 1 full ring (200 samples): 126 fast frames + 2 slow 42ms spikes.
+        for i in 0..200 {
+            let ms = if i >= 198 { 42.0 } else { 15.0 };
+            w.push(ms);
+        }
+        assert_eq!(w.len, FRAMETIME_WINDOW);
+        assert_eq!(w.p99_ms(), Some(42.0));
+    }
+
+    #[test]
+    fn hyper_drs_severe_overdrive_downshifts_fast_and_respects_vram_veto() {
+        use super::{HyperGear, TIERS};
+
+        let mut c = Controller::new(60); // target = 16.67 ms, severe > 24.17 ms
+        // Warmup 10s at steady 16 ms (62.5 fps).
+        for _ in 0..650 {
+            assert_eq!(c.step_with_context(0.016, Some(0.67), false), None);
+        }
+        assert_eq!(c.gear, HyperGear::Cruise);
+
+        // Sudden heavy scene at 30 ms (~33 fps): EMA crosses 24.17ms and Overdrive steps down in ~1s (< 2.5s total).
+        let mut frames = 0u32;
+        let mut stepped = None;
+        for _ in 0..90 {
+            frames += 1;
+            if let Some(s) = c.step_with_context(0.030, Some(0.67), false) {
+                stepped = Some(s);
+                break;
+            }
+        }
+        assert_eq!(stepped, Some(TIERS[1]));
+        assert_eq!(c.gear, HyperGear::Overdrive);
+        assert!(frames < 85, "expected Overdrive fast-path < 85 frames, took {frames}");
+
+        // Fast frames (11 ms) while VRAM is under pressure MUST NOT step back up.
+        for _ in 0..1200 {
+            assert_eq!(c.step_with_context(0.011, Some(0.58), true), None);
+        }
+
+        // Once VRAM pressure clears, controller recovers cleanly to 0.67.
+        let mut recovered = None;
+        for _ in 0..800 {
+            if let Some(s) = c.step_with_context(0.011, Some(0.58), false) {
+                recovered = Some(s);
+                break;
+            }
+        }
+        assert_eq!(recovered, Some(TIERS[2]));
+    }
+
+    #[test]
+    fn hyper_drs_reacts_to_sustained_p99_stutter_dips() {
+        use super::{HyperGear, TIERS};
+
+        let mut c = Controller::new(40); // target = 25.0 ms, slow > 27.78 ms
+        // Warmup 10s at steady 24 ms (41.7 fps).
+        for _ in 0..430 {
+            assert_eq!(c.step_with_context(0.024, Some(0.67), false), None);
+        }
+        // Average stays ~25ms (under slow_ms = 27.78ms), but periodic 42ms stutter spikes
+        // push p99 to 42ms -> effective_ms = 42 * 0.78 = 32.76ms > slow_ms -> steps down!
+        let mut stepped = None;
+        for i in 0..300 {
+            let dt = if i % 25 == 0 { 0.042 } else { 0.024 };
+            if let Some(s) = c.step_with_context(dt, Some(0.67), false) {
+                stepped = Some(s);
+                break;
+            }
+        }
+        assert_eq!(stepped, Some(TIERS[1]));
+        assert_eq!(c.gear, HyperGear::Relief);
+    }
+
+    #[test]
+    fn hyper_drs_snapshot_round_trips_lock_free() {
+        use super::{HyperGear, current_gear, publish_snapshot, snapshot};
+
+        publish_snapshot(60, 16.4, 24.8, 0.58, HyperGear::Relief);
+        let s = snapshot();
+        assert!(s.active);
+        assert_eq!(s.target_fps, 60);
+        assert!((s.ema_ms - 16.4).abs() < 0.15);
+        assert!((s.p99_ms - 24.8).abs() < 0.15);
+        assert!((s.scale - 0.58).abs() < 0.02);
+        assert_eq!(s.gear, HyperGear::Relief);
+        assert_eq!(current_gear(), HyperGear::Relief);
     }
 }

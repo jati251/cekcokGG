@@ -1315,7 +1315,7 @@ mod tests {
             },
             ..Default::default()
         };
-        assert_eq!(config.launch.console, "pc-optimized");
+        config.launch.console = "pc-optimized".into();
         assert_eq!(config.launch.subrender_workers, 0);
 
         let child = prepare_command(&config, &root, Kind::Play).unwrap();

@@ -780,6 +780,14 @@ mod sampler {
                 if auto_drop > 0 {
                     rows.push(line("VRAM relief", format!("-{auto_drop}"), Tone::Fixed));
                 }
+                let drs = crate::drs::snapshot();
+                if drs.active && drs.gear != crate::drs::HyperGear::Cruise {
+                    rows.push(line(
+                        "HyperDRS",
+                        format!("{} {:.0}%", drs.gear.label(), drs.scale * 100.0),
+                        Tone::Fixed,
+                    ));
+                }
                 return Panel { columns: COLUMNS, rows };
             }
             // The frames' times, a bar each, the top of the graph the
@@ -840,6 +848,19 @@ mod sampler {
                 rows.push(line("VRAM", format!("{:.1} / {:.1} / {:.1} GB", gb(g[0][1]), gb(target), gb(g[0][0])), over(g[0])));
                 if auto_drop > 0 {
                     rows.push(line("VRAM relief", format!("-{auto_drop}"), Tone::Fixed));
+                }
+                let drs = crate::drs::snapshot();
+                if drs.active {
+                    let tone = if drs.gear == crate::drs::HyperGear::Cruise {
+                        Tone::Value
+                    } else {
+                        Tone::Fixed
+                    };
+                    rows.push(line(
+                        "HyperDRS",
+                        format!("{} {:.0}% ({}fps)", drs.gear.label(), drs.scale * 100.0, drs.target_fps),
+                        tone,
+                    ));
                 }
                 memory(&mut rows, g[0][0], g[0][1]);
                 if g[1][1] >= 1 << 29 {

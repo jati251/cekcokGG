@@ -1122,11 +1122,22 @@ pub struct FenceWait {
     pub default_compare: usize,
 }
 
+/// RAGE 9 live float tunables (`title+0x501aca0`) and tree imposter quality
+/// threshold vec4 global (`imposter.trees.qualityThresholds`).
+#[derive(Debug, Clone, Copy)]
+pub struct Tunables {
+    /// `tunable_get_float(hash: u32, default: f32) -> f32` (1,750 call sites).
+    pub get_float: Function,
+    /// `.data` RVA of `imposter.trees.qualityThresholds` (`[f32; 4]`).
+    pub imposter_tree_thresholds: usize,
+}
+
 /// The hooks of one build.
 #[derive(Debug, Clone, Copy)]
 pub struct Hooks {
     /// BLAKE3 of the original executable, hex.
     pub blake3: &'static str,
+    pub tunables: Option<Tunables>,
     pub pieces: Option<Pieces>,
     pub streamed: Option<StreamedChunks>,
     pub stream_pager: Option<StreamPager>,
@@ -1234,6 +1245,14 @@ pub struct Hooks {
 
 const HOOKS: &[Hooks] = &[Hooks {
     blake3: "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93",
+    tunables: Some(Tunables {
+        get_float: Function {
+            rva: 0x501_aca0,
+            entry: &[0x56, 0x48, 0x83, 0xEC, 0x30, 0x89, 0xCE],
+            rip_relative: &[],
+        },
+        imposter_tree_thresholds: 0x68b_d180,
+    }),
     fence_wait: Some(FenceWait {
         wait: Function {
             rva: 0x4FB_0AD0,

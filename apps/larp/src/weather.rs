@@ -27,6 +27,23 @@ const POST_MISSION_GRACE_SEC: f32 = 15.0;
 const POST_SAVE_GRACE_SEC: f32 = 30.0;
 const FREEROAM_TIMEOUT_SEC: f32 = 120.0;
 const RECENT_WINDOW: Duration = Duration::from_secs(600);
+/// Lock-free daytime/nighttime flag updated whenever RAGE's in-game clock is
+/// sampled. Defaults to `true` (night) before the first valid clock read so
+/// night-time headlight protections stay active during startup.
+static IS_NIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Returns `true` for nighttime hours (`19:00..=05:59`), `false` for daytime (`06:00..=18:59`).
+#[inline]
+pub(crate) const fn is_night_hour(hour: i32) -> bool {
+    !(hour >= 6 && hour < 19)
+}
+
+/// Returns whether RAGE's in-game clock is currently at night (lock-free).
+#[inline]
+pub(crate) fn is_night() -> bool {
+    IS_NIGHT.load(Ordering::Relaxed)
+}
+
 const CLOCK_RUNNING_WINDOW: Duration = Duration::from_secs(5);
 
 struct At {
@@ -438,6 +455,7 @@ unsafe fn find_in_season_array_a(t: &At, type_idx: i32, out_day_off: *mut i32, o
     if !clock_is_valid(&clk) {
         return false;
     }
+    IS_NIGHT.store(is_night_hour(clk.hour), Ordering::Relaxed);
     let raw_days = unsafe { t.days_since_year(&clk, 1970) }.max(0);
     let base_idx = (raw_days as u32) % num_days;
     let cur_frac = time_of_day_fraction(&clk);
@@ -771,6 +789,7 @@ extern "system" fn hook_update_overtime(allow_complete: u8) -> u8 {
         if !clock_is_valid(&cur_clock) {
             return 1;
         }
+        IS_NIGHT.store(is_night_hour(cur_clock.hour), Ordering::Relaxed);
 
         let mut ms_per_min = t.get_ms_per_game_min();
         if ms_per_min <= 0 {

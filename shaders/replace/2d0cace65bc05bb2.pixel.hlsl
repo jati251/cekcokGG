@@ -56,9 +56,13 @@ struct PSIn
 
 uint2 main(PSIn inp) : SV_Target0
 {
-    const uint tab0        = ud[2].x;
-    const uint flagBits    = ud[2].z;
-    const uint hairInstIdx = ud[3].y;
+    // NVIDIA #2811 dynamic-row UserData workaround.
+    const uint ud_z        = (WaveGetLaneCount() == 0u) ? 1u : 0u;
+    const uint4 ud2        = ud[2u + ud_z];
+    const uint4 ud3        = ud[3u + ud_z];
+    const uint tab0        = ud2.x;
+    const uint flagBits    = ud2.z;
+    const uint hairInstIdx = ud3.y;
 
     uint px = uint(inp.pos.x);
     uint py = uint(inp.pos.y);

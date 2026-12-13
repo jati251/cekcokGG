@@ -283,6 +283,55 @@ extern "system" fn compute_root_view(context: usize, address: u64, size: u64) ->
     }
 }
 
+/// Opt-in minimum triangle count for non-opaque RT BVH geometries
+/// (`LARP_BVH_MICRO_FILTER=<1..=256>`, default `0` = off).
+/// Strictly ignores opaque geometry (`opaque != 0`) so walls, roofs, and
+/// indoor RTGI occluders are never filtered.
+fn parse_bvh_micro_filter(raw: Option<&str>) -> u32 {
+    raw.map(str::trim)
+        .and_then(|s| s.parse::<u32>().ok())
+        .filter(|&n| (1..=256).contains(&n))
+        .unwrap_or(0)
+}
+
+/// Resolves the non-opaque RT BVH micro-prop filter threshold: explicit
+/// `LARP_BVH_MICRO_FILTER` (`0` = off, `1..=256` = min triangles) always wins;
+/// otherwise defaults to `64` under Experimental `Super Low` and `0` elsewhere.
+fn resolve_bvh_micro_filter(raw: Option<&str>, super_low: bool) -> u32 {
+    if let Some(text) = raw {
+        return parse_bvh_micro_filter(Some(text));
+    }
+    if super_low { 64 } else { 0 }
+}
+
+fn bvh_micro_filter_min_tris() -> u32 {
+    static MIN_TRIS: OnceLock<u32> = OnceLock::new();
+    *MIN_TRIS.get_or_init(|| {
+        let min_tris = resolve_bvh_micro_filter(
+            std::env::var("LARP_BVH_MICRO_FILTER").ok().as_deref(),
+            larp_gpu::console::is_super_low(),
+        );
+        if min_tris > 0 {
+            tracing::info!(
+                min_tris,
+                super_low = larp_gpu::console::is_super_low(),
+                "pieces: non-opaque BVH micro-clutter filter enabled (LARP_BVH_MICRO_FILTER)"
+            );
+        }
+        min_tris
+    })
+}
+
+#[inline]
+const fn should_filter_bvh_micro(opaque: u64, indices: u32, min_tris: u32) -> bool {
+    if min_tris == 0 || (opaque as u8) != 0 || indices == 0 {
+        return false;
+    }
+    (indices / 3) < min_tris
+}
+
+static BVH_MICRO_FILTERED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// In place of `xmem_bvh_title_geometry_from_drawable_q(out, geometry,
 /// opaque, own_format)`: the 48-byte geometry `out` from the drawable's
 /// `geometry` (+8 the vertex buffer, whose +0x40 is its format; +0x10 the
@@ -295,7 +344,11 @@ extern "system" fn bvh_geometry(out: usize, geometry: usize, opaque: u64, own_fo
         let packed = get::<usize>(geometry + 0x40);
         let vb = get::<usize>(geometry + 8);
         let ib = get::<usize>(geometry + 0x10);
-        let indices = if packed != 0 { (get::<u32>(packed + 0xA) & 0x7F_FFFF).wrapping_mul(3) } else { get::<u32>(ib + 8) };
+        let mut indices = if packed != 0 { (get::<u32>(packed + 0xA) & 0x7F_FFFF).wrapping_mul(3) } else { get::<u32>(ib + 8) };
+        if should_filter_bvh_micro(opaque, indices, bvh_micro_filter_min_tris()) {
+            indices = 0;
+            BVH_MICRO_FILTERED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         let format = get::<usize>(vb + 0x40);
         let flags = ((opaque as u8).wrapping_add(opaque as u8) | (get::<u8>(out) & 0xF8)).wrapping_add(1);
         put::<u8>(out, flags);
@@ -531,4 +584,27 @@ pub fn install(blake3_hex: &str, base: usize) -> Result<(), String> {
     }
     larp_hle::rootsize::hooked();
     Ok(())
+}
+
+#[cfg(test)]
+mod bvh_micro_tests {
+    use super::{parse_bvh_micro_filter, should_filter_bvh_micro};
+
+    #[test]
+    fn bvh_micro_filter_strictly_protects_opaque_and_large_meshes() {
+        assert_eq!(parse_bvh_micro_filter(None), 0);
+        assert_eq!(parse_bvh_micro_filter(Some("0")), 0);
+        assert_eq!(parse_bvh_micro_filter(Some("16")), 16);
+        assert_eq!(parse_bvh_micro_filter(Some("999")), 0);
+
+        // Disabled (min_tris = 0) never filters.
+        assert!(!should_filter_bvh_micro(0, 12, 0));
+        // Opaque geometry (walls/roofs/terrain) is NEVER filtered.
+        assert!(!should_filter_bvh_micro(1, 12, 16));
+        // Non-opaque tiny clutter (< 16 tris) is filtered.
+        assert!(should_filter_bvh_micro(0, 12, 16));
+        // Non-opaque at or above threshold is kept.
+        assert!(!should_filter_bvh_micro(0, 48, 16));
+        assert!(!should_filter_bvh_micro(0, 0, 16));
+    }
 }

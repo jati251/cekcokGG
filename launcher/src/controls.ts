@@ -75,12 +75,13 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'console',
     label: 'Performance Profile',
     description:
-      'Low-End (Default): brutal RAGE 9 diet + ChronoRTGI-only (auto-Zero-DXR on <=4.5 GB VRAM / non-DXR GPUs) for maximum FPS on potato PCs. Balanced: smooth 60+ FPS with higher density. High: visual priority with stability fixes.',
+      'Super Low (Experimental): brutal 60 FPS mode with real RAGE 9 RenderPhase pruning, 4-frame stagger, TLAS distance diet, BVH micro-prop filter, 0.45x tree imposters, 50% draw scale, and native DXIL shaders. Low (Default): clean lightweight preset. Balanced: smooth 60+ FPS with higher density. High: 1:1 console visuals.',
     control: 'select',
     choices: [
-      ['low-end', 'Low-End (Default · Super Diet Potato PC)'],
+      ['super-low', 'Super Low (Experimental · Brutal FPS)'],
+      ['low', 'Low (Default · Clean Lightweight)'],
       ['balanced', 'Balanced (Smooth 60+ FPS)'],
-      ['high', 'High (Visual Priority)'],
+      ['high', 'High (1:1 Console Visuals)'],
     ],
   },
   {

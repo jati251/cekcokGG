@@ -809,10 +809,15 @@ void main(
     out vertices MeshVert verts[128],
     out indices  uint3    tris[128])
 {
-    uint tabA      = ud[2].x;
-    uint tabB      = ud[2].y;
-    uint tabC      = ud[2].z;
-    uint packedCmd = ud[3].y;
+    // NVIDIA #2811 dynamic-row UserData workaround: prevents constant-row
+    // cbufferLoadLegacy miscompilation on NVIDIA graphics-stage mesh pipelines.
+    uint ud_z      = (WaveGetLaneCount() == 0u) ? 1u : 0u;
+    uint4 ud2      = ud[2u + ud_z];
+    uint4 ud3      = ud[3u + ud_z];
+    uint tabA      = ud2.x;
+    uint tabB      = ud2.y;
+    uint tabC      = ud2.z;
+    uint packedCmd = ud3.y;
 
     uint gid       = groupId.x;
     uint packShift = packedCmd >> 29;

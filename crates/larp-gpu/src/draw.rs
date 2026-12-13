@@ -2605,14 +2605,14 @@ fn root_arg_skip_for(raw: Option<&str>, _pc_optimized: bool) -> bool {
 
 /// Whether graphics root-argument redundancy elimination is enabled for the
 /// current process (`LARP_ROOT_ARG_SKIP=auto|1|0`).
+/// Default OFF to match [`root_arg_skip_for`]: skipping/partial graphics
+/// root-constant updates can cause stale root constants and world flicker on
+/// NVIDIA mesh pipelines. Opt-in via `LARP_ROOT_ARG_SKIP=1`.
 #[inline]
 fn root_arg_skip() -> bool {
     static ENV: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
     let override_val = *ENV.get_or_init(|| parse_root_arg_skip_env(std::env::var("LARP_ROOT_ARG_SKIP").ok().as_deref()));
-    override_val.unwrap_or_else(|| {
-        crate::console::is_pc_optimized()
-            || matches!(crate::console::current(), crate::console::Console::SeriesX)
-    })
+    override_val.unwrap_or(false)
 }
 
 #[derive(Default)]

@@ -238,9 +238,13 @@ void main(
     out vertices VertexOut verts[128],
     out indices uint3 tris[128])
 {
-    const uint tab0         = ud[2].x;
-    const uint tab1         = ud[2].y;
-    const uint meshletParam = ud[3].y;
+    // NVIDIA #2811 dynamic-row UserData workaround.
+    const uint ud_z         = (WaveGetLaneCount() == 0u) ? 1u : 0u;
+    const uint4 ud2         = ud[2u + ud_z];
+    const uint4 ud3         = ud[3u + ud_z];
+    const uint tab0         = ud2.x;
+    const uint tab1         = ud2.y;
+    const uint meshletParam = ud3.y;
     const uint gid          = groupId.x;
 
     uint meshletBase;

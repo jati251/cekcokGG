@@ -171,8 +171,8 @@ enum Command {
         /// Actually start the title. Without it, stop after binding.
         #[arg(long)]
         execute: bool,
-        /// The console model or profile the title sees (low-end / ultra-light [default], balanced / pc-optimized, high / series-x, handheld, pascal-4gb, series-s).
-        /// When omitted, follows `LARP_PROFILE` / `performance_profile` in `settings.ini` (defaulting to `ultra-light`).
+        /// The console model or profile the title sees (super-low [experimental], low / ultra-light [default], balanced / pc-optimized, high / series-x, handheld, pascal-4gb, series-s).
+        /// When omitted, follows `LARP_PROFILE` / `performance_profile` in `settings.ini` (defaulting to `low` / `ultra-light`).
         #[arg(long, value_enum)]
         console: Option<Console>,
         /// Target in MB for lowering texture and geometry category budgets,
@@ -216,8 +216,10 @@ enum Console {
     Handheld,
     #[value(name = "pascal-4gb")]
     Pascal4Gb,
-    #[value(name = "ultra-light", alias = "low-end")]
+    #[value(name = "ultra-light", alias = "low", alias = "low-end")]
     UltraLight,
+    #[value(name = "super-low", alias = "potato")]
+    SuperLow,
 }
 
 fn main() -> Result<()> {
@@ -376,6 +378,8 @@ mod tests {
         assert_eq!(console, Some(Console::UltraLight));
 
         for (flag, expected) in [
+            ("super-low", Console::SuperLow),
+            ("low", Console::UltraLight),
             ("low-end", Console::UltraLight),
             ("balanced", Console::PcOptimized),
             ("high", Console::SeriesX),

@@ -79,7 +79,7 @@ pub struct LaunchOptions {
 impl Default for LaunchOptions {
     fn default() -> Self {
         Self {
-            console: "low-end".into(),
+            console: "low".into(),
             resolution: DEFAULT.into(),
             skip_intro: true,
             stream_budget: None,
@@ -215,7 +215,7 @@ impl Config {
             if packaged.is_absolute() && packaged.is_dir() {
                 packaged
             } else {
-                base.join("data")
+                cekcokgg_storage("data").unwrap_or_else(|| base.join("data"))
             }
         });
         Self {
@@ -224,7 +224,9 @@ impl Config {
                 larp_exe,
                 data_dir,
                 bindings,
-                cache_dir: from_env("LARP_CACHE_DIR").unwrap_or_else(|| base.join("cache")),
+                cache_dir: from_env("LARP_CACHE_DIR")
+                    .or_else(|| cekcokgg_storage("cache"))
+                    .unwrap_or_else(|| base.join("cache")),
                 shader_replace: from_env("LARP_SHADER_REPLACE").unwrap_or_default(),
             },
             ..Self::default()
@@ -258,6 +260,9 @@ impl Config {
                     config.launch.game_language = "auto".into();
                     dirty = true;
                 }
+                if migrate_storage_dirs(&mut config.paths, base) {
+                    dirty = true;
+                }
                 if dirty {
                     let _ = config.save(base);
                 }
@@ -280,7 +285,9 @@ impl Config {
         ensure!(
             matches!(
                 options.console.as_str(),
-                "low-end"
+                "super-low"
+                    | "low"
+                    | "low-end"
                     | "balanced"
                     | "high"
                     | "ultra-light"
@@ -416,6 +423,32 @@ pub fn writable_dir(path: &Path) -> Result<PathBuf> {
         "Choose a folder outside the LARP source tree"
     );
     Ok(path)
+}
+
+/// `%LOCALAPPDATA%\cekcokgg\<leaf>`: the same storage the core
+/// (`larp-core::config`) defaults to, so saves live in one place.
+fn cekcokgg_storage(leaf: &str) -> Option<PathBuf> {
+    env::var_os("LOCALAPPDATA")
+        .filter(|v| !v.is_empty())
+        .map(|local| PathBuf::from(local).join("cekcokgg").join(leaf))
+}
+
+/// Moves a stored data/cache folder that still points at the launcher's old
+/// default (`<launcher base>\data|cache`) or LarpCity's `%LOCALAPPDATA%\larp`
+/// over to `%LOCALAPPDATA%\cekcokgg`. Custom folders are left alone.
+fn migrate_storage_dirs(paths: &mut Paths, base: &Path) -> bool {
+    let legacy_root = env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("larp"));
+    let mut changed = false;
+    for (dir, leaf) in [(&mut paths.data_dir, "data"), (&mut paths.cache_dir, "cache")] {
+        let is_legacy = dir.as_os_str().is_empty()
+            || dir.as_path() == base.join(leaf)
+            || legacy_root.as_ref().is_some_and(|r| dir.as_path() == r.join(leaf));
+        if is_legacy && let Some(new) = cekcokgg_storage(leaf) && *dir != new {
+            *dir = new;
+            changed = true;
+        }
+    }
+    changed
 }
 
 pub fn data_dir(path: &Path) -> Result<PathBuf> {
@@ -605,12 +638,14 @@ mod tests {
     #[test]
     fn defaults_and_validates_pc_optimized_and_auto_workers() {
         let mut config = Config::default();
-        assert_eq!(config.launch.console, "low-end");
+        assert_eq!(config.launch.console, "low");
         assert_eq!(config.launch.subrender_workers, 0);
         assert!(!config.launch.chrono_rt);
         config.validate().unwrap();
 
         for profile in [
+            "super-low",
+            "low",
             "low-end",
             "balanced",
             "high",
@@ -629,7 +664,7 @@ mod tests {
             config.validate().unwrap_err().to_string(),
             "Choose a console"
         );
-        config.launch.console = "low-end".into();
+        config.launch.console = "low".into();
 
         for workers in [0, 5, 6, 7, 8] {
             config.launch.subrender_workers = workers;

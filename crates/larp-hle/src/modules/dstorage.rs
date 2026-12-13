@@ -159,7 +159,11 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
     // SAFETY: a handle we just opened and nobody else owns.
     let file = unsafe { std::fs::File::from_raw_handle(handle) };
     let id = store::FileId::of(&name, &file);
-    let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), File::new(file, id));
+    let stream_class = classify_stream_path(&name);
+    let file = Instance::create(
+        Object::new("dstorage file", &FILE_VTABLE),
+        File::new(file, id, stream_class),
+    );
     put(out, file)
 }
 
@@ -271,6 +275,49 @@ static FACTORY_VTABLE: Methods<16> = Methods([
 
 // Files.
 
+/// Physical asset stream class inferred from the opened game file path so
+/// massive one-shot streaming archives (`ttdb_terrain`, `core_bvh4`, `movies`,
+/// `audio`) never evict hot aiming/UI/vehicle entries from `inflate_cache`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StreamClass {
+    /// Small, latency-sensitive archives reused frequently (UI, graphics, lighting, vehicles, weapons, imposters).
+    Critical,
+    /// Standard world streaming archives (`ttdb_maps`, `ttdb_props`, `ttdb_peds`, `ttdb_interiors`, `common.rpf`, etc.).
+    Normal,
+    /// Multi-gigabyte sequential/bulk archives that pollute small RAM caches (`ttdb_terrain`, `core_bvh4`, `decorations`, `audio`, `movies`, `anim`, `navmeshes`).
+    BulkStreaming,
+}
+
+pub(super) fn classify_stream_path(path: &str) -> StreamClass {
+    let lower = path.to_ascii_lowercase();
+    let leaf = lower
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(lower.as_str());
+    if leaf.starts_with("ttdb_terrain")
+        || leaf.starts_with("decorations_")
+        || leaf.contains("_bvh4")
+        || matches!(
+            leaf,
+            "audio.rpf" | "movies.rpf" | "anim.rpf" | "navmeshes.rpf"
+        )
+    {
+        return StreamClass::BulkStreaming;
+    }
+    if leaf.starts_with("ttdb_graphics")
+        || leaf.starts_with("lighting")
+        || leaf.starts_with("ttdb_ui")
+        || leaf.starts_with("ttdb_weapons")
+        || leaf.starts_with("weapon_liveries")
+        || leaf.starts_with("ttdb_vehicles")
+        || leaf.starts_with("octa_imposters")
+        || leaf.starts_with("ttdb_vfx")
+    {
+        return StreamClass::Critical;
+    }
+    StreamClass::Normal
+}
+
 struct File {
     generation: u64,
     file: std::fs::File,
@@ -281,10 +328,11 @@ struct File {
     /// What the decoded-result store knows it by (`None`: its size and
     /// time could not be read; nothing of it is stored).
     id: Option<store::FileId>,
+    stream_class: StreamClass,
 }
 
 impl File {
-    fn new(file: std::fs::File, id: Option<store::FileId>) -> Self {
+    fn new(file: std::fs::File, id: Option<store::FileId>, stream_class: StreamClass) -> Self {
         static NEXT_OPEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self {
             generation: NEXT_OPEN.fetch_add(1, Ordering::Relaxed),
@@ -292,6 +340,7 @@ impl File {
             readers: Mutex::new(Vec::new()),
             no_readers: AtomicBool::new(false),
             id,
+            stream_class,
         }
     }
 

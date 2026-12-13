@@ -525,7 +525,62 @@ const RETIRED: &[&str] = &[
 ];
 
 /// Whether `name` (`<hash>.<stage>.<extension>`) belongs to a retired replacement.
+/// Set `LARP_ENABLE_NATIVE_GFX=1` (or `LARP_ENABLE_NATIVE_MESH=1` for mesh-only)
+/// to opt into testing the USER_ZERO-fixed native graphics replacements (6 mesh,
+/// 6 pixel, 5 vertex) without touching the default safe path.
+fn native_gfx_opt_in() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let enabled = match std::env::var("LARP_ENABLE_NATIVE_GFX")
+            .ok()
+            .as_deref()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("1" | "on" | "true" | "yes") => true,
+            Some("0" | "off" | "false" | "no") => false,
+            _ => crate::console::is_super_low(),
+        };
+        if enabled {
+            tracing::info!(
+                super_low = crate::console::is_super_low(),
+                "shader_replace: 17 USER_ZERO-fixed native DXIL graphics shaders enabled"
+            );
+        }
+        enabled
+    })
+}
+
+fn native_mesh_opt_in() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        matches!(
+            std::env::var("LARP_ENABLE_NATIVE_MESH").ok().as_deref().map(str::trim),
+            Some("1" | "on" | "true" | "yes" | "ON" | "TRUE" | "YES")
+        )
+    })
+}
+
 fn retired(name: &str) -> bool {
+    if native_gfx_opt_in() {
+        return false;
+    }
+    if native_mesh_opt_in()
+        && matches!(
+            name.split('.').next(),
+            Some(
+                "adc5c689b0552cc2"
+                    | "89a622617919c92a"
+                    | "a6a6702e5c2a8ba9"
+                    | "b7a81f5b96f4ca93"
+                    | "f841ad74ec6e7367"
+                    | "5bd95fdec765c0d6"
+            )
+        )
+        && name.contains(".mesh.")
+    {
+        return false;
+    }
     RETIRED.iter().any(|r| name.strip_prefix(r).is_some_and(|rest| rest.starts_with('.')))
 }
 

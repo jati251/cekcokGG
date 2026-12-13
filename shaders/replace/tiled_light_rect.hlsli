@@ -66,10 +66,13 @@ static const float2 TILE_CORNERS[6] = {
 
 float4 main(uint vid : SV_VertexID) : SV_Position
 {
-    const uint tabA     = ud[2].x;
-    const uint tabB     = ud[2].y;
-    const uint matClass = ud[2].z;
-    const uint mode     = ud[2].w;
+    // NVIDIA #2811 dynamic-row UserData workaround.
+    const uint ud_z     = (WaveGetLaneCount() == 0u) ? 1u : 0u;
+    const uint4 ud2     = ud[2u + ud_z];
+    const uint tabA     = ud2.x;
+    const uint tabB     = ud2.y;
+    const uint matClass = ud2.z;
+    const uint mode     = ud2.w;
 
     // Constant buffer b5 at table A + 0x1640 (dword 1424).
     uint cb5Base;

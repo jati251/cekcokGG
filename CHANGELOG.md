@@ -1,6 +1,13 @@
+## [0.5.0] - 2026-12-13
+
+- **4-Tier Performance Profiles (`super-low`, `low`, `balanced`, `high`):** Added **Super Low (Experimental)** above **Low** (default, alias `low-end`), **Balanced**, and **High** (1:1 Xbox Series X console visuals). Changing profile automatically applies each tier's default upscaler mode when `upscaler_mode = default`.
+- **Real RAGE 9 Manipulations in `Super Low (Experimental)`:** Wired live RenderPhase pruner + 4-frame stagger (`43`/`44`/`38`/`48` hard-skip, CSM3 & daytime envmap 15 Hz, CSM2 30 Hz, night headlight reflection protected), automatic `0.45x` tree imposter scaling, non-opaque BVH micro-prop filter (`64` tris), tighter TLAS behind-camera pruning (`28m/22m/18m`), and auto-ON for 17 `USER_ZERO`-fixed native DXIL shaders.
+- **Shadow Boiling & 1% Low Stutter Fixes:** Raised safe denoiser floor on `Low` & `Super Low` (`medium` RTGI/RT shadows/BVH/directional/local/alpha shadows + `ssro_sample_count = 4`), re-enabled Hardware VRS (`Mode::On` on `Low`, Tier-2 `Foveated` VRS+ on `Super Low`), disabled desktop `HyperDRS` default, and documented all traps in `docs/THINGS_THAT_DONT_WORK.md`.
+- **Storage Isolation, DXGI VRAM Budget Events & Cleanup:** Moved default data/cache directory to `%LOCALAPPDATA%\cekcokgg\`, added event-driven DXGI VRAM budget notifications + `mips::force_trim()`, `dstorage` anti-pollution `inflate_cache` filter, `codegen-units = 1`, and removed 7 unused `pascal-*`/`rage-diet` crates + `draw_cull.rs`.
+
 # Changelog
 
-## 0.4.3 — Real Low-End / Balanced / High Engine Profiles & AMD Radeon Support
+## 0.4.3 ï¿½ Real Low-End / Balanced / High Engine Profiles & AMD Radeon Support
 
 - **Real engine profiles:** `performance_profile` (or `LARP_PROFILE`) now selects the actual engine console mode when `--console` is omitted: `low-end` -> Ultra-Light, `balanced` -> PC-Optimized, `high` -> Series X. High maxes all visual/RT settings; Balanced uses medium visuals + DLSS Balanced; Low-End trims draw distance, density, lighting/GI/shadows for FPS.
 - **AMD Radeon support:** detects `VendorId 0x1002`, auto-selects AMD FSR, skips NVIDIA DXCache trimmer, PC Setup reports AMD as supported.

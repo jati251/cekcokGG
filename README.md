@@ -1,35 +1,22 @@
 ![cekcokGG Banner](assets/banner.png)
 
-# cekcokGG v0.4.3
+# cekcokGG v0.5.0
 
 > [!WARNING]
 > **Experimental Project:** `cekcokGG` is an experimental fork of **VODKA** (`larp`) built around **aggressive pass/feature cuts and brutal RAM/VRAM optimizations** (`ultra-light`, `pascal-4gb`, `handheld`, DXIL shedding, working-set trims, DSP bypasses, and emergency DRS). Expect occasional visual trade-offs, hardware-specific quirks, or instability compared to stock upstream builds — use `--console balanced` / `--console series-x` if you prefer conservative defaults.
 
-**cekcokGG** (`v0.4.3`) is a high-efficiency Windows x64 Xbox Series compatibility layer (forked from **VODKA** / `larp`) engineered for maximum frame rates, brutal RAM/VRAM efficiency, entry-level RTX & 4 GB non-DXR GPUs, Intel Arc 16 GB UMA handhelds, and flicker-free PC gameplay.
+**cekcokGG** (`v0.5.0`) is a high-efficiency Windows x64 Xbox Series compatibility layer (forked from **VODKA** / `larp`) engineered for maximum frame rates, brutal RAM/VRAM efficiency, entry-level RTX & 4 GB non-DXR GPUs, Intel Arc 16 GB UMA handhelds, and flicker-free PC gameplay.
 
 > **No game files included.** This repository and its release archives contain no original game files, game code, game assets, saves, caches, or proprietary SDK binaries. Supply your own copy of the Xbox Series title. This project is independent of the game's developer and publisher. Replacement HLSL shaders are written by hand or adapted from the layer's own translation output — see [`shaders/replace/README.md`](shaders/replace/README.md).
 
-## What's New in v0.4.2
+## What's New in v0.5.0
 
-- **Audio Sync & Dropout Fix (`crates/larp-hle/src/modules/apu.rs`):** Expanded `LARP_AUDIO_LITE` APU Opus decoder pool from `1` thread to `2–3` high-priority threads (while keeping synchronous DSP convolution reverb bypass in `dsp.rs`), eliminating head-of-line queue stalls that caused audio dropouts and out-of-sync delayed playback.
-- **Crisp Moving Asphalt & Road Surfaces (`crates/larp-gpu/src/vrs.rs`, `crates/larp-hle/src/settings.rs`):** Disabled motion-coarse VRS and restored `100%` `draw_scale` + `medium` `deepsurface` in `ultra-light` to eliminate moving asphalt pixelation.
+- **4-Tier Performance Profiles (`super-low`, `low`, `balanced`, `high`):** Added **Super Low (Experimental)** above the renamed **Low** (default, alias `low-end`), **Balanced**, and **High** (1:1 Xbox Series X console visuals). Changing profile automatically applies each tier's default upscaler mode (`ultra performance` 33% / `performance` 50% / `balanced` 58% / `quality` 67%) when `upscaler_mode = default`.
+- **Real RAGE 9 Manipulations in `Super Low (Experimental)`:** Wired live RenderPhase pruner + 4-frame stagger (`43`/`44`/`38`/`48` hard-skip, CSM3 & daytime envmap 15 Hz, CSM2 30 Hz, night headlight reflection protected), automatic `0.45x` tree imposter scaling (`title+0x68bd180`), non-opaque BVH micro-prop filter (`64` tris, opaque indoor RTGI protected), tighter TLAS behind-camera pruning (`28m/22m/18m`), and auto-ON for the 17 `USER_ZERO`-fixed native DXIL shaders.
+- **Shadow Boiling & 1% Low Stutter Fixes:** Raised the safe denoiser floor on `Low` & `Super Low` (`medium` RTGI/RT shadows/BVH/directional/local/alpha shadows + `ssro_sample_count = 4`), re-enabled Hardware VRS (`Mode::On` on `Low`, Tier-2 `Foveated` VRS+ on `Super Low`), disabled desktop `HyperDRS` default (`1% low` restored from `7–9 fps` to smooth frametimes), and documented all traps in `docs/THINGS_THAT_DONT_WORK.md`.
+- **Storage Isolation, DXGI VRAM Budget Events & Dead Code Cleanup:** Moved default data/cache directory to `%LOCALAPPDATA%\cekcokgg\`, added event-driven DXGI VRAM budget notifications + `mips::force_trim()`, `dstorage` anti-pollution `inflate_cache` filter, `codegen-units = 1`, and removed 7 unused `pascal-*`/`rage-diet` crates + `draw_cull.rs`.
 
-## What's New in v0.4.1
-
-- **Aiming / Zoom Anti-Stutter (`dstorage/inflate_cache.rs`):** 16-shard CLOCK zlib inflate cache reuses recently decoded texture payloads to eliminate recurring aiming/zoom frame spikes while keeping cekcokGG's DirectStorage RAM diet intact.
-- **GPU Barrier Merge & Scoped RT UAV Barriers (`barriers.rs`, `rt.rs`):** OceanDrive global barrier merging (`LARP_BARRIER_MERGE`), scoped per-resource RT UAV barriers, `#2004` meshlet/BLAS NaN sanitization, and `#5484` deduped `rt::copied` barriers.
-- **Post-Warmup DXIL Shedding & Low-RAM Pipeline Saves (`pipeline*.rs`):** Releases unneeded translated DXIL buffers after warmup (`LARP_SHED_DXIL=1`), streams pipeline cache files with 1 MiB buffers, and unlocks responsive first-menu input during startup compilation.
-- **Fat LTO, Mimalloc Tuning, Thread Scheduling & DLSS Polish:** Default `lto = "fat"` release profile, Windows `mimalloc` purge/on-demand commit tuning, `ABOVE_NORMAL` relay priority (no MMCSS inversion), `heapfeed` spin backoff, `LARP_DLSS_KEEP_SR` (smooth RR↔SR cutscene switches), VRAM reclaim on mode change, and 16-pixel reflection tile alignment.
-
-### Highlights from v0.4.0
-
-- **Ultra-Light RAGE 9 Diet (New Default Profile — `--console ultra-light`):** Combines flicker-free **RTGI-Only + ChronoRT (`120 m` RTGI / `250 m` lean reflections)**, brutal RAM/VRAM cuts (`8/16 MiB` texheap blocks, `0/32 MiB` arena keep, `5 GB` VRAM cap, `0-byte` dropped-mip cache, continuous 30s DXCache trim), DX12 `SetResidencyPriority`, `LARP_AUDIO_LITE` convolution DSP bypass, Smart Hot-Set precompile (`LARP_HOT_PIPELINES=1`), crisp AMD RCAS sharpening (`0.6`), and **15 FPS Emergency DRS Rescue**.
-- **PascalForge 4 GB / Zero-DXR (`--console pascal-4gb`):** 7 dedicated modular crates (`pascal-vram`, `pascal-mesh`, `pascal-gi`, `pascal-vrs-sw`, `pascal-scheduler`, `pascal-fg-offload`, `rage-diet`) delivering a `3.45 GB` VRAM budget, Zero-DXR Radiance Cascades GI fallback, BC7→BC1 transcoding, compute meshlet culling, and software stencil VRS. See the [Pascal 4 GB / Zero-DXR Architecture](docs/PASCAL_1050TI_ARCHITECTURE.md).
-- **Intel Arc UMA Handheld Stability (`--console handheld`):** `1280×720` default resolution, `960 MiB` pager target, `8 MiB` texheap blocks, auto-disabled VRS & boot XeSS-FG watchdog protection, null-PS mesh PSO stream fix, and bounded **15s per-pipeline wait timeout** (`LARP_PIPELINE_WAIT_TIMEOUT_SECS`) so `igc-default64.dll` compiler hangs never freeze command-list threads.
-- **Original cekcokGG Top Command Deck UI:** Completely redesigned Tauri Launcher layout (zero left sidebar — integrated `56px` Top Command Bar with horizontal glass pill navigation, full-width centered canvas, and floating bottom glass Command Dock) paired with Obsidian/Ember/Cyan F9/F10 in-game overlays.
-- **CPU, Audio & Draw-Call Turbo:** Root-argument dirty cache (`LARP_ROOT_ARG_SKIP`), L1 `tablefill.rs` descriptor cache, 4-frame staggered compute decimation (`compute_throttle`), safe micro-geometry draw culling (`draw_cull`), `dstorage` worker/scratch RAM diet + `LARP_RAM_TRIM`, and two-stage **Fat LTO + PGO** build scripts.
-
-See [`CHANGELOG.md`](CHANGELOG.md) for the complete `v0.4.2` release notes and full version history.
+See [`CHANGELOG.md`](CHANGELOG.md) for the full version history.
 
 ## Console Profiles
 

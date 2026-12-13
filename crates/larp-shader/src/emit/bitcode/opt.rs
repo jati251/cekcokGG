@@ -1026,6 +1026,15 @@ impl Module {
         }
     }
 
+    fn int_not(&self, v: V, bits: u32) -> Option<V> {
+        let all = mask(bits);
+        match self.op_of(v)? {
+            Op::Bin(Bin::Xor, x, k) if self.int_k(*k) == Some((bits, all)) => Some(*x),
+            Op::Bin(Bin::Xor, k, x) if self.int_k(*k) == Some((bits, all)) => Some(*x),
+            _ => None,
+        }
+    }
+
     fn bool_not(&self, v: V) -> Option<V> {
         let V::Inst(xi) = v else { return None };
         let Op::Bin(Bin::Xor, x, y) = self.insts[xi as usize].op else {
@@ -2354,6 +2363,10 @@ impl Module {
                         {
                             return Some(self.bool(op == Bin::Or));
                         }
+                        if self.int_not(a, bits) == Some(b) || self.int_not(b, bits) == Some(a) {
+                            let val = if op == Bin::Or { all } else { 0 };
+                            return Some(self.k(ty, bits, val));
+                        }
                         // Idempotent absorption: `a & (a & b) -> a & b`, `a | (a | b) -> a | b`,
                         // and lattice absorption: `a & (a | b) -> a`, `a | (a & b) -> a`.
                         let dual = if op == Bin::And { Bin::Or } else { Bin::And };
@@ -2380,6 +2393,10 @@ impl Module {
                     }
                     (Bin::Sub | Bin::Xor, _, _) if a == b => return Some(self.k(ty, bits, 0)),
                     (Bin::Xor, _, _) => {
+                        // Complement identity: `x ^ ~x -> all`, `~x ^ x -> all`.
+                        if self.int_not(a, bits) == Some(b) || self.int_not(b, bits) == Some(a) {
+                            return Some(self.k(ty, bits, all));
+                        }
                         // Self-cancellation: `(x ^ y) ^ y -> x`, `x ^ (x ^ y) -> y`.
                         if let Some(&Op::Bin(Bin::Xor, x, y)) = self.op_of(a) {
                             if x == b {
@@ -13373,5 +13390,47 @@ mod pr3145_tests {
             .filter(|&&id| matches!(&s.m.insts[id as usize].op, Op::Call(f, _) if s.m.funcs[*f as usize].name == "dx.op.waveAnyTrue"))
             .count();
         assert_eq!(wave_any_count, 1, "only divergent waveAnyTrue should remain");
+    }
+
+    #[test]
+    fn folds_all_width_bitwise_complement_identities() {
+        let mut s = crate::emit::shader::Shader::new(false);
+        let b = s.entry;
+        let ptr = s.m.global("in", s.t.i32, 3);
+        let a = s.m.load(b, ptr);
+        let all = s.m.i32(u32::MAX);
+        let not_a = s.m.bin(b, Bin::Xor, a, all);
+        let not_a_rev = s.m.bin(b, Bin::Xor, all, a);
+
+        let and_l = s.m.bin(b, Bin::And, a, not_a);
+        let and_r = s.m.bin(b, Bin::And, not_a_rev, a);
+        let or_l = s.m.bin(b, Bin::Or, a, not_a);
+        let or_r = s.m.bin(b, Bin::Or, not_a_rev, a);
+        let xor_l = s.m.bin(b, Bin::Xor, a, not_a);
+        let xor_r = s.m.bin(b, Bin::Xor, not_a_rev, a);
+
+        let out = s.m.global("out", s.t.i32, 3);
+        for v in [and_l, and_r, or_l, or_r, xor_l, xor_r] {
+            s.m.store(b, out, v);
+        }
+        s.m.terminate(b, Term::Ret);
+
+        s.m.optimise(DEAD | FOLD | REUSE);
+
+        let stored: Vec<V> = s.m.blocks[b]
+            .body
+            .iter()
+            .filter_map(|&id| match s.m.insts[id as usize].op {
+                Op::Store(p, v) if p == out => Some(v),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(stored.len(), 6);
+        assert_eq!(s.m.int_k(stored[0]), Some((32, 0)), "a & ~a -> 0");
+        assert_eq!(s.m.int_k(stored[1]), Some((32, 0)), "~a & a -> 0");
+        assert_eq!(s.m.int_k(stored[2]), Some((32, u64::from(u32::MAX))), "a | ~a -> -1");
+        assert_eq!(s.m.int_k(stored[3]), Some((32, u64::from(u32::MAX))), "~a | a -> -1");
+        assert_eq!(s.m.int_k(stored[4]), Some((32, u64::from(u32::MAX))), "a ^ ~a -> -1");
+        assert_eq!(s.m.int_k(stored[5]), Some((32, u64::from(u32::MAX))), "~a ^ a -> -1");
     }
 }

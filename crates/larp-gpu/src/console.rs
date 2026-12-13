@@ -88,10 +88,24 @@ impl Console {
 }
 
 static CONSOLE: AtomicU8 = AtomicU8::new(Console::UltraLight as u8);
+static SUPER_LOW: AtomicBool = AtomicBool::new(false);
 
 /// Set before the title starts.
 pub fn set(console: Console) {
     CONSOLE.store(console as u8, Ordering::Relaxed);
+}
+
+/// Enables or disables the 4th experimental `Super Low` brutal-FPS tier
+/// (layered on top of `Console::UltraLight` with real RAGE 9 RenderPhase
+/// pruning, TLAS distance diet, BVH micro-prop filter, imposter scaling, and
+/// native DXIL shaders).
+pub fn set_super_low(enabled: bool) {
+    SUPER_LOW.store(enabled, Ordering::Relaxed);
+}
+
+/// True when the experimental `Super Low` brutal-FPS profile is active.
+pub fn is_super_low() -> bool {
+    SUPER_LOW.load(Ordering::Relaxed)
 }
 
 /// Auto-promotes the default `UltraLight` profile to `Pascal4Gb` when host GPU
@@ -245,9 +259,10 @@ pub fn parse_chrono_rt(raw: Option<&str>, handheld: bool) -> bool {
 }
 
 /// ChronoRT half-rate / distance-clamped RT mode (`LARP_CHRONO_RT`):
-/// defaults to `true` under `Console::Handheld` and `Console::UltraLight`
-/// (ultra-lean ChronoRTGI 90 m clamp on RTX 20/30/40 when Zero-RT is off),
-/// and `false` elsewhere unless explicitly overridden via `LARP_CHRONO_RT=1|0`.
+/// defaults to `true` under `Console::Handheld` only (off by default on
+/// desktop `ultra-light` to prevent temporal shadow boiling & foliage crawling
+/// on static cameras), and `false` elsewhere unless explicitly overridden via
+/// `LARP_CHRONO_RT=1|0`.
 pub fn is_chrono_rt() -> bool {
     static CHRONO_ENV: OnceLock<Option<bool>> = OnceLock::new();
     static LOGGED: AtomicBool = AtomicBool::new(false);
@@ -255,13 +270,11 @@ pub fn is_chrono_rt() -> bool {
         parse_turbo_env(std::env::var("LARP_CHRONO_RT").ok().as_deref())
     });
     let enabled = env_override.unwrap_or_else(|| {
-        (is_ultra_light() || is_handheld()) && !is_no_rt_lightweight()
+        is_handheld() && !is_no_rt_lightweight()
     });
     if enabled && !LOGGED.swap(true, Ordering::Relaxed) {
         let via = if env_override == Some(true) {
             "LARP_CHRONO_RT"
-        } else if is_ultra_light() {
-            "ultra-light default"
         } else {
             "handheld default"
         };

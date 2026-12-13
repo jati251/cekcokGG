@@ -101,6 +101,20 @@ fn shard(key: &Key) -> &'static Mutex<Shard> {
     &shards[(seed.wrapping_mul(0x9e3779b97f4a7c15) >> 60) as usize]
 }
 
+static BYPASSED: AtomicU64 = AtomicU64::new(0);
+
+fn parse_filter_env(raw: Option<&str>) -> bool {
+    !matches!(
+        raw.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        Some("0" | "off" | "false" | "no")
+    )
+}
+
+fn filter_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| parse_filter_env(std::env::var("LARP_INFLATE_CACHE_FILTER").ok().as_deref()))
+}
+
 fn count(hit: bool, size: usize, memory: bool) {
     static REPORT: OnceLock<bool> = OnceLock::new();
     if !*REPORT.get_or_init(|| std::env::var("LARP_INFLATE_STATS").as_deref() == Ok("1")) {
@@ -123,6 +137,7 @@ fn count(hit: bool, size: usize, memory: bool) {
             requests,
             memory = MEMORY.load(Relaxed),
             hits = HITS.load(Relaxed),
+            bypassed = BYPASSED.load(Relaxed),
             reused_mb = BYTES.load(Relaxed) >> 20,
             "dstorage: zlib reuse"
         );
@@ -158,6 +173,10 @@ fn serve_with_limit(request: &Request, limit: usize) -> Option<Result<Arc<Vec<u8
     } else {
         // SAFETY: file reference is held by this worker until completion.
         let file = unsafe { &*request.source.cast::<super::Instance<super::File>>() };
+        if filter_enabled() && file.state.stream_class == super::StreamClass::BulkStreaming {
+            BYPASSED.fetch_add(1, Relaxed);
+            return None;
+        }
         Source::File {
             generation: file.state.generation,
             offset: request.offset,
@@ -287,5 +306,52 @@ mod tests {
         }
         assert_ne!(original, other);
         assert_ne!(original, key(2));
+    }
+
+    #[test]
+    fn stream_class_and_filter_env_protect_hot_archives_from_bulk_pollution() {
+        use super::super::{StreamClass, classify_stream_path};
+
+        assert!(parse_filter_env(None));
+        assert!(parse_filter_env(Some("1")));
+        assert!(!parse_filter_env(Some("0")));
+        assert!(!parse_filter_env(Some("off")));
+
+        // Bulk one-shot streaming archives bypass inflate_cache.
+        for p in [
+            r"C:\Games\Grand Theft Auto VI\game\data\ttdb\terrain\ttdb_terrain_0_7.ttpf",
+            r"data/ttdb/terrain/ttdb_terrain_image_based_0_1.ttpf",
+            r"data\ttdb\peds\decorations_2_3.ttpf",
+            r"pack\core_bvh4\core_bvh4.rpf",
+            r"pack\shared_minigame000_bvh4\shared_minigame000_bvh4.rpf",
+            r"C:\Games\GTA6\audio.rpf",
+            r"movies.rpf",
+            r"anim.rpf",
+            r"navmeshes.rpf",
+        ] {
+            assert_eq!(classify_stream_path(p), StreamClass::BulkStreaming, "path={p}");
+        }
+
+        // Small / latency-sensitive archives stay Critical.
+        for p in [
+            r"data\ttdb\graphics\ttdb_graphics.ttpf",
+            r"data\ttdb\lighting\lighting.ttpf",
+            r"data\ttdb\ui\ttdb_ui.ttpf",
+            r"data\ttdb\props\octa_imposters.ttpf",
+            r"data\ttdb\vehicles\ttdb_vehicles.ttpf",
+            r"data\ttdb\weapons\ttdb_weapons.ttpf",
+        ] {
+            assert_eq!(classify_stream_path(p), StreamClass::Critical, "path={p}");
+        }
+
+        // General world archives stay Normal (cached).
+        for p in [
+            r"data\ttdb\maps\ttdb_maps_0_7.ttpf",
+            r"data\ttdb\props\ttdb_props_0_3.ttpf",
+            r"data\ttdb\interiors\ttdb_interiors_0_3.ttpf",
+            r"common.rpf",
+        ] {
+            assert_eq!(classify_stream_path(p), StreamClass::Normal, "path={p}");
+        }
     }
 }

@@ -3301,13 +3301,13 @@ function mountShell(): void {
   app.innerHTML = `
     <div class="app-frame cekcok-frame" id="app-frame">
       <header class="titlebar cekcok-topbar" data-tauri-drag-region>
-        <div class="topbar-brand" data-tauri-drag-region aria-label="cekcokGG v0.4.3">
+        <div class="topbar-brand" data-tauri-drag-region aria-label="cekcokGG v0.5.0">
           <div class="wordmark-emblem" data-tauri-drag-region>
             <img class="wordmark-logo" src="${brandLogoUrl}" alt="cekcokGG" width="30" height="30" draggable="false">
           </div>
           <span class="wordmark-name" data-tauri-drag-region>cekcok<em>GG</em></span>
           <button type="button" class="rail-update-btn topbar-ver-pill" id="rail-update-btn" data-action="check-update" title="Check for updates">
-            <span class="rail-update-ver">v0.4.3</span>
+            <span class="rail-update-ver">v0.5.0</span>
             <span class="rail-update-label">Check updates</span>
           </button>
         </div>

@@ -87,10 +87,14 @@ struct PSOutput
 
 PSOutput main(PSInput input)
 {
-    const uint tabA   = ud[2].x;
-    const uint tabB   = ud[2].y;
-    const uint tabC   = ud[2].z;
-    const uint matOff = ud[3].z;
+    // NVIDIA #2811 dynamic-row UserData workaround.
+    const uint ud_z   = (WaveGetLaneCount() == 0u) ? 1u : 0u;
+    const uint4 ud2   = ud[2u + ud_z];
+    const uint4 ud3   = ud[3u + ud_z];
+    const uint tabA   = ud2.x;
+    const uint tabB   = ud2.y;
+    const uint tabC   = ud2.z;
+    const uint matOff = ud3.z;
 
     // 1. Temporal Interleaved Gradient Noise + LOD dither discard #1.
     uint frameBase;

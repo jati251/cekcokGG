@@ -1,9 +1,0 @@
-[package]
-name = "pascal-vrs-sw"
-version = "0.1.0"
-edition = "2024"
-license = "GPL-3.0-or-later"
-publish = false
-description = "Software Velocity-Stencil Checkerboard VRS and bilateral depth-aware reconstruction for Pascal GP107 (GTX 1050 Ti 4GB)"
-
-[dependencies]

@@ -1929,26 +1929,42 @@ pub(crate) fn kept_bytes() -> u64 {
 /// resources — they are placed resources (`CreatePlacedResource` inside D3D12MA
 /// heaps), and the D3D12 spec forbids `SetResidencyPriority` on placed resources
 /// (triggers `DXGI_ERROR_INVALID_CALL` 0x887A0001 when VRAM crosses threshold).
+static FORCE_TRIM_PENDING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 pub(crate) fn submission() {
     static LAST_TRIM_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
     let frame = crate::frame::current();
-    if LAST_TRIM_FRAME.load(Relaxed) == frame {
+    let forced = FORCE_TRIM_PENDING.swap(false, Relaxed);
+    if !forced && LAST_TRIM_FRAME.load(Relaxed) == frame {
         return;
     }
-    if LAST_TRIM_FRAME.swap(frame, Relaxed) == frame {
+    if !forced && LAST_TRIM_FRAME.swap(frame, Relaxed) == frame {
         return;
     }
-    with_mips(|m| m.store.trim());
+    LAST_TRIM_FRAME.store(frame, Relaxed);
+    with_mips(|m| {
+        if forced {
+            m.store.looked = None;
+        }
+        m.store.trim();
+    });
 }
 
 /// Immediately re-evaluates and trims kept mip textures in response to an
 /// OS-level DXGI video memory budget change notification, bypassing the
 /// once-per-frame guard in [`submission`] and [`Store::trim`].
+///
+/// Uses `try_lock` to guarantee zero re-entrant deadlock if called while the
+/// current thread is already inside `Store::trim()` -> `cardmem::figures()`.
 pub(crate) fn force_trim() {
-    with_mips(|m| {
+    if let Ok(mut g) = MIPS.try_lock() {
+        let m = g.get_or_insert_with(Mips::default);
         m.store.looked = None;
         m.store.trim();
-    });
+    } else {
+        FORCE_TRIM_PENDING.store(true, Relaxed);
+    }
 }
 
 /// Diagnostics builds with `LARP_KEPT_CHECK=1` (read once): a change
