@@ -69,6 +69,9 @@
   - *Symptom:* Static `ud[...]` constant-row indexing in `cbuffer UserData` triggers NVIDIA `USER_ZERO` hazard → black objects, red foliage flicker, or tree model swapping.
 - **Motion-Coarse VRS / `draw_scale < 100%` + `deepsurface=low` on `ultra-light`:**
   - *Symptom:* Pixelated / shimmering moving asphalt and road surfaces (`v0.4.2` fix).
+- **Post-Optimization CFG Block-Splitting (`guard_table_shift_loads()` in `larp-shader/src/emit/bitcode/opt.rs`):**
+  - *Symptom:* Instant ~8-second GPU TDR hang (`0x887A0006` / `DXGI_ERROR_DEVICE_HUNG`) on the very first world compute submission (submission `7778`), even though `dxil.dll` validated the synthetic unit test.
+  - *Why it fails:* Appending split `load_blk`/`join` blocks to the end of `Module::blocks` after optimization breaks reverse post-order block ordering and splits blocks containing divergent table loads / wave ops / barriers, causing NVIDIA's DXIL compiler to miscompile or deadlock warps. Keep `listed_shift` flat `select(in_heap, offset, shift_at(index))`.
 
 ---
 
