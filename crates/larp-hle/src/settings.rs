@@ -846,6 +846,11 @@ fn apply_soft_defaults(
         apply_layer(PC_OPT_SOFT_DEFAULTS, &mut pc_opt_applied);
     }
     match profile_choice {
+        Some(0) => {
+            // Low (Experimental): clean self-contained table matching `apply_profile_live(s, 0)` 1:1
+            // (no legacy RT_LITE / TURBO layer pollution).
+            apply_layer(ULTRA_LIGHT_SOFT_DEFAULTS, &mut ultra_light_applied);
+        }
         Some(1) => {
             // Balanced (default): proven smooth 50-60+ FPS with crisp medium visuals.
             apply_layer(BALANCED_SOFT_DEFAULTS, &mut ultra_light_applied);
@@ -855,7 +860,7 @@ fn apply_soft_defaults(
             apply_layer(HIGH_SOFT_DEFAULTS, &mut ultra_light_applied);
         }
         _ => {
-            // Low (Experimental, Some(0)) or explicit console layer flags (None):
+            // Legacy console layer flags (when no explicit `performance_profile` is set):
             if rt_lite {
                 apply_layer(RT_LITE_SOFT_DEFAULTS, &mut rt_lite_applied);
             }
