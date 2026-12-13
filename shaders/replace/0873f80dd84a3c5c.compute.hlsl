@@ -85,6 +85,7 @@ struct SPIRV_Cross_Input
 
 groupshared uint _50[512];
 static RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _1226;
+static RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _1240;
 static RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _1353;
 
 uint spvPackHalf2x16(float2 value)
@@ -514,13 +515,13 @@ void comp_main()
                             {
                                 RayDesc _8ident = {float3(_876, _879, _880), _1148, float3(_1177, _1178, _1179), _1149};
                                 // One of sites 2, 3 (not told apart: the same structure view 1, flags RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES, mask 0x40).
-                                _1353.TraceRayInline(_40, 21u, 64u, _8ident);
+                                _1240.TraceRayInline(_40, 21u, 64u, _8ident);
                                 bool _1244;
                                 do
                                 {
-                                    _1244 = _1353.Proceed();
+                                    _1244 = _1240.Proceed();
                                 } while (_1244);
-                                uint _1245 = _1353.CommittedStatus();
+                                uint _1245 = _1240.CommittedStatus();
                                 _1247 = _1245 == 1u;
                             }
                             else

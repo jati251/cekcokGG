@@ -57,6 +57,9 @@
   - *Symptom:* Overflows in dense city/night scenes (~240 MiB live) and causes flickering black flecks (`crates/larp-gpu/src/rt.rs:331-335`).
 - **Deferring `BuildRaytracingAccelerationStructureBatched2X` (`rt.rs::built`) across frames:**
   - *Why it fails:* `title_scratch` and `post_asks` are bound synchronously to the current frame's command list; deferring across frames corrupts scratch memory / causes TDR.
+- **Merging / Reusing `RayQuery` Handles Across Multiple `TraceRayInline` Sites (`static RayQuery` or hoisted local `RayQuery`):**
+  - *Symptom:* Instant ~8-second GPU TDR hang (`0x887A0006` / `DXGI_ERROR_DEVICE_HUNG`) on the first world RTGI/reflection submission (e.g. `6d7fe7745ab9c6d8`, `3592426e3e9142d8`, `f22a76fcb967ee59`) when a single `RayQuery` handle is reused across divergent `TraceRayInline` branches or different TLASes (`scene0`/`scene1`) on NVIDIA DXR 1.1 drivers.
+  - *Status:* Keep one dedicated `RayQuery` variable per `TraceRayInline` site; pure ALU/load optimizations inside `siteN_commits` (hoisted `t252`/`t253` cache, hardware `f32tof16`, `Load4` UV matrix) remain safe.
 
 ---
 

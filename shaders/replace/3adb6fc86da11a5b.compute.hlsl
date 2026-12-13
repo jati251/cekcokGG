@@ -87,6 +87,7 @@ RaytracingAccelerationStructure scene1 : register(t249, space1);
 // The queries of sites 1, 2 and 3.
 static RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _q1;
 static RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _q2;
+static RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _q3;
 
 // The views the code takes from the view heap by index, typed as the translation's handles.
 Buffer<float4> heap_Buffer_float4(uint i) { Buffer<float4> r = ResourceDescriptorHeap[i]; return r; }
@@ -1487,7 +1488,7 @@ void comp_main()
                                     {
                                         RayDesc _q3_ray = {float3(_660, _663, _666), 0.0f, float3(_463, _474, _479), 10000.0f};
                                         // site 3
-                                        _q2.TraceRayInline(scene1, RAY_FLAG_FORCE_NON_OPAQUE, 255u, _q3_ray);
+                                        _q3.TraceRayInline(scene1, RAY_FLAG_FORCE_NON_OPAQUE, 255u, _q3_ray);
                                     }
                                     // The body's accumulator v29, the nearest front face's t: 10000.0 at E.
                                     uint _9390 = 1176256512u;
@@ -1498,7 +1499,7 @@ void comp_main()
                                         bool _q3_more = false;
                                         if (_q3_traced)
                                         {
-                                            _q3_more = _q2.Proceed();
+                                            _q3_more = _q3.Proceed();
                                         }
                                         if (!_q3_more)
                                         {
@@ -1509,14 +1510,14 @@ void comp_main()
                                         _q3_count += 1u;
                                         if (_954 <= _q3_count)
                                         {
-                                            _q2.Abort();
+                                            _q3.Abort();
                                             break;
                                         }
                                         // The candidate body (console 0x3278-0x32a8): every candidate (FORCE_NON_OPAQUE); its t, and the hit kind
                                         // from the denominator's sign and the instance's winding, which the query's front face holds. A front face
                                         // keeps the minimum in v29; a back face commits.
-                                        float _10371 = _q2.CandidateTriangleRayT();
-                                        uint _q3_kind = _q2.CandidateTriangleFrontFace() ? 254u : 255u;
+                                        float _10371 = _q3.CandidateTriangleRayT();
+                                        uint _q3_kind = _q3.CandidateTriangleFrontFace() ? 254u : 255u;
                                         uint _q3_or = _9390 | asuint(_10371);
                                         if (254u == _q3_kind)
                                         {
@@ -1524,7 +1525,7 @@ void comp_main()
                                         }
                                         else
                                         {
-                                            _q2.CommitNonOpaqueTriangleHit();
+                                            _q3.CommitNonOpaqueTriangleHit();
                                         }
                                     }
                                     {
@@ -1534,8 +1535,8 @@ void comp_main()
                                         float _q3_t = 0.0f;
                                         if (_q3_traced)
                                         {
-                                            _q3_hit = _q2.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
-                                            _q3_t = _q2.CommittedRayT();
+                                            _q3_hit = _q3.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+                                            _q3_t = _q3.CommittedRayT();
                                         }
                                         _10619 = _q3_hit ? asuint(_q3_t) : 1176256512u;
                                         _10620 = _9390;
