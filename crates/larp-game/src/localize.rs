@@ -63,6 +63,39 @@ pub const BUILTIN_ID_ID: &[(&str, &str)] = &[
     ("Gallery", "Galeri"),
     ("FRIENDS", "TEMAN"),
     ("Friends", "Teman"),
+    ("HELP", "BANTUAN"),
+    ("Help", "Bantuan"),
+    ("PHOTO STUDIO", "STUDIO FOTO"),
+    ("Photo Studio", "Studio Foto"),
+    // Context Actions & NPC Interactions
+    ("Greet", "Sapa"),
+    ("Taunt", "Ejek"),
+    ("Defuse", "Tenangkan"),
+    ("Antagonize", "Provokasi"),
+    ("Rob", "Rampok"),
+    ("Threaten", "Ancam"),
+    ("Call Out", "Panggil"),
+    ("Talk", "Bicara"),
+    ("Focus", "Fokus"),
+    ("Interact", "Interaksi"),
+    ("Inspect", "Periksa"),
+    ("Search", "Geledah"),
+    ("Steal", "Curi"),
+    ("Pick Up", "Ambil"),
+    ("Drop", "Jatuhkan"),
+    ("Open", "Buka"),
+    ("Close", "Tutup"),
+    ("Enter", "Masuk"),
+    ("Leave", "Keluar"),
+    ("Buy", "Beli"),
+    ("Sell", "Jual"),
+    ("Equip", "Pasang"),
+    ("Unequip", "Lepas"),
+    ("Use", "Gunakan"),
+    ("Follow", "Ikuti"),
+    ("Wait", "Tunggu"),
+    ("Workers", "Pekerja"),
+    ("Worker", "Pekerja"),
     ("RESUME", "LANJUTKAN"),
     ("Resume", "Lanjutkan"),
     ("CONTINUE", "LANJUTKAN"),
@@ -207,9 +240,12 @@ pub const BUILTIN_ID_ID: &[(&str, &str)] = &[
 /// Immutable lock-free translation tables loaded once at startup:
 /// - `by_hash`: O(1) lookup by 32-bit RAGE text hash (`"0xDEADBEEF"` keys)
 /// - `by_text`: exact English string match (works for both CText & Scaleform)
+/// - `by_lower`: case-insensitive fallback (`lowercase(en)` -> `(normal_id, UPPER_ID)`)
+///   preserving ALL-CAPS styling for HUD/action prompts like `"GREET"` / `"TAUNT"` / `"HELP"`.
 pub struct Dictionary {
     pub by_hash: HashMap<u32, CString>,
     pub by_text: HashMap<String, CString>,
+    pub by_lower: HashMap<String, (CString, CString)>,
 }
 
 impl Dictionary {
@@ -220,6 +256,79 @@ impl Dictionary {
     pub fn is_empty(&self) -> bool {
         self.by_hash.is_empty() && self.by_text.is_empty()
     }
+
+    /// Look up by exact English text first, then case-insensitive fallback
+    /// preserving ALL-CAPS when the input string is uppercase.
+    pub fn lookup_str(&self, text: &str) -> Option<&CStr> {
+        if let Some(exact) = self.by_text.get(text) {
+            return Some(exact.as_c_str());
+        }
+        let lower = text.to_lowercase();
+        let (normal, upper) = self.by_lower.get(&lower)?;
+        if is_all_caps(text) {
+            Some(upper.as_c_str())
+        } else {
+            Some(normal.as_c_str())
+        }
+    }
+}
+
+/// Returns `true` if `s` contains at least one uppercase letter and no lowercase
+/// letters outside RAGE `~...~` formatting tokens.
+fn is_all_caps(s: &str) -> bool {
+    let mut in_token = false;
+    let mut has_upper = false;
+    for ch in s.chars() {
+        if ch == '~' {
+            in_token = !in_token;
+            continue;
+        }
+        if in_token {
+            continue;
+        }
+        if ch.is_lowercase() {
+            return false;
+        }
+        if ch.is_uppercase() {
+            has_upper = true;
+        }
+    }
+    has_upper
+}
+
+/// Uppercases normal text while leaving RAGE `~...~` formatting tokens intact.
+fn uppercase_preserving_tokens(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_token = false;
+    for ch in s.chars() {
+        if ch == '~' {
+            in_token = !in_token;
+            out.push(ch);
+        } else if in_token {
+            out.push(ch);
+        } else {
+            for up in ch.to_uppercase() {
+                out.push(up);
+            }
+        }
+    }
+    out
+}
+
+fn insert_lower_fallback(
+    by_lower: &mut HashMap<String, (CString, CString)>,
+    en: &str,
+    id: &str,
+    normal: &CString,
+) {
+    let lower = en.to_lowercase();
+    // Prefer mixed/normal-case entries over ALL-CAPS entries when both exist.
+    if is_all_caps(en) && by_lower.contains_key(&lower) {
+        return;
+    }
+    let upper = CString::new(uppercase_preserving_tokens(id))
+        .unwrap_or_else(|_| normal.clone());
+    by_lower.insert(lower, (normal.clone(), upper));
 }
 
 static DICT: OnceLock<Dictionary> = OnceLock::new();
@@ -281,9 +390,11 @@ pub fn parse_hash_key(key: &str) -> Option<u32> {
 /// Supports both `"English text": "Indonesia"` and `"0x1234ABCD": "Indonesia"` hash keys.
 pub fn build_dictionary(extra_files: &[PathBuf]) -> Dictionary {
     let mut by_text = HashMap::with_capacity(BUILTIN_ID_ID.len() + 256);
+    let mut by_lower = HashMap::with_capacity(BUILTIN_ID_ID.len() + 256);
     let mut by_hash = HashMap::new();
     for &(en, id) in BUILTIN_ID_ID {
         if let Ok(c) = CString::new(id) {
+            insert_lower_fallback(&mut by_lower, en, id, &c);
             by_text.insert(en.to_owned(), c);
         }
     }
@@ -298,10 +409,11 @@ pub fn build_dictionary(extra_files: &[PathBuf]) -> Dictionary {
                     if k.is_empty() || v.is_empty() {
                         continue;
                     }
-                    if let Ok(c) = CString::new(v) {
+                    if let Ok(c) = CString::new(v.as_str()) {
                         if let Some(hash) = parse_hash_key(&k) {
                             by_hash.insert(hash, c);
                         } else {
+                            insert_lower_fallback(&mut by_lower, &k, &v, &c);
                             by_text.insert(k, c);
                         }
                         loaded += 1;
@@ -324,7 +436,7 @@ pub fn build_dictionary(extra_files: &[PathBuf]) -> Dictionary {
             }
         }
     }
-    Dictionary { by_hash, by_text }
+    Dictionary { by_hash, by_text, by_lower }
 }
 
 /// Filters out internal Scaleform / ActionScript / resource strings that should
@@ -355,13 +467,13 @@ pub fn is_internal_string(s: &str) -> bool {
     !trimmed.chars().any(|c| c.is_alphabetic())
 }
 
-/// Lock-free lookup of a translated C string by exact English text.
+/// Lock-free lookup of a translated C string by exact or case-insensitive English text.
 #[inline]
 fn lookup_text(text: &str) -> Option<&'static CStr> {
     if is_internal_string(text) {
         return None;
     }
-    DICT.get()?.by_text.get(text).map(CString::as_c_str)
+    DICT.get()?.lookup_str(text)
 }
 
 /// Lock-free lookup by 32-bit RAGE text hash first, then by English text.
@@ -374,7 +486,7 @@ fn lookup_hash_or_text(hash: u32, text: &str) -> Option<&'static CStr> {
     if is_internal_string(text) {
         return None;
     }
-    dict.by_text.get(text).map(CString::as_c_str)
+    dict.lookup_str(text)
 }
 
 fn record_capture_entry(key: String, english: &str) {
@@ -801,6 +913,23 @@ mod tests {
             assert!(dict.len() >= 2000, "expected >= 2000 entries, got {}", dict.len());
             assert_eq!(dict.by_text.get("Stop the vehicle!").unwrap().to_str().unwrap(), "Hentikan mobil!");
             assert_eq!(dict.by_text.get("SETTINGS").unwrap().to_str().unwrap(), "PENGATURAN");
+            assert_eq!(dict.lookup_str("GREET").unwrap().to_str().unwrap(), "SAPA");
+            assert_eq!(dict.lookup_str("TAUNT").unwrap().to_str().unwrap(), "EJEK");
+            assert_eq!(dict.lookup_str("WORKERS").unwrap().to_str().unwrap(), "PEKERJA");
+            assert_eq!(dict.lookup_str("Help").unwrap().to_str().unwrap(), "Bantuan");
+            assert_eq!(dict.lookup_str("Photo Studio").unwrap().to_str().unwrap(), "Studio Foto");
         }
+    }
+
+    #[test]
+    fn case_insensitive_fallback_preserves_tokens_and_case() {
+        let dict = build_dictionary(&[]);
+        assert_eq!(dict.lookup_str("GREET").unwrap().to_str().unwrap(), "SAPA");
+        assert_eq!(dict.lookup_str("greet").unwrap().to_str().unwrap(), "Sapa");
+        assert_eq!(dict.lookup_str("PHOTO STUDIO").unwrap().to_str().unwrap(), "STUDIO FOTO");
+        assert_eq!(
+            uppercase_preserving_tokens("Tekan ~INPUT_ACCEPT~ ~g~untuk~s~ lanjut"),
+            "TEKAN ~INPUT_ACCEPT~ ~g~UNTUK~s~ LANJUT"
+        );
     }
 }

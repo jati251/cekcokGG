@@ -1,31 +1,31 @@
 ![cekcokGG Banner](assets/banner.png)
 
-# cekcokGG v0.5.0
+# cekcokGG v0.6.0
 
 > [!WARNING]
-> **Experimental Project:** `cekcokGG` is an experimental fork of **VODKA** (`larp`) built around **aggressive performance & RAM/VRAM optimizations** (`Low`, `Balanced`, `High` profiles, hardware VRS, DXIL shedding, and DSP bypasses). Expect occasional visual trade-offs or hardware-specific quirks compared to stock upstream builds — `Balanced` is the default.
+> **Experimental Project:** `cekcokGG` is an experimental fork of **VODKA** (`larp`) built around **aggressive PC performance & RAM/VRAM optimizations** (`Low`, `Xbox S`, `Xbox X` profiles, hardware VRS, DXIL shedding, RT/shader optimizations, and Indonesian localization mod). `Xbox S` is the default.
 
-**cekcokGG** (`v0.5.0`) is a high-efficiency Windows x64 Xbox Series compatibility layer (forked from **VODKA** / `larp`) engineered for maximum frame rates, brutal RAM/VRAM efficiency, entry-level RTX & 4 GB non-DXR GPUs, Intel Arc 16 GB UMA handhelds, and flicker-free PC gameplay.
+**cekcokGG** (`v0.6.0`) is a high-efficiency Windows x64 Xbox Series compatibility layer (forked from **VODKA** / `larp`) engineered for maximum frame rates, brutal RAM/VRAM efficiency, entry-level RTX & 4 GB non-DXR GPUs, Intel Arc 16 GB UMA handhelds, flicker-free PC gameplay, and built-in Bahasa Indonesia (`id-ID`) localization.
 
 > **No game files included.** This repository and its release archives contain no original game files, game code, game assets, saves, caches, or proprietary SDK binaries. Supply your own copy of the Xbox Series title. This project is independent of the game's developer and publisher. Replacement HLSL shaders are written by hand or adapted from the layer's own translation output — see [`shaders/replace/README.md`](shaders/replace/README.md).
 
-## What's New in v0.5.0
+## What's New in v0.6.0
 
-- **Clean 3-Tier Performance Profiles (`low`, `balanced` [Default], `high`):** Unified labels (`Low`, `Balanced`, `High`) across F9 HUD, F10 menu, GUI Launcher, CLI, and `settings.ini`. Changing profile automatically applies each tier's default upscaler mode (`performance` 50% / `balanced` 58% / `quality` 67%) when `upscaler_mode = default`.
-- **`Low (Experimental)` Built on Balanced's Healthy Foundation:** Disabled destructive desktop defaults proven to hurt FPS or visuals in live testing (`LARP_RAM_TRIM` working-set eviction that cost `-19 FPS`, `LARP_RTGI_ONLY`, `LARP_RT_LITE`, `HyperDRS` auto-on, Foveated `VRS+`, `LARP_ENABLE_NATIVE_GFX`, and tiny `32 MB` pager / `8 MiB` texheap pools). `Low` now keeps native content-aware RAGE VRS, a safe `medium` denoiser floor (`ssro_sample_count = 4`), plus safe `0.65x` tree imposters and `32`-tri non-opaque BVH micro-prop filtering.
-- **Storage Isolation, DXGI VRAM Budget Events & Cleanup:** Unified launcher & game storage in `%LOCALAPPDATA%\cekcokgg\`, added event-driven DXGI VRAM budget notifications + `mips::force_trim()`, `dstorage` anti-pollution `inflate_cache` filter, `codegen-units = 1`, removed 7 unused `pascal-*`/`rage-diet` crates + `draw_cull.rs`, and documented all known traps in [`docs/THINGS_THAT_DONT_WORK.md`](docs/THINGS_THAT_DONT_WORK.md).
+- **3-Tier Console Profiles (`Low`, `Xbox S` [Default], `Xbox X`) + Core PC Optimizations:** `Xbox S` and `Xbox X` now preserve 100% original console visuals while all proven PC engine/VRAM/RT/DXCache optimizations run across all 3 profiles. `Low` adds lightweight RAGE 9 cuts with live in-game profile switching.
+- **Full Indonesian (`id-ID`) Localization Mod (38,387 Entries):** Runtime `CTextDatabase::Lookup` + Scaleform `string_assign` hooks with case-insensitive ALL-CAPS preservation, 8 modular dictionaries under `lang/id-ID/*.json` (100% HUD/mission objectives, 100% Story subtitles, UI/menus, items, and minigames), auto-packaged in releases, and selectable directly from Launcher Home & First-Time Setup.
+- **4-Phase Engine/RT/Shader Surge & Redesigned Launcher/Overlay:** Cut warm startup pipelines (`106k → 8k`), eliminated hot-path lock contention, added DXIL/RT/barrier/Zero-GS/RTShadowTrace32 optimizations, redesigned Launcher Home & F9/F10 overlay, and documented GTA VI internals in [`docs/game/`](docs/game/README.md).
 
 See [`CHANGELOG.md`](CHANGELOG.md) for the full version history.
 
 ## Console Profiles
 
-cekcokGG offers a unified **3-tier selector** (**Low**, **Balanced [Default]**, **High**) across the F9 HUD, F10 menu, GUI Launcher, `settings.ini` (`performance_profile`), `LARP_PROFILE`, and `--console <profile>`. With `upscaler_mode = default`, each tier also picks its own render scale:
+cekcokGG offers a unified **3-tier selector** (**Low**, **Xbox S [Default]**, **Xbox X**) across the F9 HUD, F10 menu, GUI Launcher, `settings.ini` (`performance_profile`), `LARP_PROFILE`, and `--console <profile>`:
 
 | Tier | CLI Flag | Default Upscale | What It Does |
 | --- | --- | --- | --- |
-| **Low** *(Experimental)* | `--console low` | Performance (50%) | Clean lightweight cuts (`85%` draw scale, `50%` crowd/traffic, `low` volumetrics/water/hair/tessellation, `post-FX` off, `0.65x` tree imposters, `32`-tri non-opaque BVH filter) on Balanced's healthy foundation (Native VRS ON, safe `medium` denoiser floor) |
-| **Balanced** *(Default)* | `--console balanced` | Balanced (58%) | Smooth 50–60+ FPS with crisp `medium` visuals, `75%` density, Native RAGE VRS, zero visual artifacts |
-| **High** | `--console high` | Quality (67%) | 1:1 Xbox Series X console visuals (`100%` draw/density, `high` RT/GI/volumetrics) |
+| **Low** | `--console low` | Performance (50%) | Lightweight RAGE 9 cuts (`85%` draw scale, `50%` crowd/traffic, `low` BVH/RT shadows/volumetrics/water/hair/tessellation, `0.65x` tree imposters, Turbo ON) for constrained GPUs |
+| **Xbox S** *(Default)* | `--console xbox-s` | Balanced (58%) | 100% original Xbox Series S visual defaults paired with core PC engine/VRAM/RT optimizations |
+| **Xbox X** | `--console xbox-x` | Quality (67%) | 100% original Xbox Series X visual defaults paired with core PC engine/VRAM/RT optimizations |
 
 Explicit settings in F10 / `settings.ini` always win over tier defaults. Low-VRAM (`<= 4.5 GB`), non-DXR, and Intel Arc UMA GPUs are handled automatically in the background without extra profile clutter.
 

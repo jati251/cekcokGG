@@ -990,6 +990,14 @@ function renderFirstRunSetup(): string {
             ${icons.folder}<span>${step2Done ? 'Change' : 'Browse'}</span>
           </button>
         </li>
+        <li class="setup-step done">
+          <span class="step-num">${icons.check}</span>
+          <div class="step-copy">
+            <strong>Game language</strong>
+            <small>Subtitles &amp; UI text language (includes Bahasa Indonesia Mod)</small>
+          </div>
+          ${renderGameLanguageSelectHtml('setup-game-language')}
+        </li>
       </ol>
       ${
         extraIssue

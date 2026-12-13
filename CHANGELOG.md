@@ -1,3 +1,24 @@
+## 0.6.0 — 3-Tier Console Profiles (`Low` / `Xbox S` / `Xbox X`), Full Indonesian (`id-ID`) Localization Mod (38,387 Entries), 4-Phase Engine/Shader Surge & Launcher Redesign
+
+### Profiles & Core PC Optimizations
+- **Clean 3-Tier Profiles (`Low`, `Xbox S` [Default], `Xbox X`):** Simplified `Console` enum and unified all labels across the F9 HUD, F10 menu, GUI Launcher, and `settings.ini` (removed legacy `Balanced`, `High`, `UltraLight`, `PcOptimized`, `Pascal4Gb` labels).
+- **100% Original Console Visuals + Core PC Optimizations:** `Xbox S` and `Xbox X` now preserve 100% original console RAGE 9 visual defaults while promoting all proven host/VRAM/RT/subrender/queue/DXCache optimizations to core behavior across all 3 profiles (`LARP_TURBO` defaults ON only for `Low`).
+- **Live In-Game Profile Switching & Low VRAM Fix:** Enabled switching performance profiles live in-game and fixed `Low` BVH/RT shadow caps (`bvh_quality` / `rt_*_shadows = low`) to prevent 357 MB RT VRAM bloat.
+
+### Indonesian (`id-ID`) Full Localization Mod (`38,387` Entries)
+- **Runtime Master Text Hooks (`crates/larp-game/src/localize.rs`):** Hooked `CTextDatabase::Lookup` (`0x0375D280`) and Scaleform `string_assign` (`0x00EBBA60`) with `0xHASH` + exact text + case-insensitive ALL-CAPS-preserving fallback (e.g. `GREET` → `SAPA`, `TAUNT` → `EJEK`, `WORKERS` → `PEKERJA`), `en-US` guest locale bridge, and `LARP_TEXT_DUMP=1` auto-capture.
+- **Modular Dictionary Pack (`lang/id-ID/*.json`):** Bundled 8 modular JSON packs totaling **38,387 verified entries** (`0` RAGE token mismatches): 100% HUD/mission objectives & tutorials, 100% Story subtitles, UI/menus, item descriptions, and minigames.
+- **Zero-Setup Packaging & UI:** Automatically packaged `lang/id-ID/*.json` in `build-release.ps1`, `deploy.ps1`, and `deploy-americas.ps1`, and added the **Game Language** selector (`Bahasa Indonesia (Mod)`) directly to Launcher Home & First-Time Setup.
+
+### 4-Phase Performance, DXIL, RT & Startup Pipeline Optimizations
+- **Startup & Lock Contention:** Ported Tier 1 VODKA v0.7.0 optimizations (submit-ahead, 128 MiB texheap, PSO preload, froxel & RT shadow shaders), cut warm startup pipelines (`106k → 8k`), fixed manifest invalidation, and eliminated hot-path lock contention (`RwLock` / `try_lock`, poison-safe mutexes).
+- **Phase 1–4 Engine, RT & Shader Boosts:** Added DXIL `USER_ZERO` hoisting, `arcp` MUFU.RCP + dynamic FMad, wide loads/stores, slab `PREFER_FAST_TRACE`, distant `FORCE_OPAQUE` + tiny-prop TLAS cull, scoped UAV barriers, vectorized `TRIANGLES`, 7 decoded RAGE 9 settings, decoupled smart phase interleaving, 7 verified Zero-GS/DoF/Hair shaders, and `RTShadowTrace32` ALU/load optimizations (with NVIDIA DXR 1.1 TDR fixes).
+
+### Launcher Redesign, Overlay & Documentation
+- **Launcher UI Overhaul:** Redesigned Launcher Home (`redesign.css`, refreshed branding/keyart/fonts), streamlined quick strip (`Profile`, `Resolution`, `Language`), added Language selection to First-Time Setup, and wired `cargo:rerun-if-changed=../dist` in `launcher/src-tauri/build.rs`.
+- **F9/F10 Overlay & UI Viewer:** Overhauled F9/F10 overlay visuals with proportional F10 menu scaling and added standalone web `ui-viewer` (`npm run ui-viewer`).
+- **Reverse-Engineering Docs:** Added detailed GTA VI folder, pack, RAGE 9, and profile optimization documentation under `docs/game/`.
+
 ## [0.5.0] - 2026-12-13
 
 - **4-Tier Performance Profiles (`super-low`, `low`, `balanced`, `high`):** Added **Super Low (Experimental)** above **Low** (default, alias `low-end`), **Balanced**, and **High** (1:1 Xbox Series X console visuals). Changing profile automatically applies each tier's default upscaler mode when `upscaler_mode = default`.

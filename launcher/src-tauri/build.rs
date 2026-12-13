@@ -39,6 +39,7 @@ fn emit_shipped_shaders() {
 
 fn main() {
     println!("cargo:rerun-if-changed=icons/icon.ico");
+    println!("cargo:rerun-if-changed=../dist");
     // Release identity checked by scripts/build-release.ps1 (see apps/larp/build.rs).
     println!("cargo:rerun-if-env-changed=CEKCOKGG_BUILD_ID");
     let id = env::var("CEKCOKGG_BUILD_ID").ok().filter(|v| !v.is_empty());

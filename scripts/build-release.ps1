@@ -341,6 +341,12 @@ $subfolders = @{
     'licenses' = '^(D3D12MA-(LICENSE|NOTICES)|VI-Ultrawide-CREDITS)\.txt$'
     'shader-replace' = '^[0-9a-f]{16}\.(compute|pixel|vertex|mesh)\.(dxil|views|interface)$'
 }
+$langDir = Join-Path $repo 'lang\id-ID'
+$langFiles = if (Test-Path -LiteralPath $langDir -PathType Container) {
+    @(Get-ChildItem -LiteralPath $langDir -Filter '*.json' -File | Sort-Object Name)
+} else {
+    @()
+}
 $copies = [ordered]@{
     'LICENSE' = 'LICENSE'
     'README.md' = 'README.md'
@@ -362,7 +368,20 @@ if (Test-Path -LiteralPath $release) {
         if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
             throw "Move '$($item.FullName)' out of the release folder before rebuilding."
         }
-        if ($item.PSIsContainer -and $subfolders.ContainsKey($item.Name)) {
+        if ($item.PSIsContainer -and $item.Name -eq 'lang') {
+            foreach ($localeDir in Get-ChildItem -LiteralPath $item.FullName -Force) {
+                if (-not $localeDir.PSIsContainer -or ($localeDir.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                    $localeDir.Name -notmatch '^[a-z]{2}-[A-Z]{2}$') {
+                    throw "Move '$($localeDir.FullName)' out of the release folder before rebuilding."
+                }
+                foreach ($langFile in Get-ChildItem -LiteralPath $localeDir.FullName -Force) {
+                    if ($langFile.PSIsContainer -or ($langFile.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                        $langFile.Name -notmatch '\.json$') {
+                        throw "Move '$($langFile.FullName)' out of the release folder before rebuilding."
+                    }
+                }
+            }
+        } elseif ($item.PSIsContainer -and $subfolders.ContainsKey($item.Name)) {
             foreach ($file in Get-ChildItem -LiteralPath $item.FullName -Force) {
                 if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
                     $file.Name -notmatch $subfolders[$item.Name]) {
@@ -388,12 +407,20 @@ try {
     foreach ($shader in $shaderFiles) {
         Copy-Item -LiteralPath $shader.FullName -Destination (Join-Path $payload 'shader-replace')
     }
+    if ($langFiles.Count -gt 0) {
+        $payloadLangDir = Join-Path $payload 'lang\id-ID'
+        New-Item -ItemType Directory -Path $payloadLangDir -Force | Out-Null
+        foreach ($lf in $langFiles) {
+            Copy-Item -LiteralPath $lf.FullName -Destination $payloadLangDir
+        }
+    }
 
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = Join-Path $stage $zipName
     $entryNames = @('cekcokgg.exe', 'cekcokgg-launcher.exe') + @($copies.Keys) +
-        @($shaderFiles | ForEach-Object { "shader-replace/$($_.Name)" })
+        @($shaderFiles | ForEach-Object { "shader-replace/$($_.Name)" }) +
+        @($langFiles | ForEach-Object { "lang/id-ID/$($_.Name)" })
     $archive = [IO.Compression.ZipFile]::Open($zip, [IO.Compression.ZipArchiveMode]::Create)
     try {
         foreach ($entryName in $entryNames) {
