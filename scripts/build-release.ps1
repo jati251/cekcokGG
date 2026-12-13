@@ -266,7 +266,7 @@ if ($SkipBuild) {
         CARGO_PROFILE_RELEASE_LTO = $Lto
         CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "$CodegenUnits"
         CEKCOKGG_BUILD_ID = $buildId
-    } { cargo build --release --locked -p larp --target $targetTriple }
+    } { cargo build --release --locked -p larp --bin cekcokgg --target $targetTriple }
 
     # cekcokgg-launcher.exe: the web UI, then the Tauri program that embeds it.
     Write-Host "[2/4] Building launcher web UI..."

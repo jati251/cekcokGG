@@ -14,6 +14,7 @@ path = "src/main.rs"
 [[bin]]
 name = "ui-viewer"
 path = "src/bin/ui_viewer.rs"
+required-features = ["ui-viewer"]
 
 [dependencies]
 larp-core.workspace = true
@@ -51,6 +52,8 @@ tracy = ["larp-tracy/tracy"]
 # NVIDIA's Aftermath on Windows (`larp-gpu` `aftermath.rs`, `LARP_AFTERMATH`): built only
 # when asked for (`--features aftermath`).
 aftermath = ["larp-hle/aftermath"]
+# Standalone web UI previewer (`ui-viewer`); excluded from normal/release builds.
+ui-viewer = []
 
 [lints]
 workspace = true

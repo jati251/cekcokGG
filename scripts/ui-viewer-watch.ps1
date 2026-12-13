@@ -71,7 +71,7 @@ function Start-Viewer([bool]$OpenBrowser) {
 function Build-Viewer {
     Push-Location $Root
     try {
-        & cargo build -p larp --bin ui-viewer
+        & cargo build -p larp --features ui-viewer --bin ui-viewer
         return ($LASTEXITCODE -eq 0)
     } finally {
         Pop-Location
