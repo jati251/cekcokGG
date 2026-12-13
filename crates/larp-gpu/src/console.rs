@@ -38,12 +38,12 @@ impl Console {
 
     pub const fn name(self) -> &'static str {
         match self {
-            Console::SeriesX => "Xbox Series X",
-            Console::SeriesS => "Xbox Series S",
-            Console::PcOptimized => "PC-Optimized (cekcokGG)",
-            Console::Handheld => "Handheld 720p (Intel Arc UMA)",
-            Console::Pascal4Gb => "Pascal 4GB (Zero-DXR)",
-            Console::UltraLight => "Ultra-Light (RTX 20/30/40 RAGE Diet)",
+            Console::SeriesX => "High",
+            Console::SeriesS => "Balanced",
+            Console::PcOptimized => "Balanced",
+            Console::Handheld => "Low",
+            Console::Pascal4Gb => "Low",
+            Console::UltraLight => "Low (Experimental)",
         }
     }
 
@@ -88,24 +88,10 @@ impl Console {
 }
 
 static CONSOLE: AtomicU8 = AtomicU8::new(Console::UltraLight as u8);
-static SUPER_LOW: AtomicBool = AtomicBool::new(false);
 
 /// Set before the title starts.
 pub fn set(console: Console) {
     CONSOLE.store(console as u8, Ordering::Relaxed);
-}
-
-/// Enables or disables the 4th experimental `Super Low` brutal-FPS tier
-/// (layered on top of `Console::UltraLight` with real RAGE 9 RenderPhase
-/// pruning, TLAS distance diet, BVH micro-prop filter, imposter scaling, and
-/// native DXIL shaders).
-pub fn set_super_low(enabled: bool) {
-    SUPER_LOW.store(enabled, Ordering::Relaxed);
-}
-
-/// True when the experimental `Super Low` brutal-FPS profile is active.
-pub fn is_super_low() -> bool {
-    SUPER_LOW.load(Ordering::Relaxed)
 }
 
 /// Auto-promotes the default `UltraLight` profile to `Pascal4Gb` when host GPU
@@ -349,11 +335,10 @@ pub fn is_rtgi_only() -> bool {
     let env_override = *RTGI_ONLY_ENV.get_or_init(|| {
         parse_turbo_env(std::env::var("LARP_RTGI_ONLY").ok().as_deref())
     });
-    // Default ON for `ultra-light` (low-end) and `handheld`: cuts secondary RT
-    // shadow/collision rays and clamps RT reflections to 250 m + RTGI to 120 m
-    // with zero temporal checkerboard / frame-skipping (huge FPS gain, flicker-free).
-    // Opt out via `LARP_RTGI_ONLY=0`.
-    let default_on = (is_ultra_light() || is_handheld()) && !is_no_rt_lightweight();
+    // Default ON only for `handheld` (opt-in on desktop via `LARP_RTGI_ONLY=1`):
+    // live A/B testing proved 0-ray RT shadow/reflection replacement causes
+    // shadow disco flicker and RT memory inflation on desktop `Low`.
+    let default_on = is_handheld() && !is_no_rt_lightweight();
     let enabled = env_override.unwrap_or(default_on);
     if enabled && !LOGGED.swap(true, Ordering::Relaxed) {
         let via = if env_override == Some(true) {

@@ -75,13 +75,12 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'console',
     label: 'Performance Profile',
     description:
-      'Super Low (Experimental): brutal 60 FPS mode with real RAGE 9 RenderPhase pruning, 4-frame stagger, TLAS distance diet, BVH micro-prop filter, 0.45x tree imposters, 50% draw scale, and native DXIL shaders. Low (Default): clean lightweight preset. Balanced: smooth 60+ FPS with higher density. High: 1:1 console visuals.',
+      'Low (Experimental): lightweight RAGE 9 cuts (50% upscale, 50% crowd/traffic, 0.65x tree imposters, 32-tri BVH filter) on the clean Balanced foundation. Balanced (Default): smooth 50-60+ FPS with crisp visuals. High: 1:1 console visuals.',
     control: 'select',
     choices: [
-      ['super-low', 'Super Low (Experimental · Brutal FPS)'],
-      ['low', 'Low (Default · Clean Lightweight)'],
-      ['balanced', 'Balanced (Smooth 60+ FPS)'],
-      ['high', 'High (1:1 Console Visuals)'],
+      ['low', 'Low (Experimental)'],
+      ['balanced', 'Balanced (Default)'],
+      ['high', 'High'],
     ],
   },
   {

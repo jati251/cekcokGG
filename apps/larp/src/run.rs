@@ -90,19 +90,14 @@ pub fn run(opts: RunOptions<'_>) -> Result<()> {
     let temp = cfg.data_subdir(&format!("{:08X}/temp", title.id))?;
     larp_hle::modules::files::mount_at('T', &temp);
     larp_hle::runtime::set_title(larp_hle::runtime::Title { storage, ..title });
-    let (console, super_low) = resolve_console(
+    let console = resolve_console(
         console,
         std::env::var("LARP_PROFILE").ok().as_deref(),
         &larp_hle::runtime::title().settings_file(),
     );
     larp_hle::console::set(console);
-    larp_hle::console::set_super_low(super_low);
-    if super_low {
-        println!("console        {} [Super Low Experimental]", console.name());
-    } else {
-        println!("console        {}", console.name());
-    }
-    tracing::info!(profile = console.name(), super_low, "active console profile");
+    println!("profile        {}", console.name());
+    tracing::info!(profile = console.name(), "active performance profile");
     larp_hle::cardmem::ask(card_budget.map(|mb| mb << 20));
     let dlls = larp_loader::load_title_dlls(image.info(), title_dir, &images, &wanted)?;
     for (name, dll) in &dlls {
@@ -624,21 +619,18 @@ fn install_prompts(image: &larp_loader::LoadedImage, hash: &str) {
     }
 }
 
-fn parse_profile_to_console(raw: &str) -> Option<(larp_hle::console::Console, bool)> {
+fn parse_profile_to_console(raw: &str) -> Option<larp_hle::console::Console> {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "3" | "high" | "ultra" | "series-x" => Some((larp_hle::console::Console::SeriesX, false)),
-        "2" | "balanced" | "med" | "medium" | "pc-optimized" => {
-            Some((larp_hle::console::Console::PcOptimized, false))
+        "2" | "high" | "ultra" | "series-x" => Some(larp_hle::console::Console::SeriesX),
+        "1" | "balanced" | "med" | "medium" | "pc-optimized" => {
+            Some(larp_hle::console::Console::PcOptimized)
         }
-        "1" | "low" | "low-end" | "lowend" | "ultra-light" => {
-            Some((larp_hle::console::Console::UltraLight, false))
+        "0" | "low" | "low-end" | "lowend" | "ultra-light" | "potato" => {
+            Some(larp_hle::console::Console::UltraLight)
         }
-        "0" | "super-low" | "super_low" | "superlow" | "potato" | "experimental" => {
-            Some((larp_hle::console::Console::UltraLight, true))
-        }
-        "handheld" => Some((larp_hle::console::Console::Handheld, false)),
-        "pascal-4gb" => Some((larp_hle::console::Console::Pascal4Gb, false)),
-        "series-s" => Some((larp_hle::console::Console::SeriesS, false)),
+        "handheld" => Some(larp_hle::console::Console::Handheld),
+        "pascal-4gb" => Some(larp_hle::console::Console::Pascal4Gb),
+        "series-s" => Some(larp_hle::console::Console::SeriesS),
         _ => None,
     }
 }
@@ -665,16 +657,15 @@ fn resolve_console(
     cli_console: Option<Console>,
     env_profile: Option<&str>,
     settings_path: &Path,
-) -> (larp_hle::console::Console, bool) {
+) -> larp_hle::console::Console {
     if let Some(c) = cli_console {
         return match c {
-            Console::SeriesX => (larp_hle::console::Console::SeriesX, false),
-            Console::SeriesS => (larp_hle::console::Console::SeriesS, false),
-            Console::PcOptimized => (larp_hle::console::Console::PcOptimized, false),
-            Console::Handheld => (larp_hle::console::Console::Handheld, false),
-            Console::Pascal4Gb => (larp_hle::console::Console::Pascal4Gb, false),
-            Console::UltraLight => (larp_hle::console::Console::UltraLight, false),
-            Console::SuperLow => (larp_hle::console::Console::UltraLight, true),
+            Console::SeriesX => larp_hle::console::Console::SeriesX,
+            Console::SeriesS => larp_hle::console::Console::SeriesS,
+            Console::PcOptimized => larp_hle::console::Console::PcOptimized,
+            Console::Handheld => larp_hle::console::Console::Handheld,
+            Console::Pascal4Gb => larp_hle::console::Console::Pascal4Gb,
+            Console::UltraLight => larp_hle::console::Console::UltraLight,
         };
     }
     if let Some(env_val) = env_profile.and_then(parse_profile_to_console) {
@@ -685,7 +676,7 @@ fn resolve_console(
     {
         return ini_val;
     }
-    (larp_hle::console::Console::UltraLight, false)
+    larp_hle::console::Console::PcOptimized
 }
 
 #[cfg(test)]
@@ -694,11 +685,10 @@ mod console_profile_tests {
 
     #[test]
     fn settings_ini_performance_profile_maps_to_real_console_mode() {
-        assert_eq!(parse_profile_to_console("high"), Some((larp_hle::console::Console::SeriesX, false)));
-        assert_eq!(parse_profile_to_console("balanced"), Some((larp_hle::console::Console::PcOptimized, false)));
-        assert_eq!(parse_profile_to_console("low"), Some((larp_hle::console::Console::UltraLight, false)));
-        assert_eq!(parse_profile_to_console("low-end"), Some((larp_hle::console::Console::UltraLight, false)));
-        assert_eq!(parse_profile_to_console("super-low"), Some((larp_hle::console::Console::UltraLight, true)));
+        assert_eq!(parse_profile_to_console("high"), Some(larp_hle::console::Console::SeriesX));
+        assert_eq!(parse_profile_to_console("balanced"), Some(larp_hle::console::Console::PcOptimized));
+        assert_eq!(parse_profile_to_console("low"), Some(larp_hle::console::Console::UltraLight));
+        assert_eq!(parse_profile_to_console("low-end"), Some(larp_hle::console::Console::UltraLight));
         assert_eq!(
             read_ini_performance_profile("[picture]\n; comment\nperformance_profile = high\n").as_deref(),
             Some("high")
@@ -710,29 +700,25 @@ mod console_profile_tests {
         // Explicit CLI --console always wins over env/ini.
         assert_eq!(
             resolve_console(Some(Console::SeriesS), Some("high"), Path::new("missing.ini")),
-            (larp_hle::console::Console::SeriesS, false)
-        );
-        assert_eq!(
-            resolve_console(Some(Console::SuperLow), Some("high"), Path::new("missing.ini")),
-            (larp_hle::console::Console::UltraLight, true)
+            larp_hle::console::Console::SeriesS
         );
         // Env LARP_PROFILE resolves when CLI is omitted.
         assert_eq!(
             resolve_console(None, Some("high"), Path::new("missing.ini")),
-            (larp_hle::console::Console::SeriesX, false)
+            larp_hle::console::Console::SeriesX
         );
         assert_eq!(
             resolve_console(None, Some("balanced"), Path::new("missing.ini")),
-            (larp_hle::console::Console::PcOptimized, false)
+            larp_hle::console::Console::PcOptimized
         );
         assert_eq!(
-            resolve_console(None, Some("super-low"), Path::new("missing.ini")),
-            (larp_hle::console::Console::UltraLight, true)
+            resolve_console(None, Some("low"), Path::new("missing.ini")),
+            larp_hle::console::Console::UltraLight
         );
-        // Default fallback is Low (UltraLight, super_low = false).
+        // Default fallback is Balanced (PcOptimized).
         assert_eq!(
             resolve_console(None, None, Path::new("missing.ini")),
-            (larp_hle::console::Console::UltraLight, false)
+            larp_hle::console::Console::PcOptimized
         );
     }
 }

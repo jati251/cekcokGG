@@ -708,7 +708,7 @@ fn keep_pages() -> u32 {
             crate::host::total_physical_ram(),
             crate::console::is_pc_optimized(),
             crate::console::is_handheld(),
-            crate::console::is_ultra_light(),
+            false, // Desktop Low shares PcOptimized's healthy arena keep (avoids 32 MB thrashing)
             crate::console::is_pascal_4gb(),
         );
         let pages = (mb.min(1 << 20) << 20) / PAGE as u64;

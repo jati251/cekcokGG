@@ -387,13 +387,11 @@ pub fn mode() -> Mode {
             } else if crate::console::is_handheld() {
                 // Handheld small 720p screens hide peripheral coarse shading well.
                 Mode::FoveatedAggressive
-            } else if crate::console::is_super_low() {
-                // Experimental Super Low: Tier-2 Foveated VRS+ for extra pixel-shading speedup.
-                Mode::Foveated
             } else {
-                // Native content-aware RAGE VRS (`Low`, `Balanced`, `High`):
-                // keeps `1x1` on high-contrast textures/lamps/cutscene edges while
-                // giving +15-20% GPU throughput with zero asphalt pixelation.
+                // Native content-aware RAGE VRS across all desktop tiers
+                // (`Low`, `Balanced`, `High`): keeps `1x1` on high-contrast
+                // edges while giving +15-20% GPU throughput with zero blocky
+                // foveation artifacts. Forced foveation stays opt-in (`LARP_VRS=foveated`).
                 Mode::On
             }
         }

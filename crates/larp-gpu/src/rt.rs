@@ -148,9 +148,9 @@ pub fn is_rt_lite() -> bool {
         parse_rt_lite_env(std::env::var("LARP_RT_LITE").ok().as_deref())
     });
     let enabled = env_override.unwrap_or_else(|| {
-        crate::console::is_handheld()
-            || crate::console::is_ultra_light()
-            || crate::console::is_pascal_4gb()
+        // Keep Hybrid RT Lite default ON only for Handheld / Pascal 4GB;
+        // desktop `Low` / `Balanced` / `High` stay on the clean 186 MB RT path.
+        crate::console::is_handheld() || crate::console::is_pascal_4gb()
     });
     if enabled && !LOGGED.swap(true, Ordering::Relaxed) {
         let via = if env_override == Some(true) {
@@ -186,36 +186,10 @@ const BEHIND_CULL_RELIEF_MAX_DOT: f32 = -0.18;
 const BEHIND_CULL_OVERDRIVE_DIST: f32 = 32.0;
 const BEHIND_CULL_OVERDRIVE_MAX_DOT: f32 = -0.10;
 
-/// Tighter behind-camera prop/foliage pruning thresholds engaged automatically
-/// under Experimental `Super Low` (still protecting buildings, terrain,
-/// vehicles, and all geometry within 18-28 m of the player).
-const BEHIND_CULL_SUPER_LOW_CRUISE_DIST: f32 = 28.0;
-const BEHIND_CULL_SUPER_LOW_CRUISE_MAX_DOT: f32 = -0.05;
-const BEHIND_CULL_SUPER_LOW_RELIEF_DIST: f32 = 22.0;
-const BEHIND_CULL_SUPER_LOW_RELIEF_MAX_DOT: f32 = 0.0;
-const BEHIND_CULL_SUPER_LOW_OVERDRIVE_DIST: f32 = 18.0;
-const BEHIND_CULL_SUPER_LOW_OVERDRIVE_MAX_DOT: f32 = 0.05;
-
 /// Returns `(min_dist_sq, max_dot)` for behind-camera small-prop TLAS pruning
-/// scaled by the current lock-free [`crate::drs::HyperGear`] and `super_low`.
+/// scaled by the current lock-free [`crate::drs::HyperGear`].
 #[inline]
-const fn behind_cull_thresholds_for(gear: crate::drs::HyperGear, super_low: bool) -> (f32, f32) {
-    if super_low {
-        return match gear {
-            crate::drs::HyperGear::Cruise => (
-                BEHIND_CULL_SUPER_LOW_CRUISE_DIST * BEHIND_CULL_SUPER_LOW_CRUISE_DIST,
-                BEHIND_CULL_SUPER_LOW_CRUISE_MAX_DOT,
-            ),
-            crate::drs::HyperGear::Relief => (
-                BEHIND_CULL_SUPER_LOW_RELIEF_DIST * BEHIND_CULL_SUPER_LOW_RELIEF_DIST,
-                BEHIND_CULL_SUPER_LOW_RELIEF_MAX_DOT,
-            ),
-            crate::drs::HyperGear::Overdrive => (
-                BEHIND_CULL_SUPER_LOW_OVERDRIVE_DIST * BEHIND_CULL_SUPER_LOW_OVERDRIVE_DIST,
-                BEHIND_CULL_SUPER_LOW_OVERDRIVE_MAX_DOT,
-            ),
-        };
-    }
+const fn behind_cull_thresholds(gear: crate::drs::HyperGear) -> (f32, f32) {
     match gear {
         crate::drs::HyperGear::Cruise => (BEHIND_CULL_MIN_DIST_SQ, BEHIND_CULL_MAX_DOT),
         crate::drs::HyperGear::Relief => (
@@ -227,12 +201,6 @@ const fn behind_cull_thresholds_for(gear: crate::drs::HyperGear, super_low: bool
             BEHIND_CULL_OVERDRIVE_MAX_DOT,
         ),
     }
-}
-
-#[cfg(test)]
-#[inline]
-const fn behind_cull_thresholds(gear: crate::drs::HyperGear) -> (f32, f32) {
-    behind_cull_thresholds_for(gear, false)
 }
 /// Maximum per-axis squared scale for a cullable prop/foliage instance (`scale <= 3.0`),
 /// protecting large scaled proxy structures and terrain patches (mirrored in `INSTANCES` HLSL).
@@ -3844,8 +3812,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 Some((pos, fwd)) => (1u32, pos, fwd),
                 None => (0u32, [0.0; 3], [0.0; 3]),
             };
-            let (min_dist_sq, max_dot) =
-                behind_cull_thresholds_for(crate::drs::current_gear(), crate::console::is_super_low());
+            let (min_dist_sq, max_dot) = behind_cull_thresholds(crate::drs::current_gear());
             let constants: [u32; 12] = [
                 job.count,
                 live.entries,

@@ -149,7 +149,7 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
         ultra_tight,
         crate::console::is_pc_optimized(),
         crate::console::is_handheld(),
-        crate::console::is_ultra_light(),
+        false, // Desktop Low shares PcOptimized's healthy texheap block sizing
         crate::console::is_pascal_4gb(),
     );
     let residency_on = crate::residency::enabled();

@@ -144,12 +144,9 @@ fn parse(s: &Setting, value: &str) -> Option<Pick> {
     }
     if s.target == Target::PerformanceProfile {
         match value.trim().to_ascii_lowercase().as_str() {
-            "super-low" | "super_low" | "superlow" | "potato" | "experimental" => {
-                return Some(Some(0));
-            }
-            "low" | "low-end" | "lowend" | "ultra-light" => return Some(Some(1)),
-            "balanced" | "med" | "medium" => return Some(Some(2)),
-            "high" | "ultra" => return Some(Some(3)),
+            "low" | "low-end" | "lowend" | "ultra-light" | "potato" => return Some(Some(0)),
+            "balanced" | "med" | "medium" | "pc-optimized" => return Some(Some(1)),
+            "high" | "ultra" | "series-x" => return Some(Some(2)),
             _ => {}
         }
     }
@@ -243,10 +240,9 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             }
         }
         Target::PerformanceProfile => match text.trim().to_ascii_lowercase().as_str() {
-            "0" | "super-low" | "super_low" | "superlow" | "potato" | "experimental" => Some(0.0),
-            "1" | "low" | "low-end" | "lowend" | "ultra-light" => Some(1.0),
-            "2" | "balanced" | "med" | "medium" => Some(2.0),
-            "3" | "high" | "ultra" => Some(3.0),
+            "0" | "low" | "low-end" | "lowend" | "ultra-light" | "potato" => Some(0.0),
+            "1" | "balanced" | "med" | "medium" | "pc-optimized" => Some(1.0),
+            "2" | "high" | "ultra" | "series-x" => Some(2.0),
             _ => None,
         },
         Target::DisplayMode => match text.trim().to_ascii_lowercase().as_str() {
@@ -610,33 +606,6 @@ const ULTRA_LIGHT_SOFT_DEFAULTS: &[(&str, &str)] = &[
     ("tex_lod_scale_slod4", "16"),
 ];
 
-/// Layer 4.6: Experimental `Super Low` brutal-FPS soft defaults layered above
-/// `ULTRA_LIGHT_SOFT_DEFAULTS` when `performance_profile = super-low` (or
-/// `--console super-low` / `LARP_PROFILE=super-low`). Pairs with real RAGE 9
-/// RenderPhase pruning + 4-frame stagger, distance-capped RT TLAS, BVH
-/// micro-prop filtering, `0.45x` tree imposter scaling, and native DXIL
-/// shaders while keeping RTGI ON (`global_illumination_quality = low`) and
-/// `rt_dynamic_shadows = on` so interiors never blow out and player shadows
-/// remain intact.
-const SUPER_LOW_SOFT_DEFAULTS: &[(&str, &str)] = &[
-    ("upscaler_mode", "ultra performance"),
-    ("draw_scale", "50%"),
-    ("texture_detail", "2 levels down"),
-    ("vrs_enabled", "on"),
-    ("crowd_density", "25%"),
-    ("traffic_density", "25%"),
-    ("small_cull_threshold", "4"),
-    ("deepsurface_quality", "low"),
-    ("particle_quality", "low"),
-    ("max_tex_upgrades_per_frame", "8"),
-    ("ped_max_texture_quality", "low"),
-    ("ped_prop_max_texture_quality", "low"),
-    ("tex_lod_scale_slod1", "1"),
-    ("tex_lod_scale_slod2", "2"),
-    ("tex_lod_scale_slod3", "4"),
-    ("tex_lod_scale_slod4", "8"),
-];
-
 /// Balanced soft defaults (`performance_profile = balanced` -> `Console::PcOptimized`):
 /// smooth 60+ FPS with crisp medium visuals, balanced DLSS, and 75% world density.
 const BALANCED_SOFT_DEFAULTS: &[(&str, &str)] = &[
@@ -770,7 +739,7 @@ fn apply_soft_defaults(
         .iter()
         .find(|o| o.def.target == Target::PerformanceProfile)
         .and_then(|o| o.env.as_ref().map(|e| e.1 as usize).or(o.wanted))
-        .unwrap_or_else(|| if larp_gpu::console::is_super_low() { 0 } else { 1 });
+        .unwrap_or(0);
     let mut pc_opt_applied = Vec::new();
     let mut rt_lite_applied = Vec::new();
     let mut turbo_applied = Vec::new();
@@ -793,40 +762,23 @@ fn apply_soft_defaults(
             }
         }
     };
-    if profile_choice != 3
+    if profile_choice != 2
         && (pc_optimized || turbo || handheld || ultra_light || pascal_4gb)
         && rage_tuning
     {
         apply_layer(PC_OPT_SOFT_DEFAULTS, &mut pc_opt_applied);
     }
     match profile_choice {
-        0 => {
-            // Super Low (Experimental): brutal FPS RAGE 9 diet + real phase/BVH/imposter/native-DXIL cuts.
-            if rt_lite {
-                apply_layer(RT_LITE_SOFT_DEFAULTS, &mut rt_lite_applied);
-            }
-            if turbo {
-                apply_layer(TURBO_SOFT_DEFAULTS, &mut turbo_applied);
-            }
-            if handheld {
-                apply_layer(HANDHELD_SOFT_DEFAULTS, &mut handheld_applied);
-            }
-            apply_layer(ULTRA_LIGHT_SOFT_DEFAULTS, &mut ultra_light_applied);
-            apply_layer(SUPER_LOW_SOFT_DEFAULTS, &mut ultra_light_applied);
-            if pascal_4gb {
-                apply_layer(PASCAL_4GB_SOFT_DEFAULTS, &mut pascal_4gb_applied);
-            }
-        }
-        2 => {
-            // Balanced: smooth 60+ FPS without extreme low cuts.
+        1 => {
+            // Balanced (default): proven smooth 50-60+ FPS with crisp medium visuals.
             apply_layer(BALANCED_SOFT_DEFAULTS, &mut ultra_light_applied);
         }
-        3 => {
+        2 => {
             // High: 1:1 Xbox Series X visual fidelity.
             apply_layer(HIGH_SOFT_DEFAULTS, &mut ultra_light_applied);
         }
         _ => {
-            // Low (1, default): clean lightweight preset.
+            // Low (Experimental, 0): clean lightweight preset on PcOptimized's healthy foundation.
             if rt_lite {
                 apply_layer(RT_LITE_SOFT_DEFAULTS, &mut rt_lite_applied);
             }
@@ -2113,7 +2065,6 @@ mod tests {
             .chain(TURBO_SOFT_DEFAULTS.iter())
             .chain(HANDHELD_SOFT_DEFAULTS.iter())
             .chain(ULTRA_LIGHT_SOFT_DEFAULTS.iter())
-            .chain(SUPER_LOW_SOFT_DEFAULTS.iter())
             .chain(BALANCED_SOFT_DEFAULTS.iter())
             .chain(HIGH_SOFT_DEFAULTS.iter())
             .chain(PASCAL_4GB_SOFT_DEFAULTS.iter())
@@ -2656,20 +2607,8 @@ shadow_long_shadows = on
     }
 
     #[test]
-    fn performance_profile_switches_between_super_low_low_balanced_and_high() {
-        let super_low = file::File::parse("performance_profile = super-low\n");
-        let (opts_sl, _) = build_opts_full(&super_low, Path::new("settings.ini"), |_| None, true, true, true, true, false, true, false);
-        assert_eq!(opt_by_key(&opts_sl, "draw_scale").written(), Some(0.5));
-        assert_eq!(opt_by_key(&opts_sl, "crowd_density").written(), Some(0.25));
-        assert_eq!(opt_by_key(&opts_sl, "traffic_density").written(), Some(0.25));
-        assert_eq!(opt_by_key(&opts_sl, "texture_detail").written(), Some(2.0));
-        assert_eq!(opt_by_key(&opts_sl, "vrs_enabled").written(), Some(1.0));
-        assert_eq!(opt_by_key(&opts_sl, "small_cull_threshold").written(), Some(4.0));
-        assert_eq!(opt_by_key(&opts_sl, "global_illumination_quality").written(), Some(1.0));
-        assert_eq!(opt_by_key(&opts_sl, "ssro_sample_count").written(), Some(4.0));
-        assert_eq!(opt_by_key(&opts_sl, "rt_dynamic_shadows").written(), Some(1.0));
-
-        // Both `low` and legacy `low-end` resolve to the Low tier.
+    fn performance_profile_switches_between_low_balanced_and_high() {
+        // Both `low` and legacy `low-end` resolve to Low (Experimental).
         for low_ini in ["performance_profile = low\n", "performance_profile = low-end\n"] {
             let low = file::File::parse(low_ini);
             let (opts_low, _) = build_opts_full(&low, Path::new("settings.ini"), |_| None, true, true, true, true, false, true, false);
@@ -2677,6 +2616,7 @@ shadow_long_shadows = on
             assert_eq!(opt_by_key(&opts_low, "crowd_density").written(), Some(0.5));
             assert_eq!(opt_by_key(&opts_low, "vrs_enabled").written(), Some(1.0));
             assert_eq!(opt_by_key(&opts_low, "global_illumination_quality").written(), Some(1.0));
+            assert_eq!(opt_by_key(&opts_low, "ssro_sample_count").written(), Some(4.0));
             assert_eq!(opt_by_key(&opts_low, "upscaler_sharpening").written(), Some(0.3));
             assert_eq!(opt_by_key(&opts_low, "local_shadow_quality").written(), Some(1.0));
             assert_eq!(opt_by_key(&opts_low, "water_simulation_quality").written(), Some(0.0));

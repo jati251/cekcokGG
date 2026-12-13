@@ -118,7 +118,7 @@ pub fn enabled() -> bool {
         let raw = std::env::var(ENV_VAR).ok();
         let on = parse_enabled(
             raw.as_deref(),
-            crate::console::is_ultra_light(),
+            false, // Desktop Low stays on PcOptimized's default residency path (opt-in via LARP_RESIDENCY_PRIORITY=1)
             crate::console::is_pascal_4gb(),
         );
         if on {

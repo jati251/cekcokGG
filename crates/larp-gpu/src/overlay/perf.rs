@@ -580,12 +580,12 @@ mod sampler {
 
     fn profile_header(console: crate::console::Console) -> &'static str {
         match console {
-            crate::console::Console::UltraLight => "cekcokGG · UltraLite",
-            crate::console::Console::PcOptimized => "cekcokGG · PC-Opt",
-            crate::console::Console::Handheld => "cekcokGG · Handheld",
-            crate::console::Console::Pascal4Gb => "cekcokGG · Pascal 4GB",
-            crate::console::Console::SeriesS => "cekcokGG · Series S",
-            crate::console::Console::SeriesX => "cekcokGG · Series X",
+            crate::console::Console::UltraLight
+            | crate::console::Console::Handheld
+            | crate::console::Console::Pascal4Gb => "cekcokGG · Low",
+            crate::console::Console::PcOptimized
+            | crate::console::Console::SeriesS => "cekcokGG · Balanced",
+            crate::console::Console::SeriesX => "cekcokGG · High",
         }
     }
 
@@ -911,9 +911,12 @@ mod sampler {
                 }
             }
         }
-        assert_eq!(profile_header(Console::Handheld), "cekcokGG · Handheld");
-        assert_eq!(profile_header(Console::Pascal4Gb), "cekcokGG · Pascal 4GB");
-        assert_eq!(profile_header(Console::UltraLight), "cekcokGG · UltraLite");
+        assert_eq!(profile_header(Console::Handheld), "cekcokGG · Low");
+        assert_eq!(profile_header(Console::Pascal4Gb), "cekcokGG · Low");
+        assert_eq!(profile_header(Console::UltraLight), "cekcokGG · Low");
+        assert_eq!(profile_header(Console::PcOptimized), "cekcokGG · Balanced");
+        assert_eq!(profile_header(Console::SeriesS), "cekcokGG · Balanced");
+        assert_eq!(profile_header(Console::SeriesX), "cekcokGG · High");
         assert_eq!(header_badge(true, true, true, Some("VRS++")).0, "VRS++·CR");
         assert_eq!(header_badge(true, true, true, Some("VRS+")).0, "VRS+·CR");
         assert_eq!(header_badge(true, true, true, Some("VRS")).0, "VRS·CR");

@@ -31,6 +31,15 @@
 - **Disabling Hardware VRS (`Mode::Off`) on `UltraLight` (`Low`/`Super Low`) while keeping it ON in `PcOptimized` (`Balanced`):**
   - *Symptom:* Caused `Low` and `Super Low` to lose ~15-20% GPU throughput compared to `Balanced`, making FPS identical at the same upscale despite worse visuals.
   - *Status:* `crates/larp-gpu/src/vrs.rs` now enables native content-aware RAGE VRS (`Mode::On`) on `Low` (matching `Balanced`) and Tier-2 Foveated VRS+ (`Mode::Foveated`) on `Super Low`.
+- **Auto-Enabling `LARP_RAM_TRIM` (`SetProcessWorkingSetSizeEx(-1, -1, 0)`) on Desktop Profiles (`drivercache.rs`):**
+  - *Symptom:* Confirmed in F9 live A/B testing: evicted ~8 GB of live game RAM (`9.9 GB -> 1.2-2.0 GB`), triggering continuous CPU page-fault storms that starved the GPU (`99% -> 86%`) and **cost -14 to -19 FPS** (`53 fps -> 34 fps`).
+  - *Status:* **Disabled by default on all desktop profiles** (`Low`, `Balanced`, `High`); kept auto-ON only for constrained `pascal-4gb` / `handheld` (opt-in on desktop via `LARP_RAM_TRIM=1`).
+- **Auto-Enabling `LARP_RTGI_ONLY` (`console.rs`) & `LARP_RT_LITE` (`rt.rs`) on Desktop `Low`:**
+  - *Symptom:* Caused shadow/shader disco flicker and inflated RT VRAM (`186 MB -> 327 MB`) compared to `Balanced`.
+  - *Status:* **Disabled by default on desktop `Low`** (kept for `handheld` / `pascal-4gb`, opt-in via `LARP_RTGI_ONLY=1` / `LARP_RT_LITE=1`).
+- **Auto-Enabling Tier-2 Foveated `VRS+` (`Mode::Foveated`), `LARP_ENABLE_NATIVE_GFX=1`, and CSM RenderPhase Stagger (`25`/`26`) on Desktop:**
+  - *Symptom:* Produced a giant pixelated black box around the player character in live testing.
+  - *Status:* **Disabled by default on desktop**; all 3 desktop profiles (`Low`, `Balanced`, `High`) now use clean native content-aware RAGE VRS (`Mode::On`).
 - **Interleaving `PHASE_REFLECTION_MAP` (`18`) at 30 Hz at Night:**
   - *Symptom:* Car headlights and taillights disco-flicker at night (`apps/larp/src/hooks.rs:958-961`).
   - *Status:* Kept `Off` by default; `LARP_INTERLEAVED_PHASES=smart` strictly keeps phase `18` full-rate at night (`is_night() == true`).

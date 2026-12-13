@@ -531,20 +531,17 @@ const RETIRED: &[&str] = &[
 fn native_gfx_opt_in() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let enabled = match std::env::var("LARP_ENABLE_NATIVE_GFX")
-            .ok()
-            .as_deref()
-            .map(|s| s.trim().to_ascii_lowercase())
-            .as_deref()
-        {
-            Some("1" | "on" | "true" | "yes") => true,
-            Some("0" | "off" | "false" | "no") => false,
-            _ => crate::console::is_super_low(),
-        };
+        let enabled = matches!(
+            std::env::var("LARP_ENABLE_NATIVE_GFX")
+                .ok()
+                .as_deref()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .as_deref(),
+            Some("1" | "on" | "true" | "yes")
+        );
         if enabled {
             tracing::info!(
-                super_low = crate::console::is_super_low(),
-                "shader_replace: 17 USER_ZERO-fixed native DXIL graphics shaders enabled"
+                "shader_replace: opt-in 17 USER_ZERO-fixed native DXIL graphics shaders enabled"
             );
         }
         enabled

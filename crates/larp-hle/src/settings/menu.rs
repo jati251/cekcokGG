@@ -687,17 +687,13 @@ fn right_span(text: String, tone: Tone) -> Span {
 }
 
 fn active_profile_header() -> (String, String) {
-    let profile = if larp_gpu::console::is_super_low() {
-        "Super Low (Exp)"
-    } else {
-        match larp_gpu::console::current() {
-            larp_gpu::console::Console::UltraLight => "Low",
-            larp_gpu::console::Console::PcOptimized => "Balanced",
-            larp_gpu::console::Console::Handheld => "Handheld",
-            larp_gpu::console::Console::Pascal4Gb => "Pascal4G",
-            larp_gpu::console::Console::SeriesS => "Series S",
-            larp_gpu::console::Console::SeriesX => "High",
-        }
+    let profile = match larp_gpu::console::current() {
+        larp_gpu::console::Console::UltraLight
+        | larp_gpu::console::Console::Handheld
+        | larp_gpu::console::Console::Pascal4Gb => "Low (Exp)",
+        larp_gpu::console::Console::PcOptimized
+        | larp_gpu::console::Console::SeriesS => "Balanced",
+        larp_gpu::console::Console::SeriesX => "High",
     };
     let mut flags: Vec<&str> = Vec::new();
     if larp_gpu::console::is_pascal_4gb() {

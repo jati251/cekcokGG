@@ -79,7 +79,7 @@ pub struct LaunchOptions {
 impl Default for LaunchOptions {
     fn default() -> Self {
         Self {
-            console: "low".into(),
+            console: "balanced".into(),
             resolution: DEFAULT.into(),
             skip_intro: true,
             stream_budget: None,
@@ -263,6 +263,16 @@ impl Config {
                 if migrate_storage_dirs(&mut config.paths, base) {
                     dirty = true;
                 }
+                let normalized_console = match config.launch.console.as_str() {
+                    "low-end" | "ultra-light" => Some("low"),
+                    "pc-optimized" => Some("balanced"),
+                    "series-x" => Some("high"),
+                    _ => None,
+                };
+                if let Some(clean) = normalized_console {
+                    config.launch.console = clean.into();
+                    dirty = true;
+                }
                 if dirty {
                     let _ = config.save(base);
                 }
@@ -285,17 +295,12 @@ impl Config {
         ensure!(
             matches!(
                 options.console.as_str(),
-                "super-low"
-                    | "low"
-                    | "low-end"
+                "low"
                     | "balanced"
                     | "high"
-                    | "ultra-light"
                     | "pascal-4gb"
-                    | "pc-optimized"
                     | "handheld"
                     | "series-s"
-                    | "series-x"
             ),
             "Choose a console"
         );
@@ -638,23 +643,18 @@ mod tests {
     #[test]
     fn defaults_and_validates_pc_optimized_and_auto_workers() {
         let mut config = Config::default();
-        assert_eq!(config.launch.console, "low");
+        assert_eq!(config.launch.console, "balanced");
         assert_eq!(config.launch.subrender_workers, 0);
         assert!(!config.launch.chrono_rt);
         config.validate().unwrap();
 
         for profile in [
-            "super-low",
             "low",
-            "low-end",
             "balanced",
             "high",
-            "ultra-light",
             "pascal-4gb",
-            "pc-optimized",
             "handheld",
             "series-s",
-            "series-x",
         ] {
             config.launch.console = profile.into();
             config.validate().unwrap();
@@ -664,7 +664,7 @@ mod tests {
             config.validate().unwrap_err().to_string(),
             "Choose a console"
         );
-        config.launch.console = "low".into();
+        config.launch.console = "balanced".into();
 
         for workers in [0, 5, 6, 7, 8] {
             config.launch.subrender_workers = workers;
@@ -686,7 +686,7 @@ mod tests {
         )
         .unwrap();
         let loaded = Config::load(dir.path()).unwrap();
-        assert_eq!(loaded.launch.console, "pc-optimized");
+        assert_eq!(loaded.launch.console, "balanced");
         assert_eq!(loaded.launch.subrender_workers, 0);
 
         fs::write(

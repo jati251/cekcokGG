@@ -296,12 +296,12 @@ fn parse_bvh_micro_filter(raw: Option<&str>) -> u32 {
 
 /// Resolves the non-opaque RT BVH micro-prop filter threshold: explicit
 /// `LARP_BVH_MICRO_FILTER` (`0` = off, `1..=256` = min triangles) always wins;
-/// otherwise defaults to `64` under Experimental `Super Low` and `0` elsewhere.
-fn resolve_bvh_micro_filter(raw: Option<&str>, super_low: bool) -> u32 {
+/// otherwise defaults to `32` under `Low` (Experimental) and `0` elsewhere.
+fn resolve_bvh_micro_filter(raw: Option<&str>, low_exp: bool) -> u32 {
     if let Some(text) = raw {
         return parse_bvh_micro_filter(Some(text));
     }
-    if super_low { 64 } else { 0 }
+    if low_exp { 32 } else { 0 }
 }
 
 fn bvh_micro_filter_min_tris() -> u32 {
@@ -309,12 +309,12 @@ fn bvh_micro_filter_min_tris() -> u32 {
     *MIN_TRIS.get_or_init(|| {
         let min_tris = resolve_bvh_micro_filter(
             std::env::var("LARP_BVH_MICRO_FILTER").ok().as_deref(),
-            larp_gpu::console::is_super_low(),
+            larp_gpu::console::is_ultra_light(),
         );
         if min_tris > 0 {
             tracing::info!(
                 min_tris,
-                super_low = larp_gpu::console::is_super_low(),
+                low = larp_gpu::console::is_ultra_light(),
                 "pieces: non-opaque BVH micro-clutter filter enabled (LARP_BVH_MICRO_FILTER)"
             );
         }

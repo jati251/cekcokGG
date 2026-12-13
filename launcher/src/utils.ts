@@ -22,19 +22,11 @@ export const TITLE_CASE: Values = {
   '2x': '2×',
   '3x': '3×',
   '4x': '4×',
-  'super-low': 'Super Low (Experimental · Brutal FPS)',
-  low: 'Low',
+  low: 'Low (Experimental)',
   medium: 'Medium',
   high: 'High',
   ultra: 'Ultra',
   full: 'Full',
-  'low-end': 'Low (Ultra-Light)',
-  'ultra-light': 'Low (Ultra-Light)',
-  'pascal-4gb': 'Low (Pascal 4GB)',
-  'pc-optimized': 'Balanced (PC-Optimized)',
-  handheld: 'Handheld 720p (Intel Arc UMA)',
-  'series-s': 'Series S',
-  'series-x': 'High (Series X)',
 }
 
 export function el<T extends HTMLElement = HTMLElement>(id: string): T | null {

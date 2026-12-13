@@ -55,8 +55,11 @@ fn parse_ram_trim(env_val: Option<&str>, default_on: bool) -> RamTrimMode {
 fn ram_trim_mode() -> RamTrimMode {
     static MODE: OnceLock<RamTrimMode> = OnceLock::new();
     *MODE.get_or_init(|| {
-        let default_on = crate::console::is_pc_optimized()
-            || matches!(crate::console::current(), crate::console::Console::SeriesX);
+        // Default OFF on desktop profiles: `SetProcessWorkingSetSizeEx(-1, -1, 0)`
+        // evicts ~8 GB of active game RAM, causing page-fault storms that drop
+        // GPU usage (99% -> 86%) and cost -14 to -19 FPS. Keep auto-ON only for
+        // constrained 4 GB / UMA profiles; opt-in via `LARP_RAM_TRIM=1`.
+        let default_on = crate::console::is_pascal_4gb() || crate::console::is_handheld();
         parse_ram_trim(std::env::var("LARP_RAM_TRIM").ok().as_deref(), default_on)
     })
 }
@@ -106,10 +109,9 @@ fn switch() -> Option<(u64, bool, bool)> {
         std::env::var("LARP_DRIVER_CACHE_TRIM").ok().as_deref(),
         continuous,
     );
-    // In Ultra-Light / Pascal 4GB mode, trim cold DXCache mappings every 30 s
-    // when unset so NVIDIA shader cache never balloons system RAM to 9+ GB.
+    // In Pascal 4GB mode, trim cold DXCache mappings every 30 s when unset.
     if std::env::var_os("LARP_DRIVER_CACHE_TRIM").is_none()
-        && (crate::console::is_ultra_light() || crate::console::is_pascal_4gb())
+        && crate::console::is_pascal_4gb()
     {
         return base.map(|(_, trim, cont)| (30, trim, cont));
     }
