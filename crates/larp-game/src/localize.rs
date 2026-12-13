@@ -693,14 +693,32 @@ fn push_json_escaped(out: &mut String, s: &str) {
     }
 }
 
-/// Helper returning candidate paths for external `lang/id-ID.json` dictionaries
-/// (beside executable first, then user data dir which overrides).
+fn collect_lang_dir(lang_root: &Path, out: &mut Vec<PathBuf>) {
+    let split_dir = lang_root.join("id-ID");
+    if let Ok(entries) = std::fs::read_dir(&split_dir) {
+        let mut files: Vec<PathBuf> = entries
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.is_file() && p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("json")))
+            .collect();
+        files.sort();
+        out.extend(files);
+    }
+    let single = lang_root.join("id-ID.json");
+    if single.is_file() {
+        out.push(single);
+    }
+}
+
+/// Helper returning candidate paths for external `lang/id-ID/*.json` split
+/// modules and `lang/id-ID.json` (beside executable first, then user data dir
+/// which overrides).
 pub fn dictionary_paths(exe_dir: Option<&Path>, data_dir: &Path) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     if let Some(dir) = exe_dir {
-        paths.push(dir.join("lang").join("id-ID.json"));
+        collect_lang_dir(&dir.join("lang"), &mut paths);
     }
-    paths.push(data_dir.join("lang").join("id-ID.json"));
+    collect_lang_dir(&data_dir.join("lang"), &mut paths);
     paths
 }
 
@@ -774,13 +792,13 @@ mod tests {
     }
 
     #[test]
-    fn repo_id_id_json_parses_cleanly_with_rust_parser() {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lang/id-ID.json");
-        if path.is_file() {
-            let text = std::fs::read_to_string(&path).expect("read lang/id-ID.json");
-            let entries = parse_flat_json(&text).expect("parse lang/id-ID.json");
-            assert!(entries.len() >= 2000, "expected >= 2000 entries, got {}", entries.len());
-            let dict = build_dictionary(&[path]);
+    fn repo_id_id_dictionaries_parse_cleanly_with_rust_parser() {
+        let lang_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lang");
+        let mut paths = Vec::new();
+        collect_lang_dir(&lang_root, &mut paths);
+        if !paths.is_empty() {
+            let dict = build_dictionary(&paths);
+            assert!(dict.len() >= 2000, "expected >= 2000 entries, got {}", dict.len());
             assert_eq!(dict.by_text.get("Stop the vehicle!").unwrap().to_str().unwrap(), "Hentikan mobil!");
             assert_eq!(dict.by_text.get("SETTINGS").unwrap().to_str().unwrap(), "PENGATURAN");
         }
