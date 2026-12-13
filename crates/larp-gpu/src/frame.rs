@@ -126,6 +126,7 @@ pub fn apply_live_fps(fps: Option<u32>) {
         LIVE_OVERRIDE_UNTIL.store(0, Ordering::Relaxed);
         TARGET_INTERVAL_US.store(0, Ordering::Relaxed);
         crate::reflex::set_minimum_interval_us(0);
+        crate::antilag::set_minimum_interval_us(0);
         return;
     }
     let until = FRAME.load(Ordering::Relaxed).saturating_add(4);
@@ -159,6 +160,7 @@ fn set_clock_interval(interval: Duration) {
     let us = duration_to_interval_us(interval);
     TARGET_INTERVAL_US.store(us, Ordering::Relaxed);
     crate::reflex::set_minimum_interval_us(us);
+    crate::antilag::set_minimum_interval_us(us);
     anchor_clock_interval(interval);
 }
 

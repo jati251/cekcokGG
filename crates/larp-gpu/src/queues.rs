@@ -130,21 +130,28 @@ pub(crate) fn for_kind(kind: u32) -> usize {
     if kind == 2 && !one() { COMPUTE } else { GRAPHICS }
 }
 
-/// Pure helper resolving single-queue submission (`LARP_ONE_QUEUE`):
+/// Pure helper resolving single-queue submission (`LARP_ONE_QUEUE`) with
+/// GPU vendor awareness (Guide 4.3.3):
 /// - explicit `LARP_ONE_QUEUE` (`1|on|true|yes` / `0|off|false|no`) wins;
 /// - in `pascal_4gb` mode, always folds into a single Direct Queue (eliminating
 ///   Pascal GP107 async-compute preemption stalls);
-/// - in `ultra_light` mode (RTX 20/30/40), keeps Async Compute / dual-queue
-///   submission enabled unless `LARP_ONE_QUEUE=1` is set;
 /// - explicit `LARP_ASYNC_COMPUTE=1|on|true|yes` forces two queues outside `pascal_4gb`;
-/// - otherwise defaults to `true` on `PcOptimized` and `Handheld`.
-pub(crate) fn resolve_one_queue_for(
+/// - on Intel GPUs (`is_intel`) or `handheld`, defaults to single queue to avoid
+///   cross-queue WDDM context-switch overhead;
+/// - on AMD GPUs (`is_amd`), defaults to dual queue so RDNA's async compute
+///   engines can overlap compute and graphics work;
+/// - in `ultra_light` mode, keeps dual-queue enabled;
+/// - otherwise defaults to `true` on `PcOptimized`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_one_queue_for_vendor(
     raw_one_queue: Option<&str>,
     raw_async_compute: Option<&str>,
     pc_optimized: bool,
     handheld: bool,
     pascal_4gb: bool,
     ultra_light: bool,
+    is_amd: bool,
+    is_intel: bool,
 ) -> bool {
     if let Some(v) = raw_one_queue.map(str::trim).filter(|s| !s.is_empty()) {
         match v.to_ascii_lowercase().as_str() {
@@ -156,16 +163,44 @@ pub(crate) fn resolve_one_queue_for(
     if pascal_4gb {
         return true;
     }
-    if ultra_light {
-        return false;
-    }
     if matches!(
         raw_async_compute.map(str::trim),
         Some("1" | "on" | "true" | "yes" | "ON" | "TRUE" | "YES")
     ) {
         return false;
     }
-    pc_optimized || handheld
+    if is_intel || handheld {
+        return true;
+    }
+    if is_amd {
+        return false;
+    }
+    if ultra_light {
+        return false;
+    }
+    pc_optimized
+}
+
+/// Vendor-neutral wrapper over [`resolve_one_queue_for_vendor`].
+#[cfg(test)]
+pub(crate) fn resolve_one_queue_for(
+    raw_one_queue: Option<&str>,
+    raw_async_compute: Option<&str>,
+    pc_optimized: bool,
+    handheld: bool,
+    pascal_4gb: bool,
+    ultra_light: bool,
+) -> bool {
+    resolve_one_queue_for_vendor(
+        raw_one_queue,
+        raw_async_compute,
+        pc_optimized,
+        handheld,
+        pascal_4gb,
+        ultra_light,
+        false,
+        false,
+    )
 }
 
 /// Backwards-compatible wrapper over [`resolve_one_queue_for`] (`pascal_4gb = false, ultra_light = false`).
@@ -190,23 +225,38 @@ fn one() -> bool {
         let async_env = std::env::var("LARP_ASYNC_COMPUTE").ok();
         let pascal_4gb = crate::pascal::single_queue_pascal_mode();
         let ultra_light = crate::console::is_ultra_light() && !pascal_4gb;
-        let on = resolve_one_queue_for(
+        let is_amd = crate::host::is_amd_gpu();
+        let is_intel = crate::host::is_intel_gpu();
+        let on = resolve_one_queue_for_vendor(
             one_env.as_deref(),
             async_env.as_deref(),
             crate::console::is_pc_optimized(),
             crate::console::is_handheld(),
             pascal_4gb,
             ultra_light,
+            is_amd,
+            is_intel,
         );
+        let vendor = if is_amd {
+            "amd"
+        } else if is_intel {
+            "intel"
+        } else {
+            "other"
+        };
         if on {
             let via = if one_env.is_some() {
                 "LARP_ONE_QUEUE=1"
             } else if pascal_4gb {
                 "pascal-4gb single-queue mode"
+            } else if is_intel {
+                "intel gpu default"
             } else {
                 "pc-optimized/handheld default"
             };
-            tracing::info!(via, "host queues: one (compute submissions run on the graphics host queue)");
+            tracing::info!(via, vendor, "host queues: one (compute submissions run on the graphics host queue)");
+        } else {
+            tracing::info!(vendor, "host queues: dual (graphics + compute host queues active)");
         }
         on
     })
@@ -564,7 +614,7 @@ pub(crate) fn line(frames: f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{resolve_one_queue, resolve_one_queue_for};
+    use super::{resolve_one_queue, resolve_one_queue_for, resolve_one_queue_for_vendor};
 
     #[test]
     fn resolve_one_queue_defaults_on_for_pc_optimized_and_handheld() {
@@ -592,5 +642,19 @@ mod tests {
         // Ultra-Light (RTX 20/30/40) keeps Async Compute enabled (dual queue) by default.
         assert!(!resolve_one_queue_for(None, None, true, false, false, true));
         assert!(resolve_one_queue_for(Some("1"), None, true, false, false, true));
+    }
+
+    #[test]
+    fn vendor_aware_queue_policy_favors_amd_dual_and_intel_single() {
+        // AMD keeps dual queue even on pc-optimized to leverage async compute engines.
+        assert!(!resolve_one_queue_for_vendor(None, None, true, false, false, false, true, false));
+        // Intel Arc defaults to single queue even on ultra-light / stock profiles.
+        assert!(resolve_one_queue_for_vendor(None, None, false, false, false, true, false, true));
+        assert!(resolve_one_queue_for_vendor(None, None, false, false, false, false, false, true));
+        // Handheld stays single queue even if AMD APU.
+        assert!(resolve_one_queue_for_vendor(None, None, true, true, false, false, true, false));
+        // Explicit LARP_ONE_QUEUE=1 overrides AMD dual queue; LARP_ASYNC_COMPUTE=1 overrides Intel.
+        assert!(resolve_one_queue_for_vendor(Some("1"), None, true, false, false, false, true, false));
+        assert!(!resolve_one_queue_for_vendor(None, Some("1"), false, false, false, false, false, true));
     }
 }

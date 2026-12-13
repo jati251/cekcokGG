@@ -175,9 +175,16 @@ static LOOK: Mutex<Look> = Mutex::new(Look {
 /// look that gave them; the system is asked at the first call of a frame
 /// (and after [`HELD`] where none begins). `None`: the system reports none.
 fn look() -> (Option<Figures>, u64) {
-    let mut l = LOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    refresh_look(&mut l);
-    (l.figures, l.heaps)
+    let (figures, heaps, trim_now) = {
+        let mut l = LOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let trim_now = refresh_look(&mut l);
+        (l.figures, l.heaps, trim_now)
+    };
+    // Call `mips::force_trim` after releasing `LOOK` so we never invert lock order.
+    if trim_now {
+        crate::mips::force_trim();
+    }
+    (figures, heaps)
 }
 
 /// Physical RAM threshold (18 GiB) at or below which UMA adapters automatically
@@ -242,11 +249,23 @@ fn effective_card_budget(
     effective_card_budget_for(system, asked, handheld, false, uma, total_phys)
 }
 
-fn refresh_look(l: &mut Look) {
+fn auto_texture_drop_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        !matches!(
+            std::env::var("LARP_AUTO_TEXTURE_DROP").ok().as_deref().map(str::trim),
+            Some("0" | "off" | "false" | "no" | "OFF" | "FALSE" | "NO")
+        )
+    })
+}
+
+fn refresh_look(l: &mut Look) -> bool {
     let frame = crate::frame::current();
-    if l.at.is_some_and(|at| l.frame == frame && at.elapsed() < HELD) {
-        return;
+    let budget_changed = crate::host::host().is_some_and(crate::host::Host::budget_change_signaled);
+    if !budget_changed && l.at.is_some_and(|at| l.frame == frame && at.elapsed() < HELD) {
+        return false;
     }
+    let prev_budget = l.figures.map_or(0, |f| f.budget);
     let new_frame = l.at.is_none() || l.frame != frame;
     let asked = ASKED.load(Relaxed);
     let handheld = crate::console::is_handheld();
@@ -265,12 +284,6 @@ fn refresh_look(l: &mut Look) {
                         soft_limit_mb = crate::pascal::VRAM_SOFT_LIMIT_MIB,
                         hard_ceiling_mb = budget >> 20,
                         "card memory: Pascal 4GB tight VRAM ceiling active (soft 3200 MiB / hard 3450 MiB; override with --card-budget)"
-                    );
-                } else if ultra_light {
-                    tracing::info!(
-                        system_mb = system >> 20,
-                        budget_mb = budget >> 20,
-                        "card memory: Ultra-Light brutal VRAM ceiling active (5120 MiB cap; override with --card-budget)"
                     );
                 } else {
                     tracing::info!(
@@ -294,11 +307,26 @@ fn refresh_look(l: &mut Look) {
     l.placed = 0;
     (l.frame, l.at) = (frame, Some(Instant::now()));
     add(LOOKS, 1);
-    if l.figures.is_some_and(|f| f.used > f.target()) {
+    let over_target = l.figures.is_some_and(|f| f.used > f.target());
+    if over_target {
         add(LOOKS_OVER, 1);
     }
+    let trim_now = budget_changed
+        && over_target
+        && l.figures.is_some_and(|f| prev_budget == 0 || f.budget <= prev_budget);
+    if budget_changed
+        && let Some(f) = l.figures
+    {
+        tracing::info!(
+            prev_budget_mb = prev_budget >> 20,
+            budget_mb = f.budget >> 20,
+            used_mb = f.used >> 20,
+            over_target,
+            "card memory: DXGI budget change event processed (frame {frame})"
+        );
+    }
     if new_frame {
-        let enabled = crate::console::is_pc_optimized();
+        let enabled = auto_texture_drop_enabled();
         if let Some((from, to)) = l.valve.step(enabled, l.figures) {
             AUTO_TEXTURE_DROP.store(u64::from(to), Relaxed);
             if let Some(f) = l.figures
@@ -322,6 +350,7 @@ fn refresh_look(l: &mut Look) {
             }
         }
     }
+    trim_now
 }
 
 /// The card's memory as the layer goes by it this frame; `None`: the

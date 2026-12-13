@@ -269,6 +269,10 @@ pub(crate) struct Host {
     /// The adapter the device is on, for its memory budget
     /// ([`Host::video_memory`]); `None` if the system does not name it.
     adapter: Option<IDXGIAdapter3>,
+    /// Auto-reset event registered with
+    /// `IDXGIAdapter3::RegisterVideoMemoryBudgetChangeNotificationEvent`
+    /// plus its registration cookie, polled non-blocking by `cardmem`.
+    budget_event: Option<(HANDLE, u32)>,
 }
 
 // SAFETY: D3D12 devices, queues, fences and descriptor heaps are
@@ -1645,6 +1649,11 @@ static HOST_CACHE_COHERENT_UMA: std::sync::atomic::AtomicBool = std::sync::atomi
 static HOST_GPU_UPLOAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static HOST_INTEL_GPU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static HOST_AMD_GPU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static HOST_DEDICATED_VRAM_MB: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Minimum dedicated VRAM (10 GiB) required before `GpuUploadMode::Auto`
+/// automatically enables ReBAR `D3D12_HEAP_TYPE_GPU_UPLOAD` on discrete GPUs,
+/// keeping scarce VRAM free on 4–8 GB cards.
+const AUTO_REBAR_MIN_VRAM_MB: u64 = 10 * 1024;
 /// Tripped if a `D3D12_HEAP_TYPE_GPU_UPLOAD` or UMA L0 upload allocation fails
 /// with a non-OOM driver error so we fall back permanently to standard upload.
 static GPU_UPLOAD_FALLBACK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1689,12 +1698,12 @@ impl UploadHeapKind {
 /// path so tiny per-draw bind buffers continue using the placed upload suballocator.
 const FAST_UPLOAD_MIN_BYTES: u64 = 256 << 10;
 
-/// Parses `LARP_GPU_UPLOAD` (`0` default opt-in | `auto` | `1` | `rebar`).
+/// Parses `LARP_GPU_UPLOAD` (`auto` default | `1` | `rebar` | `0`).
 pub(crate) fn parse_gpu_upload_mode(val: Option<&str>) -> GpuUploadMode {
     match val.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-        Some("auto") => GpuUploadMode::Auto,
         Some("1" | "on" | "true" | "yes" | "rebar" | "enabled") => GpuUploadMode::ForceOn,
-        _ => GpuUploadMode::ForceOff,
+        Some("0" | "off" | "false" | "no" | "disabled") => GpuUploadMode::ForceOff,
+        _ => GpuUploadMode::Auto,
     }
 }
 
@@ -1704,17 +1713,26 @@ pub(crate) fn gpu_upload_mode() -> GpuUploadMode {
     *MODE.get_or_init(|| parse_gpu_upload_mode(std::env::var("LARP_GPU_UPLOAD").ok().as_deref()))
 }
 
-/// Resolves the upload heap kind from user preference and adapter capabilities.
+/// Resolves the upload heap kind from user preference, adapter capabilities,
+/// and dedicated VRAM size.
+///
+/// Under `GpuUploadMode::Auto`:
+/// - Discrete GPUs only enable ReBAR (`D3D12_HEAP_TYPE_GPU_UPLOAD`) when
+///   dedicated VRAM is at least [`AUTO_REBAR_MIN_VRAM_MB`] (10 GiB), so 4–8 GB
+///   cards keep every MiB of VRAM for textures/RT.
+/// - UMA adapters use ReBAR when reported or zero-copy `UMA L0` otherwise.
+///
 /// Never selects an unsupported heap type (graceful fallback to `Standard`).
-pub(crate) fn resolve_upload_heap(
+pub(crate) fn resolve_upload_heap_for_vram(
     mode: GpuUploadMode,
     gpu_upload_supported: bool,
     uma: bool,
     cache_coherent_uma: bool,
+    dedicated_mb: u64,
 ) -> UploadHeapKind {
     match mode {
         GpuUploadMode::ForceOff => UploadHeapKind::Standard,
-        GpuUploadMode::Auto | GpuUploadMode::ForceOn => {
+        GpuUploadMode::ForceOn => {
             if gpu_upload_supported {
                 UploadHeapKind::GpuUpload
             } else if uma {
@@ -1723,7 +1741,28 @@ pub(crate) fn resolve_upload_heap(
                 UploadHeapKind::Standard
             }
         }
+        GpuUploadMode::Auto => {
+            if gpu_upload_supported && (uma || dedicated_mb >= AUTO_REBAR_MIN_VRAM_MB) {
+                UploadHeapKind::GpuUpload
+            } else if uma {
+                UploadHeapKind::UmaL0 { write_back: cache_coherent_uma }
+            } else {
+                UploadHeapKind::Standard
+            }
+        }
     }
+}
+
+/// Resolves the upload heap kind without a VRAM cap (treats `dedicated_mb` as
+/// sufficient when `gpu_upload_supported` is true).
+#[cfg(test)]
+pub(crate) fn resolve_upload_heap(
+    mode: GpuUploadMode,
+    gpu_upload_supported: bool,
+    uma: bool,
+    cache_coherent_uma: bool,
+) -> UploadHeapKind {
+    resolve_upload_heap_for_vram(mode, gpu_upload_supported, uma, cache_coherent_uma, AUTO_REBAR_MIN_VRAM_MB)
 }
 
 /// Whether an upload allocation of `(pool, size)` should use the direct ReBAR /
@@ -1779,11 +1818,12 @@ pub(crate) fn upload_heap_kind() -> UploadHeapKind {
     if GPU_UPLOAD_FALLBACK.load(Ordering::Acquire) {
         return UploadHeapKind::Standard;
     }
-    resolve_upload_heap(
+    resolve_upload_heap_for_vram(
         gpu_upload_mode(),
         gpu_upload_supported(),
         HOST_UMA.load(Ordering::Acquire),
         HOST_CACHE_COHERENT_UMA.load(Ordering::Acquire),
+        HOST_DEDICATED_VRAM_MB.load(Ordering::Acquire),
     )
 }
 
@@ -1919,18 +1959,28 @@ fn create() -> windows::core::Result<Host> {
             )
             .is_ok()
             && opts16.GPUUploadHeapSupported.as_bool();
+        let dedicated_mb = adapter_desc.map_or(0, |d| (d.DedicatedVideoMemory as u64) >> 20);
         HOST_UMA.store(uma, Ordering::Release);
         HOST_CACHE_COHERENT_UMA.store(cache_coherent_uma, Ordering::Release);
         HOST_GPU_UPLOAD.store(gpu_upload_supported, Ordering::Release);
         HOST_INTEL_GPU.store(intel, Ordering::Release);
         HOST_AMD_GPU.store(amd, Ordering::Release);
+        HOST_DEDICATED_VRAM_MB.store(dedicated_mb, Ordering::Release);
+        crate::antilag::init(amd);
         let upload_mode = gpu_upload_mode();
-        let upload_kind = resolve_upload_heap(upload_mode, gpu_upload_supported, uma, cache_coherent_uma);
+        let upload_kind = resolve_upload_heap_for_vram(
+            upload_mode,
+            gpu_upload_supported,
+            uma,
+            cache_coherent_uma,
+            dedicated_mb,
+        );
         tracing::info!(
             mode = ?upload_mode,
             gpu_upload_supported,
             uma,
             cache_coherent_uma,
+            dedicated_mb,
             selected = upload_kind.label(),
             "host device: upload heap path (LARP_GPU_UPLOAD)"
         );
@@ -1941,7 +1991,6 @@ fn create() -> windows::core::Result<Host> {
                 String::from_utf16_lossy(&d.Description[..end])
             },
         );
-        let dedicated_mb = adapter_desc.map_or(0, |d| (d.DedicatedVideoMemory as u64) >> 20);
         // Probe DXR, Mesh Shaders, and VRS tiers without hard-failing so Pascal / legacy
         // 4 GB GPUs gracefully engage software fallbacks instead of aborting.
         let mut opts5 = D3D12_FEATURE_DATA_D3D12_OPTIONS5::default();
@@ -2065,6 +2114,25 @@ fn create() -> windows::core::Result<Host> {
         tracing::info!("host device: D3D12 device made");
         // Before anything else has a static sampler (larpcity/larp #1858 + #3431).
         crate::pipeline::samplers::prime(&device);
+        let budget_event = adapter.as_ref().and_then(|a| {
+            let ev = CreateEventW(None, false, false, None).ok()?;
+            match a.RegisterVideoMemoryBudgetChangeNotificationEvent(ev) {
+                Ok(cookie) => {
+                    tracing::info!(
+                        "card memory: registered DXGI video memory budget change notification"
+                    );
+                    Some((ev, cookie))
+                }
+                Err(e) => {
+                    let _ = windows::Win32::Foundation::CloseHandle(ev);
+                    tracing::debug!(
+                        error = %e,
+                        "card memory: RegisterVideoMemoryBudgetChangeNotificationEvent unavailable; using per-frame polling"
+                    );
+                    None
+                }
+            }
+        });
         Ok(Host {
             device,
             queues: [queue, compute],
@@ -2088,6 +2156,7 @@ fn create() -> windows::core::Result<Host> {
             messages,
             presenter: Mutex::new(None),
             adapter,
+            budget_event,
         })
     }
 }
@@ -15430,6 +15499,16 @@ impl Host {
     /// bytes: the budget and the use of the card's own memory, then of the
     /// PC's memory shared with the card (where the system moves what does
     /// not fit on the card).
+    /// Returns `true` if DXGI signalled the video memory budget change
+    /// notification event since the last poll (non-blocking).
+    pub(crate) fn budget_change_signaled(&self) -> bool {
+        let Some((ev, _)) = self.budget_event else {
+            return false;
+        };
+        // SAFETY: `ev` is a valid auto-reset event handle owned for `Host`'s lifetime.
+        unsafe { WaitForSingleObject(ev, 0) == windows::Win32::Foundation::WAIT_OBJECT_0 }
+    }
+
     pub(crate) fn video_memory(&self) -> Option<[u64; 4]> {
         let adapter = self.adapter.as_ref()?;
         let mut own = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
@@ -17405,8 +17484,8 @@ mod gpu_upload_tests {
 
     #[test]
     fn parse_gpu_upload_mode_handles_auto_on_off_and_aliases() {
-        assert_eq!(parse_gpu_upload_mode(None), GpuUploadMode::ForceOff);
-        assert_eq!(parse_gpu_upload_mode(Some("")), GpuUploadMode::ForceOff);
+        assert_eq!(parse_gpu_upload_mode(None), GpuUploadMode::Auto);
+        assert_eq!(parse_gpu_upload_mode(Some("")), GpuUploadMode::Auto);
         assert_eq!(parse_gpu_upload_mode(Some("auto")), GpuUploadMode::Auto);
         assert_eq!(parse_gpu_upload_mode(Some("AUTO")), GpuUploadMode::Auto);
         assert_eq!(parse_gpu_upload_mode(Some("1")), GpuUploadMode::ForceOn);
@@ -17417,6 +17496,48 @@ mod gpu_upload_tests {
         assert_eq!(parse_gpu_upload_mode(Some("off")), GpuUploadMode::ForceOff);
         assert_eq!(parse_gpu_upload_mode(Some("false")), GpuUploadMode::ForceOff);
         assert_eq!(parse_gpu_upload_mode(Some("no")), GpuUploadMode::ForceOff);
+        assert_eq!(parse_gpu_upload_mode(Some("disabled")), GpuUploadMode::ForceOff);
+    }
+
+    #[test]
+    fn auto_rebar_gates_discrete_gpus_under_10gb_and_allows_uma() {
+        // 4 GB / 8 GB discrete GPUs keep Standard UPLOAD in Auto mode to protect VRAM.
+        assert_eq!(
+            resolve_upload_heap_for_vram(GpuUploadMode::Auto, true, false, false, 4 * 1024),
+            UploadHeapKind::Standard
+        );
+        assert_eq!(
+            resolve_upload_heap_for_vram(GpuUploadMode::Auto, true, false, false, 8 * 1024),
+            UploadHeapKind::Standard
+        );
+        // 10 GB+ discrete GPUs enable ReBAR GPU_UPLOAD automatically.
+        assert_eq!(
+            resolve_upload_heap_for_vram(GpuUploadMode::Auto, true, false, false, 10 * 1024),
+            UploadHeapKind::GpuUpload
+        );
+        assert_eq!(
+            resolve_upload_heap_for_vram(GpuUploadMode::Auto, true, false, false, 24 * 1024),
+            UploadHeapKind::GpuUpload
+        );
+        // UMA adapters enable ReBAR or UMA L0 regardless of small carveout VRAM.
+        assert_eq!(
+            resolve_upload_heap_for_vram(GpuUploadMode::Auto, true, true, true, 128),
+            UploadHeapKind::GpuUpload
+        );
+        assert_eq!(
+            resolve_upload_heap_for_vram(GpuUploadMode::Auto, false, true, true, 128),
+            UploadHeapKind::UmaL0 { write_back: true }
+        );
+        // Explicit ForceOn overrides the 10 GB VRAM gate.
+        assert_eq!(
+            resolve_upload_heap_for_vram(GpuUploadMode::ForceOn, true, false, false, 6 * 1024),
+            UploadHeapKind::GpuUpload
+        );
+        // Explicit ForceOff always keeps Standard.
+        assert_eq!(
+            resolve_upload_heap_for_vram(GpuUploadMode::ForceOff, true, true, true, 24 * 1024),
+            UploadHeapKind::Standard
+        );
     }
 
     #[test]
