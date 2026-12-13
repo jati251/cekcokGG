@@ -484,6 +484,15 @@ fn parse_game_language(raw: Option<&str>) -> Option<String> {
     {
         return None;
     }
+    if tag.eq_ignore_ascii_case("id")
+        || tag.eq_ignore_ascii_case("id-id")
+        || tag.eq_ignore_ascii_case("id_id")
+    {
+        // Indonesian (`id-ID`) is provided by cekcokGG's runtime translation hook
+        // (`larp_game::localize`), so hand `en-US` to the guest title as its
+        // canonical English source text base.
+        return Some("en-US".to_owned());
+    }
     if tag.len() <= 32
         && tag
             .bytes()

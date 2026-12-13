@@ -198,6 +198,7 @@ export const launchFields: LaunchFieldMeta[] = [
     choices: [
       ['auto', 'System Default'],
       ['en-US', 'English'],
+      ['id-ID', 'Bahasa Indonesia (Mod)'],
       ['fr-FR', 'Français'],
       ['de-DE', 'Deutsch'],
       ['it-IT', 'Italiano'],

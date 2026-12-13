@@ -142,8 +142,8 @@ pub const SUPPORTED_LANGUAGES: &[&str] = &[
 ];
 
 pub const SUPPORTED_GAME_LANGUAGES: &[&str] = &[
-    "auto", "en-US", "fr-FR", "de-DE", "it-IT", "es-ES", "es-MX", "pt-BR", "pt-PT", "ru-RU",
-    "pl-PL", "ko-KR", "zh-CN", "zh-TW",
+    "auto", "en-US", "id-ID", "fr-FR", "de-DE", "it-IT", "es-ES", "es-MX", "pt-BR", "pt-PT",
+    "ru-RU", "pl-PL", "ko-KR", "zh-CN", "zh-TW",
 ];
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
