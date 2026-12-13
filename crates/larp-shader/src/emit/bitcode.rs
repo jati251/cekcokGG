@@ -559,14 +559,23 @@ impl Module {
     ///   expected `±Inf` values (e.g. `log2(0.0) * 0.25 -> exp2(-Inf) = 0.0`
     ///   in `PS_FoamIntensity`, or `1.0 / 0.0` in `ShallowWaterSim`) are never
     ///   poisoned by LLVM `ninf`/`nnan`.
-    pub(super) fn strict_fp_insts(&self) -> Vec<bool> {
-        let mut strict = vec![false; self.insts.len()];
+    /// Split strict-FP masks:
+    /// - `exact`: backward cone of `SV_Position`/`SV_Depth*`/clip/cull, `ord`/`uno`,
+    ///   and `isSpecialFloat` — must stay 100% IEEE-exact (no fast-math flags, no `FMad`).
+    /// - `preserve_nonfinite`: `exact` plus float `SDiv` and `Add`/`Sub`/`Mul`
+    ///   within 2 ops of a possible `±Inf`/`NaN` producer — must NOT receive
+    ///   `nnan`/`ninf` (`0x1f`) so `0 * Inf` / `1.0 / 0.0` are never poisoned,
+    ///   while `1.0 / x` may still receive `arcp` (`0x10`) for 1-cycle `MUFU.RCP`
+    ///   and `Add`/`Sub`/`Mul` may still contract to `dx.op.tertiary.f32(FMad)`.
+    pub(super) fn strict_fp_masks(&self) -> (Vec<bool>, Vec<bool>) {
+        let mut exact = vec![false; self.insts.len()];
+        let mut preserve_nonfinite = vec![false; self.insts.len()];
         let mut work: Vec<u32> = Vec::new();
-        let mark = |v: V, strict: &mut [bool], work: &mut Vec<u32>| {
+        let mark = |v: V, exact: &mut [bool], work: &mut Vec<u32>| {
             if let V::Inst(idx) = v
-                && !strict[idx as usize]
+                && !exact[idx as usize]
             {
-                strict[idx as usize] = true;
+                exact[idx as usize] = true;
                 work.push(idx);
             }
         };
@@ -579,18 +588,18 @@ impl Module {
                     Op::Bin(Bin::SDiv, _, _)
                         if matches!(self.types[inst.ty.0 as usize], TypeDef::Float) =>
                     {
-                        strict[i as usize] = true;
+                        preserve_nonfinite[i as usize] = true;
                     }
                     Op::Bin(Bin::Add | Bin::Sub | Bin::Mul, a, b)
                         if matches!(self.types[inst.ty.0 as usize], TypeDef::Float)
                             && (self.may_be_non_finite(*a, 2)
                                 || self.may_be_non_finite(*b, 2)) =>
                     {
-                        strict[i as usize] = true;
+                        preserve_nonfinite[i as usize] = true;
                     }
                     Op::Cmp(p, a, b) if matches!(*p, pred::ORD | pred::UNO) => {
-                        mark(*a, &mut strict, &mut work);
-                        mark(*b, &mut strict, &mut work);
+                        mark(*a, &mut exact, &mut work);
+                        mark(*b, &mut exact, &mut work);
                     }
                     Op::Call(f, args) => {
                         let name = self.funcs[*f as usize].name.as_str();
@@ -604,11 +613,11 @@ impl Module {
                                 .is_some_and(|id| self.strict_outputs.contains(&id))
                             && let Some(&val) = args.get(4)
                         {
-                            mark(val, &mut strict, &mut work);
+                            mark(val, &mut exact, &mut work);
                         } else if name.starts_with("dx.op.isSpecialFloat.")
                             && let Some(&val) = args.get(1)
                         {
-                            mark(val, &mut strict, &mut work);
+                            mark(val, &mut exact, &mut work);
                         }
                     }
                     _ => {}
@@ -622,16 +631,23 @@ impl Module {
                 for blk in &self.blocks {
                     for &s in &blk.body {
                         if let Op::Store(_, val) = self.insts[s as usize].op {
-                            mark(val, &mut strict, &mut work);
+                            mark(val, &mut exact, &mut work);
                         }
                     }
                 }
             }
             for_each_operand(&self.insts[i as usize].op, |v| {
-                mark(v, &mut strict, &mut work);
+                mark(v, &mut exact, &mut work);
             });
         }
-        strict
+        for (p, &e) in preserve_nonfinite.iter_mut().zip(&exact) {
+            *p |= e;
+        }
+        (exact, preserve_nonfinite)
+    }
+
+    pub(super) fn strict_fp_insts(&self) -> Vec<bool> {
+        self.strict_fp_masks().0
     }
 
     /// Computes exact per-input-scalar output dependency bitmasks for
@@ -1844,10 +1860,10 @@ impl Module {
         }
         w.exit();
 
-        let strict_fp = if self.fast_fp {
-            self.strict_fp_insts()
+        let (strict_exact, preserve_nonfinite) = if self.fast_fp {
+            self.strict_fp_masks()
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
 
         w.enter(FUNCTION_BLOCK, 4);
@@ -1864,19 +1880,27 @@ impl Module {
                 match &inst.op {
                     Op::Bin(op, a, b) => {
                         // Emit LLVM 3.7 `fast` (`0x1f`) on non-position/non-depth f32
-                        // arithmetic so NVIDIA's DXIL->SASS backend can emit 1-inst
-                        // `MUFU.RCP` for `1.0 / x` and fuse `FFMA`, while keeping the
-                        // entire `SV_Position` / `SV_Depth*` / clip / cull backward cone,
-                        // `isSpecialFloat` / `ord` / `uno` inputs, and `fsub -0.0, x`
-                        // sign-bit negations strictly IEEE-exact.
+                        // arithmetic, and `arcp` (`0x10`, without `nnan`/`ninf`) on
+                        // non-strict `1.0 / x` reciprocals so NVIDIA/AMD/Intel emit
+                        // 1-cycle hardware `MUFU.RCP` / `v_rcp_f32` while preserving
+                        // `±Inf`/`NaN` for `1.0 / 0.0` and `0 * Inf`.
                         let is_fneg = *op == Bin::Sub && self.f32_value(*a) == Some(0.0);
-                        if self.fast_fp
-                            && !strict_fp[i as usize]
-                            && !is_fneg
-                            && matches!(self.types[inst.ty.0 as usize], TypeDef::Float)
-                            && matches!(op, Bin::Add | Bin::Sub | Bin::Mul | Bin::SDiv)
-                        {
-                            w.record(2, &[rel(*a), rel(*b), *op as u64, 0x1f]);
+                        let is_float = matches!(self.types[inst.ty.0 as usize], TypeDef::Float);
+                        if self.fast_fp && is_float && !is_fneg && !strict_exact[i as usize] {
+                            if *op == Bin::SDiv {
+                                if self.f32_value(*a) == Some(1.0) {
+                                    // `arcp` (`0x10`): hardware reciprocal, NaN/Inf preserved.
+                                    w.record(2, &[rel(*a), rel(*b), *op as u64, 0x10]);
+                                } else {
+                                    w.record(2, &[rel(*a), rel(*b), *op as u64]);
+                                }
+                            } else if !preserve_nonfinite[i as usize]
+                                && matches!(op, Bin::Add | Bin::Sub | Bin::Mul)
+                            {
+                                w.record(2, &[rel(*a), rel(*b), *op as u64, 0x1f]);
+                            } else {
+                                w.record(2, &[rel(*a), rel(*b), *op as u64]);
+                            }
                         } else {
                             w.record(2, &[rel(*a), rel(*b), *op as u64]);
                         }

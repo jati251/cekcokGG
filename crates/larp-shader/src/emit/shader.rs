@@ -1570,6 +1570,31 @@ mod tests {
     }
 
     #[test]
+    fn arcp_reciprocal_validates_with_dxil() {
+        use crate::emit::bitcode::Bin;
+        let mut s = Shader::new(true);
+        s.m.set_fast_fp(true);
+        s.m.set_allow_fmad_contract(true);
+        s.inputs.push(sig_el("TEXCOORD", 0, 0, 0, 0, 2));
+        s.outputs.push(sig_el("SV_Target", 0, 16, 0, 0, 4));
+        let b = s.entry;
+        let z = s.m.i32(0);
+        let x = load_in_f32(&mut s, b, 0, z, 0);
+        let y = load_in_f32(&mut s, b, 0, z, 1);
+        let one = s.m.f32(1.0f32.to_bits());
+        let rcp = s.m.bin(b, Bin::SDiv, one, x);
+        let prod = s.m.bin(b, Bin::Mul, rcp, y);
+        let diff = s.m.bin(b, Bin::Sub, prod, x);
+        store_out_f32(&mut s, b, 0, z, 0, rcp);
+        store_out_f32(&mut s, b, 0, z, 1, diff);
+        store_out_f32(&mut s, b, 0, z, 2, y);
+        store_out_f32(&mut s, b, 0, z, 3, one);
+        s.m.terminate(b, Term::Ret);
+        let dxil = s.finish();
+        validate_if_available(&dxil);
+    }
+
+    #[test]
     fn view_id_passthrough_sparse_and_psv0_exact() {
         let mut s = Shader::new(false);
         s.inputs.push(sig_el("TEXCOORD", 0, 0, 0, 0, 2));
