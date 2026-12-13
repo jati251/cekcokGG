@@ -355,8 +355,8 @@ function refineFailureNotice(raw: string): { text: string; actions: NoticeAction
     if (mode === 'native' || mode === 'ultra quality' || mode === 'quality') {
       tips.push('lower Upscaler Mode to Balanced or Performance')
     }
-    if (config.launch.console === 'series-x') {
-      tips.push('try PC-Optimized or Series S profile to cut VRAM usage')
+    if (config.launch.console === 'high' || config.launch.console === 'series-x') {
+      tips.push('try Balanced or Low profile to cut VRAM usage')
     }
     if (!config.launch.rtLite) {
       tips.push('enable Hybrid RT Lite in Graphics settings (−300–600 MB VRAM)')
@@ -1090,10 +1090,12 @@ function renderQuickGraphicsInner(): string {
   return `
     <div class="quick-grid">
       ${row(
-        'Console profile',
-        config.launch.console === 'handheld'
-          ? '720p output + Intel XeSS Performance + 16 GB UMA memory diet + ChronoRT + extreme RAGE cuts for Intel Arc UMA handhelds.'
-          : 'PC-Optimized uses Series S base + adaptive CPU/VRAM shield + auto texture relief; preserves original RTGI visuals.',
+        'Profile',
+        config.launch.console === 'low'
+          ? 'Low (Experimental): lighter RAGE settings for higher FPS on constrained GPUs.'
+          : config.launch.console === 'high'
+            ? 'High: 1:1 console visual fidelity (4K target, full RAGE quality).'
+            : 'Balanced: recommended 1080p default with adaptive CPU/VRAM shield and crisp visuals.',
         renderConsoleSelectHtml('quick-console'),
       )}
       ${row(t('Resolution'), t('Size of the game window.'), renderResolutionSelectHtml('quick-resolution'))}
@@ -1128,7 +1130,7 @@ function renderQuickGraphicsInner(): string {
       )}
       ${row(
         'ChronoRT (Half-Rate RT)',
-        'Half-rate checkerboard / tightened RT ray budgets cut RT GPU load ~35–50% on weak RT hardware (Intel Arc UMA, RTX 2060/3050) with zero indoor bloom bugs. Auto-on in Handheld.',
+        'Half-rate checkerboard / tightened RT ray budgets cut RT GPU load ~35–50% on weak RT hardware (opt-in).',
         `<label class="switch" title="Toggle ChronoRT (Half-Rate RT)">
           <input type="checkbox" data-option="chronoRt"${config.launch.chronoRt ? ' checked' : ''}>
           <span class="switch-track"></span>
@@ -1136,7 +1138,7 @@ function renderQuickGraphicsInner(): string {
       )}
       ${row(
         'Turbo / Max-FPS Mode',
-        'Imperceptible visual cuts (tree tessellation & grass shadows off, 85% draw scale, low volumetrics/hair/decal) + automatic Hybrid RT Lite & VRS++ for maximum FPS while keeping RTGI authentic.',
+        'Imperceptible visual cuts (tree tessellation & grass shadows off, 85% draw scale, low volumetrics/hair/decal) on Low/Balanced while keeping High 1:1.',
         `<label class="switch" title="Toggle Turbo / Max-FPS Mode">
           <input type="checkbox" data-option="turbo"${config.launch.turbo ? ' checked' : ''}>
           <span class="switch-track"></span>
@@ -1485,7 +1487,7 @@ function renderUpscalingCallout(): string {
           <p class="callout-text">
             ${
               intel
-                ? '<strong>Recommended Setup:</strong> Pick <strong>Handheld</strong> as Console Profile, then <strong>XeSS Performance</strong> + <strong>XeLL</strong> for Intel Arc UMA handhelds.'
+                ? '<strong>Recommended Setup:</strong> Pick <strong>Low</strong> profile, then <strong>XeSS Performance</strong> + <strong>XeLL</strong> for Intel Arc UMA handhelds.'
                 : '<strong>Recommended Setup:</strong> Enable <strong>FSR Quality</strong> and <strong>FSR 2× Frame Generation</strong> for smooth 60+ FPS on AMD and Intel GPUs.'
             }
           </p>

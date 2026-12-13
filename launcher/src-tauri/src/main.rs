@@ -74,19 +74,19 @@ fn check_path(key: String, path: PathBuf) -> Reply<()> {
 
 #[tauri::command]
 fn save_config(state: State<'_, Launcher>, config: Config) -> Reply<()> {
-    let _lock = state.settings_io.lock().unwrap();
+    let _lock = state.settings_io.lock().unwrap_or_else(|e| e.into_inner());
     reply(config.save(&state.base))
 }
 
 #[tauri::command]
 fn load_settings(state: State<'_, Launcher>, data_dir: PathBuf) -> Reply<Values> {
-    let _lock = state.settings_io.lock().unwrap();
+    let _lock = state.settings_io.lock().unwrap_or_else(|e| e.into_inner());
     reply(config::data_dir(&data_dir).and_then(|dir| settings::load(&dir)))
 }
 
 #[tauri::command]
 fn save_settings(state: State<'_, Launcher>, data_dir: PathBuf, changes: Values) -> Reply<Values> {
-    let _lock = state.settings_io.lock().unwrap();
+    let _lock = state.settings_io.lock().unwrap_or_else(|e| e.into_inner());
     reply(config::data_dir(&data_dir).and_then(|dir| settings::save(&dir, &changes)))
 }
 
@@ -96,7 +96,7 @@ fn load_bindings(
     bindings_path: PathBuf,
     game_dir: PathBuf,
 ) -> Reply<bindings::BindingsPayload> {
-    let _lock = state.settings_io.lock().unwrap();
+    let _lock = state.settings_io.lock().unwrap_or_else(|e| e.into_inner());
     let target = bindings::resolve_path(&bindings_path, &game_dir, &state.base);
     reply(bindings::load(&target))
 }
@@ -108,7 +108,7 @@ fn save_bindings(
     game_dir: PathBuf,
     bindings: bindings::Bindings,
 ) -> Reply<bindings::BindingsPayload> {
-    let _lock = state.settings_io.lock().unwrap();
+    let _lock = state.settings_io.lock().unwrap_or_else(|e| e.into_inner());
     let target = bindings::resolve_path(&bindings_path, &game_dir, &state.base);
     reply(bindings::save(&target, bindings))
 }
@@ -119,7 +119,7 @@ fn reset_bindings(
     bindings_path: PathBuf,
     game_dir: PathBuf,
 ) -> Reply<bindings::BindingsPayload> {
-    let _lock = state.settings_io.lock().unwrap();
+    let _lock = state.settings_io.lock().unwrap_or_else(|e| e.into_inner());
     let target = bindings::resolve_path(&bindings_path, &game_dir, &state.base);
     reply(bindings::save(&target, bindings::Bindings::default()))
 }
@@ -134,7 +134,7 @@ fn preflight_runtimes(
     config.validate()?;
     let root = process::runtime_dir(&config.paths.larp_exe)?;
     let mut effective_settings = {
-        let _settings = state.settings_io.lock().unwrap();
+        let _settings = state.settings_io.lock().unwrap_or_else(|e| e.into_inner());
         settings::load(&config.paths.data_dir).unwrap_or_default()
     };
     for (key, value) in changes {
@@ -186,7 +186,7 @@ async fn start_process(
         } else {
             Vec::new()
         };
-        let _settings = state.settings_io.lock().unwrap();
+        let _settings = state.settings_io.lock().unwrap_or_else(|e| e.into_inner());
         reply(state.runner.start(
             app,
             &state.base,
@@ -337,7 +337,7 @@ fn find_saves(data_dir: PathBuf, extra: Option<PathBuf>) -> Vec<pcsetup::SaveSou
 
 #[tauri::command]
 fn import_saves(state: State<'_, Launcher>, source: PathBuf, data_dir: PathBuf) -> Reply<String> {
-    let _settings = state.settings_io.lock().unwrap();
+    let _settings = state.settings_io.lock().unwrap_or_else(|e| e.into_inner());
     reply(pcsetup::import_saves(&source, &data_dir))
 }
 

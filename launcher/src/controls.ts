@@ -86,10 +86,10 @@ export const launchFields: LaunchFieldMeta[] = [
   {
     key: 'vrs',
     label: 'Variable Rate Shading (VRS)',
-    description: 'Uses hardware Variable Rate Shading to cut GPU pixel-shading cost while keeping central image detail sharp. Auto enables Dynamic VRS++ in Turbo mode and Dynamic VRS+ in PC-Optimized mode.',
+    description: 'Uses hardware Variable Rate Shading to cut GPU pixel-shading cost while keeping central image detail sharp. Auto enables native content-aware RAGE VRS.',
     control: 'select',
     choices: [
-      ['auto', 'Auto (VRS+ in PC-Opt / VRS++ in Turbo)'],
+      ['auto', 'Auto (Native VRS)'],
       ['foveated-aggressive', 'Dynamic VRS++ (Aggressive Foveated)'],
       ['foveated', 'Dynamic VRS+ (Foveated)'],
       ['on', 'Native VRS Only'],
@@ -106,13 +106,13 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'chronoRt',
     label: 'ChronoRT (Half-Rate RT)',
     description:
-      'Half-rate checkerboard / tightened ray-budget RT mode (LARP_CHRONO_RT) cutting RT GPU load by ~35–50% on weak RT hardware (Intel Arc UMA, RTX 2060/3050) with zero indoor bloom bugs. Auto-enabled in Handheld.',
+      'Half-rate checkerboard / tightened ray-budget RT mode (LARP_CHRONO_RT) cutting RT GPU load by ~35–50% on weak RT hardware (opt-in).',
     control: 'toggle',
   },
   {
     key: 'turbo',
     label: 'Turbo / Max-FPS Mode',
-    description: 'Imperceptible visual cuts (tree tessellation & grass shadows off, 85% draw scale, low volumetrics/hair/decal) + automatic Hybrid RT Lite & VRS++ for maximum FPS while keeping RTGI authentic.',
+    description: 'Imperceptible visual cuts (tree tessellation & grass shadows off, 85% draw scale, low volumetrics/hair/decal) on Low/Balanced while keeping High 1:1.',
     control: 'toggle',
   },
   {

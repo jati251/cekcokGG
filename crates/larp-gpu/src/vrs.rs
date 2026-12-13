@@ -441,7 +441,7 @@ pub fn active_label() -> Option<&'static str> {
         return None;
     }
     let caps = CAPS.get().copied().or_else(|| crate::host::host().map(caps))?;
-    label_for(m, caps).or_else(|| crate::pascal::software_stencil_vrs().then_some("SW-VRS"))
+    label_for(m, caps)
 }
 
 /// Queries and caches host GPU VRS capabilities via `D3D12_FEATURE_D3D12_OPTIONS6`.
