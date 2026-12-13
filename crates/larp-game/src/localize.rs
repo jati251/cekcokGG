@@ -1,11 +1,17 @@
-//! Runtime UI text localization hook (e.g. Indonesian `id-ID` mod) and opt-in
-//! English string capture (`LARP_TEXT_DUMP=1`) for GTA VI Scarlett 1.0.2.1.
+//! Runtime UI & subtitle text localization hook (e.g. Indonesian `id-ID` mod)
+//! and opt-in English string capture (`LARP_TEXT_DUMP=1`) for GTA VI Scarlett 1.0.2.1.
 //!
-//! Hooks Scaleform's `string_assign(GFxString*, const char* utf8)` at RVA
-//! `0x00EBBA60` (9-byte prologue, zero RIP-relative operands). During normal
-//! gameplay, lookups are completely lock-free against an immutable `OnceLock`
-//! `HashMap<String, CString>` loaded once at startup (~20-50 ns per call,
-//! zero heap allocations, zero disk I/O).
+//! Hooks two verified entry points (both with clean non-RIP-relative prologues):
+//! 1. `CTextDatabase::Lookup(slot*, u32 hash, u32 flags) -> const char*` at RVA
+//!    `0x0375D280` (7-byte prologue) — intercepts **all subtitles, mission text,
+//!    HUD messages, and localized UI labels** (supports both `0xHASH` and exact
+//!    English text keys).
+//! 2. Scaleform `string_assign(GFxString*, const char* utf8)` at RVA `0x00EBBA60`
+//!    (9-byte prologue) — intercepts direct Scaleform UI strings.
+//!
+//! During normal gameplay, lookups are completely lock-free against immutable
+//! `OnceLock` maps loaded once at startup (~10-50 ns per call, zero heap
+//! allocations, zero disk I/O).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{CStr, CString};
@@ -16,6 +22,14 @@ use std::sync::{Mutex, OnceLock};
 use std::ffi::{c_char, c_void};
 #[cfg(windows)]
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// RVA of `CTextDatabase::Lookup(slot*, u32 hash, u32 flags) -> const char*`
+/// in Scarlett 1.0.2.1 (subtitles, mission objectives, HUD & UI labels).
+pub const TEXT_LOOKUP_RVA: u32 = 0x0375_d280;
+
+/// Verified 7-byte prologue at `0x0375D280`:
+/// `push rsi; push rdi; push rbx; sub rsp, 0x40` (zero RIP-relative ops).
+pub const TEXT_LOOKUP_ENTRY: &[u8] = &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x40];
 
 /// RVA of `string_assign(GFxString*, const char* utf8)` in Scarlett 1.0.2.1.
 pub const STRING_ASSIGN_RVA: u32 = 0x00eb_ba60;
@@ -190,8 +204,25 @@ pub const BUILTIN_ID_ID: &[(&str, &str)] = &[
     ("Zoom Out", "Perkecil"),
 ];
 
-/// Immutable lock-free translation table loaded once at startup.
-static DICT: OnceLock<HashMap<String, CString>> = OnceLock::new();
+/// Immutable lock-free translation tables loaded once at startup:
+/// - `by_hash`: O(1) lookup by 32-bit RAGE text hash (`"0xDEADBEEF"` keys)
+/// - `by_text`: exact English string match (works for both CText & Scaleform)
+pub struct Dictionary {
+    pub by_hash: HashMap<u32, CString>,
+    pub by_text: HashMap<String, CString>,
+}
+
+impl Dictionary {
+    pub fn len(&self) -> usize {
+        self.by_hash.len() + self.by_text.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_hash.is_empty() && self.by_text.is_empty()
+    }
+}
+
+static DICT: OnceLock<Dictionary> = OnceLock::new();
 
 struct CaptureState {
     path: PathBuf,
@@ -201,6 +232,12 @@ struct CaptureState {
 }
 
 static CAPTURE: OnceLock<Mutex<CaptureState>> = OnceLock::new();
+
+#[cfg(windows)]
+type TextLookupFn = unsafe extern "system" fn(*mut c_void, u32, u32) -> *const c_char;
+
+#[cfg(windows)]
+static TEXT_LOOKUP_ORIG: AtomicUsize = AtomicUsize::new(0);
 
 #[cfg(windows)]
 type StringAssignFn = unsafe extern "system" fn(*mut c_void, *const c_char);
@@ -228,13 +265,26 @@ pub fn text_dump_enabled(raw: Option<&str>) -> bool {
     })
 }
 
-/// Builds the translation table from the built-in starter dictionary plus any
+/// Parses an optional `"0xXXXXXXXX"` 32-bit RAGE text hash key.
+pub fn parse_hash_key(key: &str) -> Option<u32> {
+    let hex = key
+        .strip_prefix("0x")
+        .or_else(|| key.strip_prefix("0X"))?;
+    if hex.len() != 8 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(hex, 16).ok()
+}
+
+/// Builds the translation tables from the built-in starter dictionary plus any
 /// external `lang/id-ID.json` overlay files (later paths override earlier ones).
-pub fn build_dictionary(extra_files: &[PathBuf]) -> HashMap<String, CString> {
-    let mut map = HashMap::with_capacity(BUILTIN_ID_ID.len() + 256);
+/// Supports both `"English text": "Indonesia"` and `"0x1234ABCD": "Indonesia"` hash keys.
+pub fn build_dictionary(extra_files: &[PathBuf]) -> Dictionary {
+    let mut by_text = HashMap::with_capacity(BUILTIN_ID_ID.len() + 256);
+    let mut by_hash = HashMap::new();
     for &(en, id) in BUILTIN_ID_ID {
         if let Ok(c) = CString::new(id) {
-            map.insert(en.to_owned(), c);
+            by_text.insert(en.to_owned(), c);
         }
     }
     for path in extra_files {
@@ -249,14 +299,19 @@ pub fn build_dictionary(extra_files: &[PathBuf]) -> HashMap<String, CString> {
                         continue;
                     }
                     if let Ok(c) = CString::new(v) {
-                        map.insert(k, c);
+                        if let Some(hash) = parse_hash_key(&k) {
+                            by_hash.insert(hash, c);
+                        } else {
+                            by_text.insert(k, c);
+                        }
                         loaded += 1;
                     }
                 }
                 tracing::info!(
                     path = %path.display(),
                     loaded,
-                    total = map.len(),
+                    total_text = by_text.len(),
+                    total_hash = by_hash.len(),
                     "localize: loaded external id-ID dictionary"
                 );
             }
@@ -269,7 +324,7 @@ pub fn build_dictionary(extra_files: &[PathBuf]) -> HashMap<String, CString> {
             }
         }
     }
-    map
+    Dictionary { by_hash, by_text }
 }
 
 /// Filters out internal Scaleform / ActionScript / resource strings that should
@@ -300,36 +355,56 @@ pub fn is_internal_string(s: &str) -> bool {
     !trimmed.chars().any(|c| c.is_alphabetic())
 }
 
-/// Lock-free lookup of a translated C string for `text`.
+/// Lock-free lookup of a translated C string by exact English text.
 #[inline]
-fn lookup(text: &str) -> Option<&'static CStr> {
+fn lookup_text(text: &str) -> Option<&'static CStr> {
     if is_internal_string(text) {
         return None;
     }
-    DICT.get()?.get(text).map(CString::as_c_str)
+    DICT.get()?.by_text.get(text).map(CString::as_c_str)
 }
 
-fn record_capture(text: &str) {
+/// Lock-free lookup by 32-bit RAGE text hash first, then by English text.
+#[inline]
+fn lookup_hash_or_text(hash: u32, text: &str) -> Option<&'static CStr> {
+    let dict = DICT.get()?;
+    if let Some(hit) = dict.by_hash.get(&hash) {
+        return Some(hit.as_c_str());
+    }
+    if is_internal_string(text) {
+        return None;
+    }
+    dict.by_text.get(text).map(CString::as_c_str)
+}
+
+fn record_capture_entry(key: String, english: &str) {
     let Some(lock) = CAPTURE.get() else {
         return;
     };
-    if is_internal_string(text) {
+    if is_internal_string(english) {
         return;
     }
     let Ok(mut st) = lock.lock() else {
         return;
     };
-    if st.seen.contains(text) {
+    if st.seen.contains(&key) {
         return;
     }
-    let owned = text.to_owned();
-    st.seen.insert(owned.clone());
-    st.ordered.insert(owned.clone(), owned);
+    st.seen.insert(key.clone());
+    st.ordered.insert(key, english.to_owned());
     st.unsaved += 1;
     if st.unsaved >= 32 {
         st.unsaved = 0;
         flush_capture_locked(&st);
     }
+}
+
+fn record_capture(text: &str) {
+    record_capture_entry(text.to_owned(), text);
+}
+
+fn record_capture_hash(hash: u32, text: &str) {
+    record_capture_entry(format!("0x{hash:08X}"), text);
 }
 
 fn flush_capture_locked(st: &CaptureState) {
@@ -352,6 +427,36 @@ pub fn flush_capture() {
 }
 
 #[cfg(windows)]
+unsafe extern "system" fn text_lookup_hook(
+    slot: *mut c_void,
+    hash: u32,
+    flags: u32,
+) -> *const c_char {
+    let orig_addr = TEXT_LOOKUP_ORIG.load(Ordering::Acquire);
+    if orig_addr == 0 {
+        return std::ptr::null();
+    }
+    // SAFETY: `orig_addr` was written by `larp_loader::detour` before any title thread runs.
+    let orig: TextLookupFn = unsafe { std::mem::transmute(orig_addr) };
+    // SAFETY: pass-through to original `CTextDatabase::Lookup`.
+    let result = unsafe { orig(slot, hash, flags) };
+    if result.is_null() {
+        return result;
+    }
+    // SAFETY: non-null return from `CTextDatabase::Lookup` is a NUL-terminated UTF-8 string.
+    let cstr = unsafe { CStr::from_ptr(result) };
+    if let Ok(text) = cstr.to_str() {
+        if CAPTURE.get().is_some() {
+            record_capture_hash(hash, text);
+        }
+        if let Some(translated) = lookup_hash_or_text(hash, text) {
+            return translated.as_ptr();
+        }
+    }
+    result
+}
+
+#[cfg(windows)]
 unsafe extern "system" fn string_assign_hook(dst: *mut c_void, src: *const c_char) {
     let orig_addr = STRING_ASSIGN_ORIG.load(Ordering::Acquire);
     if orig_addr == 0 {
@@ -370,7 +475,7 @@ unsafe extern "system" fn string_assign_hook(dst: *mut c_void, src: *const c_cha
         if CAPTURE.get().is_some() {
             record_capture(text);
         }
-        if let Some(translated) = lookup(text) {
+        if let Some(translated) = lookup_text(text) {
             // SAFETY: `translated` points into `'static` `OnceLock` storage, valid & NUL-terminated.
             unsafe { orig(dst, translated.as_ptr()) };
             return;
@@ -380,8 +485,9 @@ unsafe extern "system" fn string_assign_hook(dst: *mut c_void, src: *const c_cha
     unsafe { orig(dst, src) };
 }
 
-/// Installs the Indonesian runtime localization hook and/or English string
-/// auto-capture (`LARP_TEXT_DUMP=1`) on `game_scarlett_master.exe` 1.0.2.1.
+/// Installs the Indonesian runtime localization hooks (`CTextDatabase::Lookup`
+/// for subtitles/HUD/UI labels + `string_assign` for Scaleform UI) and/or
+/// opt-in English string auto-capture (`LARP_TEXT_DUMP=1`) on 1.0.2.1.
 ///
 /// # Safety
 /// Must be called after the title image is mapped and before any title thread
@@ -423,22 +529,39 @@ pub unsafe fn install(
             unsaved: 0,
         }));
     }
-    let at = image
-        .code_address(STRING_ASSIGN_RVA)
+    // 1. Master CTextDatabase::Lookup (subtitles, mission text, HUD & UI labels).
+    let text_at = image
+        .code_address(TEXT_LOOKUP_RVA)
         .map_err(|e| e.to_string())?;
-    let replacement = string_assign_hook as StringAssignFn as usize;
-    // SAFETY: verified 9-byte prologue at `0x00EBBA60` with no RIP-relative
-    // operands; caller guarantees no title threads are running yet.
+    let text_replacement = text_lookup_hook as TextLookupFn as usize;
+    // SAFETY: verified 7-byte prologue at `0x0375D280` with no RIP-relative ops.
     unsafe {
         larp_loader::detour(
-            at,
+            text_at,
+            TEXT_LOOKUP_ENTRY,
+            &[],
+            text_replacement,
+            &TEXT_LOOKUP_ORIG,
+        )
+    }
+    .map_err(|e| format!("CTextDatabase::Lookup detour failed: {e}"))?;
+
+    // 2. Scaleform string_assign (direct UI strings).
+    let assign_at = image
+        .code_address(STRING_ASSIGN_RVA)
+        .map_err(|e| e.to_string())?;
+    let assign_replacement = string_assign_hook as StringAssignFn as usize;
+    // SAFETY: verified 9-byte prologue at `0x00EBBA60` with no RIP-relative ops.
+    unsafe {
+        larp_loader::detour(
+            assign_at,
             STRING_ASSIGN_ENTRY,
             &[],
-            replacement,
+            assign_replacement,
             &STRING_ASSIGN_ORIG,
         )
     }
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| format!("string_assign detour failed: {e}"))?;
     Ok(dict_len)
 }
 
@@ -594,28 +717,31 @@ mod tests {
             assert!(CString::new(id).is_ok(), "interior NUL in {en}");
         }
         let dict = build_dictionary(&[]);
-        assert_eq!(dict.get("SETTINGS").unwrap().to_str().unwrap(), "PENGATURAN");
-        assert_eq!(dict.get("Subtitles").unwrap().to_str().unwrap(), "Subtitel");
-        assert_eq!(dict.get("MISSION PASSED").unwrap().to_str().unwrap(), "MISI BERHASIL");
+        assert_eq!(dict.by_text.get("SETTINGS").unwrap().to_str().unwrap(), "PENGATURAN");
+        assert_eq!(dict.by_text.get("Subtitles").unwrap().to_str().unwrap(), "Subtitel");
+        assert_eq!(dict.by_text.get("MISSION PASSED").unwrap().to_str().unwrap(), "MISI BERHASIL");
     }
 
     #[test]
     fn flat_json_roundtrip_and_external_override() {
         let mut src = BTreeMap::new();
+        src.insert("0x1A2B3C4D".to_owned(), "Subtitel Uji Coba".to_owned());
         src.insert("SETTINGS".to_owned(), "SETELAN KUSTOM".to_owned());
         src.insert("Line 1\n\"Quote\"\\Path".to_owned(), "Baris 1\n\"Kutip\"\\Jalur".to_owned());
         let json = serialize_flat_json(&src);
         let parsed = parse_flat_json(&json).unwrap();
-        assert_eq!(parsed.len(), 2);
-        assert_eq!(parsed[0], ("Line 1\n\"Quote\"\\Path".into(), "Baris 1\n\"Kutip\"\\Jalur".into()));
-        assert_eq!(parsed[1], ("SETTINGS".into(), "SETELAN KUSTOM".into()));
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[0], ("0x1A2B3C4D".into(), "Subtitel Uji Coba".into()));
+        assert_eq!(parsed[1], ("Line 1\n\"Quote\"\\Path".into(), "Baris 1\n\"Kutip\"\\Jalur".into()));
+        assert_eq!(parsed[2], ("SETTINGS".into(), "SETELAN KUSTOM".into()));
 
         let dir = std::env::temp_dir().join("cekcokgg_localize_test");
         let _ = std::fs::create_dir_all(&dir);
         let file = dir.join("id-ID.json");
         std::fs::write(&file, &json).unwrap();
         let dict = build_dictionary(&[file.clone()]);
-        assert_eq!(dict.get("SETTINGS").unwrap().to_str().unwrap(), "SETELAN KUSTOM");
+        assert_eq!(dict.by_text.get("SETTINGS").unwrap().to_str().unwrap(), "SETELAN KUSTOM");
+        assert_eq!(dict.by_hash.get(&0x1A2B_3C4D).unwrap().to_str().unwrap(), "Subtitel Uji Coba");
         let _ = std::fs::remove_file(&file);
     }
 
