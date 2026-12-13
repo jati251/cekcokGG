@@ -33,11 +33,11 @@ const DIRECTIONS: u32 = UP | DOWN | LEFT | RIGHT;
 const REPEAT_AFTER: Duration = Duration::from_millis(350);
 const REPEAT_EVERY: Duration = Duration::from_millis(90);
 
-const COLUMNS: u16 = 76;
+const COLUMNS: u16 = 74;
 /// Options shown at once; the list scrolls past them.
 const VISIBLE: usize = 10;
 const LABEL_AT: u16 = 2;
-const VALUE_AT: u16 = 32;
+const VALUE_AT: u16 = 26;
 const WHEN_AT: u16 = 63;
 const LABEL_MAX: usize = (VALUE_AT - LABEL_AT - 2) as usize;
 const VALUE_MAX: usize = (WHEN_AT - VALUE_AT - 2) as usize;

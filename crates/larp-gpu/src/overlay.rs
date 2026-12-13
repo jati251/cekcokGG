@@ -185,7 +185,7 @@ pub(crate) fn shown() -> bool {
 
 /// A cell of the grid before scaling: the smoothed glyph (10 x 18) and a
 /// pixel of space on either side and below it.
-const CELL_W: u32 = 12;
+const CELL_W: u32 = 10;
 const ROW_H: u32 = 25;
 const TITLE_H: u32 = 36;
 const RULE_H: u32 = 10;
@@ -273,11 +273,14 @@ fn size(panel: &Panel, look: &Look) -> (u32, u32) {
 
 fn menu_scale(panel: &Panel, width: u32, height: u32) -> Option<f32> {
     let (w, h) = size(panel, &Look::menu(1.0));
-    let mut eighths = ((height / 1080).max(1) * 7).min(32);
+    let max_w = (width * 9) / 10;
+    let max_h = (height * 9) / 10;
+    let target = ((height as f32 / 1080.0) * 10.0).round() as u32;
+    let mut eighths = target.clamp(4, 32);
     while eighths >= 4 {
         let s = eighths as f32 / 8.0;
         let look = Look::menu(s);
-        if look.px(w) <= width && look.px(h) <= height {
+        if look.px(w) <= max_w && look.px(h) <= max_h {
             return Some(s);
         }
         eighths -= 1;
