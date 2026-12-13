@@ -7677,11 +7677,16 @@ impl Host {
         // with the list until this one has).
         let sent = unsafe {
             (|| -> windows::core::Result<()> {
-                // What shaders of submissions before wrote, first.
-                list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
-                    Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
-                    ..Default::default()
-                }]);
+                // Scoped UAV barriers on only the readback destination buffers written before.
+                let mut seen_uav = std::collections::HashSet::with_capacity(owned.len());
+                let pre_uav: Vec<D3D12_RESOURCE_BARRIER> = owned
+                    .iter()
+                    .filter(|send| seen_uav.insert(send.copy.buffer.as_raw() as usize))
+                    .map(|send| uav_barrier(&send.copy.buffer))
+                    .collect();
+                if !pre_uav.is_empty() {
+                    list.ResourceBarrier(&pre_uav);
+                }
                 // In the order they were made: a later one holds later bytes.
                 for send in &owned {
                     list.CopyBufferRegion(&send.copy.buffer, 0, &send.upload, send.offset, send.len);
@@ -9056,16 +9061,25 @@ impl Host {
                     } else {
                         crate::cardzones::layer(list, false, NAME);
                     }
-                    // What the submission's shaders wrote, first.
-                    list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
-                        Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
-                        Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
-                        Anonymous: D3D12_RESOURCE_BARRIER_0 {
-                            UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER {
-                                pResource: std::mem::ManuallyDrop::new(None),
-                            }),
-                        },
-                    }]);
+                    // Scoped UAV barriers on only the compared card copies & their `before` buffers.
+                    let mut seen_uav = FastSet::default();
+                    let mut keep_alive: Vec<ID3D12Resource> = Vec::new();
+                    let mut pre_uav: Vec<D3D12_RESOURCE_BARRIER> = Vec::new();
+                    for r in plan.ranges.iter().filter(|r| r.compared) {
+                        if let Some((_, Some(before), _)) = r.shadow.card_sides() {
+                            if seen_uav.insert(r.shadow.buffer.as_raw() as usize) {
+                                pre_uav.push(uav_barrier(&r.shadow.buffer));
+                            }
+                            if seen_uav.insert(before.as_raw() as usize) {
+                                pre_uav.push(uav_barrier(&before));
+                                keep_alive.push(before);
+                            }
+                        }
+                    }
+                    if !pre_uav.is_empty() {
+                        list.ResourceBarrier(&pre_uav);
+                    }
+                    drop(keep_alive);
                     list.SetComputeRootSignature(&work.root);
                     list.SetPipelineState(&work.pso);
                     list.SetComputeRootUnorderedAccessView(3, work.differs.0.GetGPUVirtualAddress());
@@ -12546,14 +12560,15 @@ impl HostList {
         // SAFETY: an open list; both buffers are live and the ranges inside
         // them (checked above).
         unsafe {
+            // Scoped UAV barrier on `shadow.buffer` (batched with `buffer` transition if needed).
             if *readable {
-                self.list.ResourceBarrier(&[transition(buffer, constants, D3D12_RESOURCE_STATE_COPY_DEST)]);
+                self.list.ResourceBarrier(&[
+                    transition(buffer, constants, D3D12_RESOURCE_STATE_COPY_DEST),
+                    uav_barrier(&shadow.buffer),
+                ]);
+            } else {
+                self.list.ResourceBarrier(&[uav_barrier(&shadow.buffer)]);
             }
-            // What shaders of this list wrote to the copy before, first.
-            self.list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
-                Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
-                ..Default::default()
-            }]);
             self.list.CopyBufferRegion(buffer, at, &shadow.buffer, offset, len);
             self.list.ResourceBarrier(&[transition(buffer, D3D12_RESOURCE_STATE_COPY_DEST, constants)]);
             *readable = true;

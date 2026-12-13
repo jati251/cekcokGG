@@ -213,7 +213,19 @@ const BEHIND_CULL_MAX_PROP_TRIANGLES: u64 = 1500;
 const BEHIND_CULL_MAX_PROP_BLAS_BYTES: u64 = 128 * 1024;
 /// Bit 0 tag packed into 16-byte aligned `live.offsets` entries to mark small
 /// static prebuilt prop/foliage BLASes without adding an extra GPU buffer.
+/// Bit 0 packed into `live.offsets` (16-byte aligned -> bits 0..3 always zero):
+/// static prebuilt small prop eligible for behind-camera culling.
 const BEHIND_CULL_COPY_FLAG: u32 = 1;
+/// Bit 1 packed into `live.offsets`: static prebuilt BLAS containing at least one
+/// non-opaque (alpha-tested) geometry, eligible for distant hardware `FORCE_OPAQUE`
+/// promotion (>85 m or behind camera >35 m) to avoid software `Proceed()` warp stalls.
+const FORCE_OPAQUE_COPY_FLAG: u32 = 2;
+/// Bit 2 packed into `live.offsets`: tiny static prebuilt micro-prop (`<= 400` tris,
+/// `<= 64 KiB`), eligible for all-direction far-distance TLAS pruning (>109 m).
+const TINY_PROP_COPY_FLAG: u32 = 4;
+const COPY_FLAGS_MASK: u32 = BEHIND_CULL_COPY_FLAG | FORCE_OPAQUE_COPY_FLAG | TINY_PROP_COPY_FLAG;
+const TINY_PROP_MAX_TRIANGLES: u64 = 400;
+const TINY_PROP_MAX_BYTES: u64 = 64 * 1024;
 /// Maximum frame age before a cached camera pose is treated as stale (e.g. loading
 /// screen or menu), disabling behind-camera pruning until fresh camera poses arrive.
 const BEHIND_CULL_MAX_STALE_FRAMES: u64 = 4;
@@ -317,6 +329,14 @@ const fn is_small_static_prop(updatable: bool, prebuilt: bool, size: u64, triang
         && triangles > 0
         && triangles <= BEHIND_CULL_MAX_PROP_TRIANGLES
         && size <= BEHIND_CULL_MAX_PROP_BLAS_BYTES
+}
+
+const fn is_tiny_static_prop(updatable: bool, prebuilt: bool, size: u64, triangles: u64) -> bool {
+    !updatable
+        && prebuilt
+        && triangles > 0
+        && triangles <= TINY_PROP_MAX_TRIANGLES
+        && size <= TINY_PROP_MAX_BYTES
 }
 
 /// Reference CPU implementation of the `INSTANCES` behind-camera pruning predicate
@@ -1169,6 +1189,8 @@ struct Structure {
     top: bool,
     /// Built with `ALLOW_UPDATE`.
     updatable: bool,
+    /// Bottom level contains at least one non-opaque (alpha-tested) geometry.
+    has_non_opaque: bool,
     /// Host build flags (without `PERFORM_UPDATE`) used when this structure was built,
     /// checked before permitting an in-place `PERFORM_UPDATE` (larp #5464).
     build_flags: u32,
@@ -1490,12 +1512,18 @@ fn live() -> Arc<Live> {
                 table.push(s.gpu);
                 let offset = s.range.as_ref().map_or(NONE, |r| {
                     let base = r.at as u32;
-                    debug_assert_eq!(base & BEHIND_CULL_COPY_FLAG, 0, "pool range offset must be 16-byte aligned");
+                    debug_assert_eq!(base & COPY_FLAGS_MASK, 0, "pool range offset must be 16-byte aligned");
+                    let mut tagged = base;
                     if is_small_static_prop(s.updatable, s.lease.is_some(), s.size, r.triangles) {
-                        base | BEHIND_CULL_COPY_FLAG
-                    } else {
-                        base
+                        tagged |= BEHIND_CULL_COPY_FLAG;
                     }
+                    if !s.updatable && s.lease.is_some() && s.has_non_opaque {
+                        tagged |= FORCE_OPAQUE_COPY_FLAG;
+                    }
+                    if is_tiny_static_prop(s.updatable, s.lease.is_some(), s.size, r.triangles) {
+                        tagged |= TINY_PROP_COPY_FLAG;
+                    }
+                    tagged
                 });
                 offsets.push(offset);
                 if seen_bufs.insert(s.resource.as_raw() as usize) {
@@ -2545,10 +2573,10 @@ struct Job {
     /// A build's in a reserved block: the span of its destination's bytes, and the bytes it was
     /// taken for ([`placed`]).
     span: Option<(Arc<Span>, u64)>,
-    /// A build's: its range of the title's scratch buffer, the host address and the bytes
-    /// ([`title_scratch`]). `None` for a rehydrate's: the title gives a rehydrate no scratch,
-    /// and the layer's own is used.
-    scratch: Option<(u64, u64)>,
+    /// A build's: its range of the title's scratch buffer, the host address, the bytes,
+    /// and its backing `ID3D12Resource` for scoped UAV barriers ([`title_scratch`]).
+    /// `None` for a rehydrate's: the title gives a rehydrate no scratch, and the layer's own is used.
+    scratch: Option<(u64, u64, ID3D12Resource)>,
     /// Where the title asks for the structure's compacted size (its post-build
     /// descriptions' destinations).
     posts: Vec<u64>,
@@ -2626,7 +2654,7 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
 /// reuse the buffer the title puts an unordered access barrier, as on the console. Refused,
 /// counted (the record at `dest` ends), when the description names no scratch, the address
 /// is in no memory the card owns, or its host address is not on 256 bytes.
-fn title_scratch(dest: u64, at: u64, all: &[u64]) -> Option<(u64, u64)> {
+fn title_scratch(dest: u64, at: u64, all: &[u64]) -> Option<(u64, u64, ID3D12Resource)> {
     let refuse = |why: usize| {
         C[why].fetch_add(1, Ordering::Relaxed);
         map().as_mut().and_then(|m| gone(m, dest));
@@ -2653,8 +2681,9 @@ fn title_scratch(dest: u64, at: u64, all: &[u64]) -> Option<(u64, u64)> {
     if !gpu.is_multiple_of(256) {
         return refuse(C_SCRATCH_UNALIGNED);
     }
+    let scratch_resource = copy.buffer.clone();
     COPIES.with(|c| c.borrow_mut().push((copy, at, range)));
-    Some((gpu, range))
+    Some((gpu, range, scratch_resource))
 }
 
 fn ordered_scratch_addresses(addresses: &[u64]) -> std::borrow::Cow<'_, [u64]> {
@@ -2764,6 +2793,11 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
         let _ = i;
         if let Some(mut job) = job(dest, d + 8) {
             job.flags &= !0x20;
+            // Rehydrated static world BLASes live in our own 4 MiB slabs (`Lease::take`),
+            // never in the title's fixed pool slots (#66), so promoting `PREFER_FAST_TRACE`
+            // on roomy GPUs speeds up RT Core BVH traversal across all static buildings/trees
+            // with zero pool-overflow risk.
+            job.flags = rehydrated_fast_trace_flags(job.flags, !crate::cardmem::ultra_tight_budget());
             size_job(ready, &mut job);
             #[cfg(feature = "diagnostics")]
             leaf_flags(&job, d, cpu as u64, i);
@@ -2958,6 +2992,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
                 span,
                 top,
                 updatable,
+                has_non_opaque: from.has_non_opaque,
                 build_flags,
                 geom_sig,
                 holds,
@@ -3238,6 +3273,26 @@ fn describe(g: u64, stand_in: u64) -> Result<Described, Refusal> {
         },
     };
     Ok(Described { desc, index_format, vertex_format, transform, indices, vertices, ib, vb, stride, swap })
+}
+
+/// Promotes `PREFER_FAST_TRACE` on static slab-leased `rehydrated()` BLASes
+/// when the GPU is not under an ultra-tight VRAM budget and `LARP_RT_FAST_TRACE`
+/// has not been disabled (`0`/`off`/`tlas`). Never called for title-allocated BLASes (#66).
+fn rehydrated_fast_trace_flags(flags: u32, roomy_vram: bool) -> u32 {
+    static OFF_OR_TLAS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let disabled = *OFF_OR_TLAS.get_or_init(|| {
+        matches!(
+            std::env::var("LARP_RT_FAST_TRACE").ok().as_deref().map(str::trim),
+            Some("0" | "off" | "tlas")
+        )
+    });
+    let allow_update = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE.0 as u32;
+    if disabled || !roomy_vram || flags & allow_update != 0 {
+        return flags;
+    }
+    let fast_build = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD.0 as u32;
+    let fast_trace = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE.0 as u32;
+    (flags & !fast_build) | fast_trace
 }
 
 /// Keep the traversal preference consistent between sizing, builds and updates.
@@ -3990,15 +4045,19 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 }
             }
             let need = if updating { info.UpdateScratchDataSizeInBytes } else { info.ScratchDataSizeInBytes };
-            let scratch = match job.scratch {
+            let mut title_scratch_res: Option<ID3D12Resource> = None;
+            let scratch = match &job.scratch {
                 // (an update the layer makes a full build needs the full build's scratch, more
                 // than the title gave it)
-                Some((_, range)) if need > range => {
+                Some((_, range, _)) if need > *range => {
                     C[C_SCRATCH_SHORT].fetch_add(1, Ordering::Relaxed);
                     gone(m, job.dest);
                     continue;
                 }
-                Some((at, _)) => Ok(at),
+                Some((at, _, res)) => {
+                    title_scratch_res = Some(res.clone());
+                    Ok(*at)
+                }
                 None => {
                     let at = scratch_len;
                     scratch_len += need.max(1).next_multiple_of(256);
@@ -4014,6 +4073,9 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             build_memory.push((scratch, need, size));
             l.keep(&resource);
             collect_build_resource(&mut build_resources, &resource);
+            if let Some(s_res) = &title_scratch_res {
+                collect_build_resource(&mut build_resources, s_res);
+            }
             let span = job.span.as_ref().map(|s| s.0.clone());
             keep_span(l, &span);
             // (a prebuilt structure's range: not handed out again before this list has run,
@@ -4089,6 +4151,8 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                     span,
                     top: job.top,
                     updatable: flags & 0x1 != 0,
+                    has_non_opaque: !job.top
+                        && job.geometries.iter().any(|g| (g.Flags.0 as u32 & 1) == 0),
                     build_flags: flags & !0x20,
                     geom_sig,
                     holds,
@@ -4215,9 +4279,9 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     unsafe {
         // (the post-build buffer's GPU address: a live buffer)
         let post_gpu = post.as_ref().map_or(0, |p| p.resource.GetGPUVirtualAddress());
-        // Whether any build's scratch is the title's (its resource is not
-        // known here, so an inter-build barrier then stays global).
-        let title_scratch = build_memory.iter().any(|(at, ..)| at.is_ok());
+        // Every title scratch resource is already collected in `build_resources`, so
+        // inter-build UAV barriers are always scoped to the exact destination + scratch buffers.
+        let title_scratch = false;
         let mut batch = (descs.len() > 1).then(BuildBatch::default);
         for ((desc, k, slot), (at, scratch_size, result_size)) in descs.iter_mut().zip(build_memory) {
             desc.ScratchAccelerationStructureData = match at {
@@ -4457,7 +4521,7 @@ fn give_sizes(
     if let Some(post) = post {
         l.keep(&post.resource);
     }
-    let mut copied = false;
+    let mut copied_buffers: Vec<ID3D12Resource> = Vec::new();
     for (_, k, slot) in descs {
         let job = &jobs[*k];
         if job.posts.is_empty() {
@@ -4497,14 +4561,14 @@ fn give_sizes(
             // SAFETY: an open list; both buffers live while the list holds them (the copy is
             // kept by its refresh).
             unsafe { l.list.CopyBufferRegion(&copy.buffer, copy.offset(dest), &post.resource, 8 * u64::from(*slot), 8) };
+            collect_build_resource(&mut copied_buffers, &copy.buffer);
             C[C_POST_GIVEN].fetch_add(1, Ordering::Relaxed);
-            copied = true;
         }
     }
-    if copied {
-        // Preserve the ordering after GPU copies into title memory.
-        // SAFETY: an open list.
-        unsafe { l.list.ResourceBarrier(&[uav_barrier()]) };
+    if !copied_buffers.is_empty() {
+        // Scoped UAV barrier on only the destination shadow buffers written above.
+        // SAFETY: an open list; `copied_buffers` holds live references for the call.
+        unsafe { l.list.ResourceBarrier(&scoped_uav_barriers(&copied_buffers)) };
     }
 }
 
@@ -5071,9 +5135,12 @@ void main(uint3 id : SV_DispatchThreadID) {
         }
         if (found) {
             uint raw_copy = copies.Load(4u * lo);
-            bool small_prop = (raw_copy != 4294967295u) && ((raw_copy & 1u) != 0u);
+            bool valid_copy = (raw_copy != 4294967295u);
+            bool small_prop = valid_copy && ((raw_copy & 1u) != 0u);
+            bool non_opaque = valid_copy && ((raw_copy & 2u) != 0u);
+            bool tiny_prop = valid_copy && ((raw_copy & 4u) != 0u);
             bool culled = false;
-            if (cull_enabled != 0u && small_prop) {
+            if (cull_enabled != 0u && (small_prop || non_opaque || tiny_prop)) {
                 float3 inst_pos = float3(asfloat(d0.w), asfloat(d1.w), asfloat(d2.w));
                 float3 r0 = asfloat(d0.xyz);
                 float3 r1 = asfloat(d1.xyz);
@@ -5081,9 +5148,24 @@ void main(uint3 id : SV_DispatchThreadID) {
                 float max_scale_sq = max(dot(r0, r0), max(dot(r1, r1), dot(r2, r2)));
                 float3 to_inst = inst_pos - cam_pos;
                 float dist_sq = dot(to_inst, to_inst);
-                if (dot(inst_pos, inst_pos) > 1.0 && max_scale_sq <= 9.0 && dist_sq > min_dist_sq) {
-                    float facing = dot(to_inst, cam_fwd) * rsqrt(dist_sq);
-                    culled = facing < max_dot;
+                if (dot(inst_pos, inst_pos) > 1.0) {
+                    if (tiny_prop && max_scale_sq <= 2.25 && dist_sq > (min_dist_sq * 2.8)) {
+                        culled = true;
+                    } else if (small_prop && max_scale_sq <= 9.0 && dist_sq > min_dist_sq) {
+                        float facing = dot(to_inst, cam_fwd) * rsqrt(dist_sq);
+                        culled = facing < max_dot;
+                    }
+                    if (!culled && non_opaque && max_scale_sq <= 16.0) {
+                        // Promote distant foliage/fence instances (>85 m, or behind camera >35 m)
+                        // to hardware `FORCE_OPAQUE` (bit 26 = 0x4 << 24) so RT Cores resolve hits
+                        // without stalling the warp in software `while (rq.Proceed())` alpha-test.
+                        bool far_opaque = dist_sq > 7225.0;
+                        bool behind_opaque = (dist_sq > 1225.0)
+                            && (dot(to_inst, cam_fwd) * rsqrt(dist_sq) < -0.25);
+                        if (far_opaque || behind_opaque) {
+                            d3.y = (d3.y & ~0x08000000u) | 0x04000000u;
+                        }
+                    }
                 }
             }
             if (culled) {
@@ -5092,7 +5174,7 @@ void main(uint3 id : SV_DispatchThreadID) {
                 copy = 4294967295u;
             } else {
                 d3.zw = found_gpu;
-                copy = (raw_copy == 4294967295u) ? 4294967295u : (raw_copy & ~1u);
+                copy = valid_copy ? (raw_copy & ~7u) : 4294967295u;
             }
         } else {
             d3.x &= 0x00FFFFFFu;
@@ -5129,8 +5211,38 @@ ByteAddressBuffer vb : register(t0);
 ByteAddressBuffer ib : register(t1);
 ByteAddressBuffer tf : register(t2);
 RWByteAddressBuffer outb : register(u0);
-uint byte_at(uint a) { return (vb.Load(a & ~3u) >> ((a & 3u) * 8u)) & 0xFFu; }
-uint half_at(uint a) { return (vb.Load(a & ~3u) >> ((a & 2u) * 8u)) & 0xFFFFu; }
+uint3 halves3(uint a) {
+    uint base = a & ~3u;
+    uint2 w = vb.Load2(base);
+    if ((a & 2u) == 0u) return uint3(w.x & 0xFFFFu, w.x >> 16u, w.y & 0xFFFFu);
+    return uint3(w.x >> 16u, w.y & 0xFFFFu, w.y >> 16u);
+}
+uint2 halves2(uint a) {
+    uint base = a & ~3u;
+    if ((a & 2u) == 0u) { uint w = vb.Load(base); return uint2(w & 0xFFFFu, w >> 16u); }
+    uint2 w = vb.Load2(base);
+    return uint2(w.x >> 16u, w.y & 0xFFFFu);
+}
+uint3 bytes3(uint a) {
+    uint base = a & ~3u;
+    uint sh = (a & 3u) * 8u;
+    uint w0 = vb.Load(base);
+    if (sh == 0u) return uint3(w0 & 0xFFu, (w0 >> 8u) & 0xFFu, (w0 >> 16u) & 0xFFu);
+    if (sh == 8u) return uint3((w0 >> 8u) & 0xFFu, (w0 >> 16u) & 0xFFu, w0 >> 24u);
+    uint w1 = vb.Load(base + 4u);
+    if (sh == 16u) return uint3((w0 >> 16u) & 0xFFu, w0 >> 24u, w1 & 0xFFu);
+    return uint3(w0 >> 24u, w1 & 0xFFu, (w1 >> 8u) & 0xFFu);
+}
+uint2 bytes2(uint a) {
+    uint base = a & ~3u;
+    uint sh = (a & 3u) * 8u;
+    uint w0 = vb.Load(base);
+    if (sh == 0u) return uint2(w0 & 0xFFu, (w0 >> 8u) & 0xFFu);
+    if (sh == 8u) return uint2((w0 >> 8u) & 0xFFu, (w0 >> 16u) & 0xFFu);
+    if (sh == 16u) return uint2((w0 >> 16u) & 0xFFu, w0 >> 24u);
+    uint w1 = vb.Load(base + 4u);
+    return uint2(w0 >> 24u, w1 & 0xFFu);
+}
 float unorm16(uint h) { return float(h) / 65535.0; }
 float snorm16(uint h) { return max(float(asint(h << 16u) >> 16) / 32767.0, -1.0); }
 float unorm8(uint b) { return float(b) / 255.0; }
@@ -5138,20 +5250,20 @@ float snorm8(uint b) { return max(float(asint(b << 24u) >> 24) / 127.0, -1.0); }
 float3 vertex(uint v) {
     uint a = vbias + stride * min(v, vertices - 1u);
     if (format == 6u) return asfloat(vb.Load3(a));
-    if (format == 10u) return f16tof32(uint3(half_at(a), half_at(a + 2u), half_at(a + 4u)));
-    if (format == 34u) return float3(f16tof32(uint2(half_at(a), half_at(a + 2u))), 0.0);
-    if (format == 13u) return float3(snorm16(half_at(a)), snorm16(half_at(a + 2u)), snorm16(half_at(a + 4u)));
-    if (format == 37u) return float3(snorm16(half_at(a)), snorm16(half_at(a + 2u)), 0.0);
-    if (format == 11u) return float3(unorm16(half_at(a)), unorm16(half_at(a + 2u)), unorm16(half_at(a + 4u)));
-    if (format == 35u) return float3(unorm16(half_at(a)), unorm16(half_at(a + 2u)), 0.0);
+    if (format == 10u) return f16tof32(halves3(a));
+    if (format == 34u) return float3(f16tof32(halves2(a)), 0.0);
+    if (format == 13u) { uint3 h = halves3(a); return float3(snorm16(h.x), snorm16(h.y), snorm16(h.z)); }
+    if (format == 37u) { uint2 h = halves2(a); return float3(snorm16(h.x), snorm16(h.y), 0.0); }
+    if (format == 11u) { uint3 h = halves3(a); return float3(unorm16(h.x), unorm16(h.y), unorm16(h.z)); }
+    if (format == 35u) { uint2 h = halves2(a); return float3(unorm16(h.x), unorm16(h.y), 0.0); }
     if (format == 24u) {
         uint w = vb.Load(a);
         return float3(float(w & 0x3FFu), float((w >> 10) & 0x3FFu), float((w >> 20) & 0x3FFu)) / 1023.0;
     }
-    if (format == 28u) return float3(unorm8(byte_at(a)), unorm8(byte_at(a + 1u)), unorm8(byte_at(a + 2u)));
-    if (format == 31u) return float3(snorm8(byte_at(a)), snorm8(byte_at(a + 1u)), snorm8(byte_at(a + 2u)));
-    if (format == 49u) return float3(unorm8(byte_at(a)), unorm8(byte_at(a + 1u)), 0.0);
-    if (format == 51u) return float3(snorm8(byte_at(a)), snorm8(byte_at(a + 1u)), 0.0);
+    if (format == 28u) { uint3 b = bytes3(a); return float3(unorm8(b.x), unorm8(b.y), unorm8(b.z)); }
+    if (format == 31u) { uint3 b = bytes3(a); return float3(snorm8(b.x), snorm8(b.y), snorm8(b.z)); }
+    if (format == 49u) { uint2 b = bytes2(a); return float3(unorm8(b.x), unorm8(b.y), 0.0); }
+    if (format == 51u) { uint2 b = bytes2(a); return float3(snorm8(b.x), snorm8(b.y), 0.0); }
     return float3(0.0, 0.0, 0.0);
 }
 uint index_of(uint k) {
@@ -6886,5 +6998,38 @@ mod triangles_shader_tests {
         // Dot threshold stays strictly negative (never culls front hemisphere).
         assert!(dot_cruise < dot_relief && dot_relief < dot_overdrive);
         assert!(dot_overdrive < 0.0);
+    }
+
+    #[test]
+    fn phase2_slab_fast_trace_and_tiny_prop_classification() {
+        use super::{is_tiny_static_prop, rehydrated_fast_trace_flags};
+        use windows::Win32::Graphics::Direct3D12::{
+            D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE,
+            D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD,
+            D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE,
+        };
+
+        let fast_build = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD.0 as u32;
+        let fast_trace = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE.0 as u32;
+        let allow_update = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE.0 as u32;
+
+        // Roomy VRAM promotes static rehydrated slab BLASes to PREFER_FAST_TRACE and clears PREFER_FAST_BUILD.
+        let promoted = rehydrated_fast_trace_flags(fast_build, true);
+        assert_ne!(promoted & fast_trace, 0);
+        assert_eq!(promoted & fast_build, 0);
+
+        // Tight VRAM (< 7 GiB) keeps original flags to protect VRAM budget.
+        assert_eq!(rehydrated_fast_trace_flags(fast_build, false), fast_build);
+
+        // Updatable BLASes are never promoted.
+        assert_eq!(rehydrated_fast_trace_flags(allow_update | fast_build, true), allow_update | fast_build);
+
+        // Tiny static prop predicate: prebuilt, non-updatable, <= 400 tris, <= 64 KiB.
+        assert!(is_tiny_static_prop(false, true, 16 * 1024, 120));
+        assert!(!is_tiny_static_prop(true, true, 16 * 1024, 120));
+        assert!(!is_tiny_static_prop(false, false, 16 * 1024, 120));
+        assert!(!is_tiny_static_prop(false, true, 16 * 1024, 401));
+        assert!(!is_tiny_static_prop(false, true, 65 * 1024, 120));
+        assert!(!is_tiny_static_prop(false, true, 16 * 1024, 0));
     }
 }
