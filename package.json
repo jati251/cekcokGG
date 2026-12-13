@@ -5,6 +5,8 @@
     "deploy": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/deploy.ps1",
     "deploy:all": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/deploy.ps1 -Launcher",
     "deploy:launcher": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/deploy.ps1 -Launcher -SkipExe",
-    "deploy:native": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/deploy.ps1 -NativeCpu"
+    "deploy:native": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/deploy.ps1 -NativeCpu",
+    "ui-viewer": "cargo run -p larp --bin ui-viewer -- --open",
+    "ui-viewer:watch": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ui-viewer-watch.ps1 -Open"
   }
 }

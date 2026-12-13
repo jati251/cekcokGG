@@ -3,6 +3,7 @@
 
 fn main() {
     println!("cargo:rerun-if-changed=d3d12ma");
+    emit_app_version();
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
@@ -17,4 +18,23 @@ fn main() {
         .file("d3d12ma/shim.cpp")
         .warnings(false)
         .compile("larp_d3d12ma");
+}
+
+fn emit_app_version() {
+    let pkg_json = std::path::Path::new("../../launcher/package.json");
+    println!("cargo:rerun-if-changed={}", pkg_json.display());
+    let ver = std::fs::read_to_string(pkg_json)
+        .ok()
+        .and_then(|text| {
+            text.lines().find_map(|line| {
+                let line = line.trim();
+                let rest = line.strip_prefix("\"version\"")?;
+                let rest = rest.trim_start().strip_prefix(':')?;
+                let rest = rest.trim_start().strip_prefix('"')?;
+                let end = rest.find('"')?;
+                Some(rest[..end].to_owned())
+            })
+        })
+        .unwrap_or_else(|| std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".into()));
+    println!("cargo:rustc-env=CEKCOCK_APP_VERSION=v{ver}");
 }

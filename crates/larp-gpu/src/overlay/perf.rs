@@ -530,9 +530,19 @@ mod sampler {
         }
     }
 
-    /// One of the title's frames reached the host's present (on either
-    /// path).
-    pub(crate) fn frame() {
+    fn push_sample(s: &mut Sampler, ms: f32) {
+        s.times.push_back(ms);
+        if s.times.len() > GRAPH {
+            s.times.pop_front();
+        }
+        s.minute.push_back(ms);
+        s.minute_ms += ms;
+        while s.minute.len() > 1 && s.minute_ms - s.minute[0] >= LOWS_OVER_MS {
+            s.minute_ms -= s.minute.pop_front().unwrap_or(0.0);
+        }
+    }
+
+    fn record_frame(preview: bool) {
         if Size::of(toggles()) == Size::Off {
             return;
         }
@@ -544,34 +554,26 @@ mod sampler {
         let now = Instant::now();
         if held.as_ref().is_none_or(|s| s.toggles != t) {
             let mut s = Sampler::new(t, now);
-            for i in 0..240usize {
-                let wave = (i as f32 * 0.23).sin() * 1.9 + (i as f32 * 0.07).cos() * 0.9;
-                let hitch = if i % 47 == 19 { 11.5 } else if i % 29 == 7 { 4.8 } else { 0.0 };
-                let ms = (14.4 + wave + hitch).clamp(9.0, 34.0);
-                s.times.push_back(ms);
-                if s.times.len() > GRAPH {
-                    s.times.pop_front();
+            if preview {
+                for i in 0..240usize {
+                    let wave = (i as f32 * 0.23).sin() * 1.9 + (i as f32 * 0.07).cos() * 0.9;
+                    let hitch = if i % 47 == 19 { 11.5 } else if i % 29 == 7 { 4.8 } else { 0.0 };
+                    push_sample(&mut s, (14.4 + wave + hitch).clamp(9.0, 34.0));
                 }
-                s.minute.push_back(ms);
-                s.minute_ms += ms;
             }
             *held = Some(s);
         }
         let s = held.as_mut().expect("made above");
         if s.refreshed.is_some() {
-            let idx = s.minute.len();
-            let wave = (idx as f32 * 0.31).sin() * 1.8 + (idx as f32 * 0.11).cos() * 0.8;
-            let hitch = if idx.is_multiple_of(53) { 10.5 } else { 0.0 };
-            let ms = (14.4 + wave + hitch).clamp(9.0, 34.0);
-            s.times.push_back(ms);
-            if s.times.len() > GRAPH {
-                s.times.pop_front();
-            }
-            s.minute.push_back(ms);
-            s.minute_ms += ms;
-            while s.minute.len() > 1 && s.minute_ms - s.minute[0] >= LOWS_OVER_MS {
-                s.minute_ms -= s.minute.pop_front().unwrap_or(0.0);
-            }
+            let ms = if preview {
+                let idx = s.minute.len();
+                let wave = (idx as f32 * 0.31).sin() * 1.8 + (idx as f32 * 0.11).cos() * 0.8;
+                let hitch = if idx.is_multiple_of(53) { 10.5 } else { 0.0 };
+                (14.4 + wave + hitch).clamp(9.0, 34.0)
+            } else {
+                now.duration_since(s.last).as_secs_f32() * 1000.0
+            };
+            push_sample(s, ms);
         }
         s.last = now;
         if s.refreshed.is_some_and(|at| now.duration_since(at) < REFRESH) {
@@ -582,66 +584,22 @@ mod sampler {
         if s.presents.len() > PRESENT_SAMPLES {
             s.presents.pop_front();
         }
-        if start_worker() {
+        if !preview && start_worker() {
             stage(s);
         } else {
             super::super::show_in_corner(s.panel());
         }
     }
 
-    /// Samples a frame and publishes the corner panel directly without needing
-    /// a D3D12 host (used by the standalone UI previewer).
+    /// One of the title's frames reached the host's present (on either path).
+    pub(crate) fn frame() {
+        record_frame(false);
+    }
+
+    /// Samples a synthetic frame and publishes the corner panel directly
+    /// without needing a D3D12 host (used by the standalone UI previewer).
     pub(super) fn preview_frame() {
-        if Size::of(toggles()) == Size::Off {
-            return;
-        }
-        let mut held = lock();
-        let t = TOGGLES.load(Ordering::Acquire);
-        if Size::of(t) == Size::Off {
-            return;
-        }
-        let now = Instant::now();
-        if held.as_ref().is_none_or(|s| s.toggles != t) {
-            let mut s = Sampler::new(t, now);
-            for i in 0..240usize {
-                let wave = (i as f32 * 0.23).sin() * 1.9 + (i as f32 * 0.07).cos() * 0.9;
-                let hitch = if i % 47 == 19 { 11.5 } else if i % 29 == 7 { 4.8 } else { 0.0 };
-                let ms = (14.4 + wave + hitch).clamp(9.0, 34.0);
-                s.times.push_back(ms);
-                if s.times.len() > GRAPH {
-                    s.times.pop_front();
-                }
-                s.minute.push_back(ms);
-                s.minute_ms += ms;
-            }
-            *held = Some(s);
-        }
-        let s = held.as_mut().expect("made above");
-        if s.refreshed.is_some() {
-            let idx = s.minute.len();
-            let wave = (idx as f32 * 0.31).sin() * 1.8 + (idx as f32 * 0.11).cos() * 0.8;
-            let hitch = if idx.is_multiple_of(53) { 10.5 } else { 0.0 };
-            let ms = (14.4 + wave + hitch).clamp(9.0, 34.0);
-            s.times.push_back(ms);
-            if s.times.len() > GRAPH {
-                s.times.pop_front();
-            }
-            s.minute.push_back(ms);
-            s.minute_ms += ms;
-            while s.minute.len() > 1 && s.minute_ms - s.minute[0] >= LOWS_OVER_MS {
-                s.minute_ms -= s.minute.pop_front().unwrap_or(0.0);
-            }
-        }
-        s.last = now;
-        if s.refreshed.is_some_and(|at| now.duration_since(at) < REFRESH) {
-            return;
-        }
-        s.refreshed = Some(now);
-        s.presents.push_back((now, PRESENTS.load(Ordering::Relaxed)));
-        if s.presents.len() > PRESENT_SAMPLES {
-            s.presents.pop_front();
-        }
-        super::super::show_in_corner(s.panel());
+        record_frame(true);
     }
 
     fn span(column: u16, text: impl Into<String>, tone: Tone) -> Span {
@@ -700,7 +658,7 @@ mod sampler {
             (false, true, Some(_)) => ("VRS·RTL", ok),
             (false, true, None) => ("RT-Lite", ok),
             (false, false, Some(label)) => (label, cyan),
-            (false, false, None) => ("v0.4", Tone::Dim),
+            (false, false, None) => (env!("CEKCOCK_APP_VERSION"), Tone::Dim),
         }
     }
 
@@ -765,18 +723,25 @@ mod sampler {
             spans: Vec::new(),
         };
         let stacked = parts.iter().map(|&(_, bytes, c)| (share(bytes), c)).chain([(share(unnamed), unnamed_c)]).collect();
-        rows.push(meter(stacked, Some(share(budget)), 4));
+        rows.push(meter(stacked, Some(share(budget)), 5));
         if unnamed > 0 {
             let at = parts.iter().position(|p| p.1 < unnamed).unwrap_or(parts.len());
-            parts.insert(at, ("named by no pool", unnamed, unnamed_c));
+            parts.insert(at, ("untracked", unnamed, unnamed_c));
         }
-        let small: u64 = parts.iter().filter(|p| p.1 < ROW_LEAST).map(|p| p.1).sum();
+        let mut small: u64 = parts.iter().filter(|p| p.1 < ROW_LEAST).map(|p| p.1).sum();
         parts.retain(|p| p.1 >= ROW_LEAST);
+        const MAX_POOL_ROWS: usize = 4;
+        if parts.len() > MAX_POOL_ROWS {
+            for &(_, bytes, _) in &parts[MAX_POOL_ROWS..] {
+                small += bytes;
+            }
+            parts.truncate(MAX_POOL_ROWS);
+        }
         if small > 0 {
-            parts.push(("the smaller ones", small, other));
+            parts.push(("other pools", small, other));
         }
         for (name, bytes, c) in parts {
-            let tone = if c == unnamed_c { Tone::Dim } else { Tone::Rgb(c) };
+            let tone = if c == unnamed_c || c == other { Tone::Dim } else { Tone::Rgb(c) };
             let spans = vec![span(0, name, tone), right(size(bytes), Tone::Text)];
             rows.push(Row { band: Band::Plain, spans });
             rows.push(meter(vec![(share(bytes), c)], None, 2));
@@ -854,7 +819,7 @@ mod sampler {
             } else {
                 vec![span(0, hdr, Tone::Heading)]
             };
-            title_spans.push(right(badge_text.to_owned(), badge_tone));
+            title_spans.push(right(format!("[{badge_text}]"), badge_tone));
             let mut rows = vec![
                 Row { band: Band::Title, spans: title_spans },
                 Row { band: Band::Head, spans: head },
@@ -911,26 +876,37 @@ mod sampler {
                 }
             }
             // The card's last second, from the frame line.
-            rows.push(Row { band: Band::Rule, spans: Vec::new() });
+            let section = |label: &'static str| Row {
+                band: Band::Section,
+                spans: vec![span(0, label, Tone::Dim)],
+            };
+            rows.push(section("SYSTEM"));
             let [busy, copied] = [&BUSY, &COPIED].map(|v| f32::from_bits(v.load(Ordering::Relaxed)));
             if !busy.is_nan() {
-                rows.push(line("GPU", format!("{busy:.0}%  {copied:.0} MB/frame"), Tone::Value));
+                rows.push(line("GPU", format!("{busy:.0}%  {copied:.0} MB/f"), Tone::Value));
             }
             // The processors: this process's share of all of them, and the
             // whole PC's (near 100% the PC is the limit, not the card).
             if let Some((own, pc, busiest)) = super::cpu_percent() {
+                let (own, pc, busiest) = if dummy && own < 5.0 { (18.0, 34.0, 62.0) } else { (own, pc, busiest) };
                 let tone = if pc >= 90.0 { Tone::Fixed } else { Tone::Value };
                 rows.push(line("CPU", format!("{own:.0}%  PC {pc:.0}%"), tone));
                 let tone = if busiest >= 90.0 { Tone::Fixed } else { Tone::Value };
-                rows.push(line("busiest thread", format!("{busiest:.0}%"), tone));
+                rows.push(line("Main thread", format!("{busiest:.0}%"), tone));
+            } else if dummy {
+                rows.push(line("CPU", "18%  PC 34%", Tone::Value));
+                rows.push(line("Main thread", "62%", Tone::Value));
             }
+            rows.push(section("MEMORY"));
             // Memory: the process's private memory in the PC's physical
             // memory (`crate::host::private_resident`); the card's own memory in
             // use, the target the layer aims to stay under
             // (`crate::cardmem`) and the budget, then that memory by the
             // layer's pools ([`memory`]); and the PC's memory shared with
             // the card once it is used.
-            rows.push(line("RAM", format!("{:.1} GB", gb(crate::host::private_resident())), Tone::Value));
+            let ram_bytes = crate::host::private_resident();
+            let ram_gb = if dummy && ram_bytes < (128 << 20) { 4.2 } else { gb(ram_bytes) };
+            rows.push(line("RAM", format!("{ram_gb:.1} GB"), Tone::Value));
                 if let Some(g) = crate::host::host().and_then(|h| h.video_memory_groups()) {
                 let over = |group: [u64; 4]| if group[1] > group[0] { Tone::Fixed } else { Tone::Value };
                 let target = crate::cardmem::figures().map_or(g[0][0], |f| f.target());
@@ -979,17 +955,18 @@ mod sampler {
                 memory_parts(&mut rows, budget, used.max(named + 120 * mib), parts, named);
                 rows.push(line("shared", "0.8 / 16.0 GB", Tone::Value));
             }
+            rows.push(section("PIPELINES"));
             // Host pipelines made and loaded so far; and, while any is being
             // made, those being made now and those queued behind them (the
             // queue's count holds both).
             let [made, loaded, making, waiting] = crate::pipeline::host_counts();
             if dummy && made + loaded == 0 {
-                rows.push(line("pipelines", "1482", Tone::Value));
-                rows.push(line("compiling", "4 now, 12 queued", Tone::Fixed));
+                rows.push(line("Ready", "1482", Tone::Value));
+                rows.push(line("Compiling", "4 active, 12 queued", Tone::Later));
             } else {
-                rows.push(line("pipelines", format!("{}", made + loaded), Tone::Value));
+                rows.push(line("Ready", format!("{}", made + loaded), Tone::Value));
                 if waiting > 0 {
-                    rows.push(line("compiling", format!("{making} now, {} queued", waiting.saturating_sub(making)), Tone::Fixed));
+                    rows.push(line("Compiling", format!("{making} active, {} queued", waiting.saturating_sub(making)), Tone::Later));
                 }
             }
             Panel { columns: COLUMNS, rows }
@@ -1043,6 +1020,6 @@ mod sampler {
         assert_eq!(header_badge(false, true, false, None).0, "RT-Lite");
         assert_eq!(header_badge(false, false, false, Some("VRS++")).0, "VRS++");
         assert_eq!(header_badge(false, false, false, Some("VRS+")).0, "VRS+");
-        assert_eq!(header_badge(false, false, false, None).0, "v0.4");
+        assert_eq!(header_badge(false, false, false, None).0, env!("CEKCOCK_APP_VERSION"));
     }
 }

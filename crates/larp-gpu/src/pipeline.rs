@@ -1205,6 +1205,8 @@ pub(crate) mod samplers;
 mod make;
 mod manifest;
 
+pub use make::progress_panel;
+
 /// Has the blobs' writer append to the lists of the title's creations
 /// (`blobs::save_soon`); called by the host's sweep.
 pub(crate) fn save_lists_soon() {

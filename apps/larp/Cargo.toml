@@ -11,6 +11,10 @@ publish.workspace = true
 name = "cekcokgg"
 path = "src/main.rs"
 
+[[bin]]
+name = "ui-viewer"
+path = "src/bin/ui_viewer.rs"
+
 [dependencies]
 larp-core.workspace = true
 larp-pe.workspace = true
