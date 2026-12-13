@@ -175,10 +175,10 @@ pub(crate) fn resolve_one_queue_for_vendor(
     if is_amd {
         return false;
     }
-    if ultra_light {
-        return false;
-    }
-    pc_optimized
+    // On NVIDIA desktop (`Low` & `Balanced`), single Direct Queue eliminates
+    // WDDM cross-queue `ID3D12CommandQueue::Wait` stalls (opt-out via
+    // `LARP_ONE_QUEUE=0` or `LARP_ASYNC_COMPUTE=1`).
+    pc_optimized || ultra_light
 }
 
 /// Vendor-neutral wrapper over [`resolve_one_queue_for_vendor`].
@@ -639,9 +639,10 @@ mod tests {
         assert!(resolve_one_queue_for(None, Some("1"), true, false, true, false));
         // Explicit LARP_ONE_QUEUE=0 still allows debugging override.
         assert!(!resolve_one_queue_for(Some("0"), None, true, false, true, false));
-        // Ultra-Light (RTX 20/30/40) keeps Async Compute enabled (dual queue) by default.
-        assert!(!resolve_one_queue_for(None, None, true, false, false, true));
-        assert!(resolve_one_queue_for(Some("1"), None, true, false, false, true));
+        // Low (`ultra_light`) on NVIDIA shares Balanced's single Direct Queue
+        // (eliminating WDDM cross-queue Wait stalls; opt-out via LARP_ONE_QUEUE=0).
+        assert!(resolve_one_queue_for(None, None, true, false, false, true));
+        assert!(!resolve_one_queue_for(Some("0"), None, true, false, false, true));
     }
 
     #[test]

@@ -67,11 +67,15 @@ impl Shard {
     }
 }
 
+/// Right-sized decoded zlib working set: now that bulk streaming archives
+/// (`ttdb_terrain*`, `*_bvh4*`, `audio/movies/anim/navmeshes.rpf`) bypass this
+/// cache by default (`LARP_INFLATE_CACHE_FILTER=1`), hot critical/UI/aiming
+/// blocks fit comfortably in 128-384 MB (saving 256-384 MB RAM on 32-64 GB PCs).
 fn budget_mb(ram: Option<u64>) -> usize {
     match ram {
-        Some(48..) => 768,
-        Some(24..) => 512,
-        Some(15..) => 192,
+        Some(48..) => 384,
+        Some(24..) => 256,
+        Some(15..) => 128,
         _ => 0,
     }
 }

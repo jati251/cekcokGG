@@ -992,10 +992,12 @@ fn dedup_globals_with(kept: &mut Vec<Global>, merge_enabled: bool) {
             kept.extend(splits);
             return;
         }
-        // 1. Merge entries with identical sync masks when neither uses
-        //    `NO_ACCESS` and the combined access pair still satisfies
-        //    `Global::global_takes()`.
-        let mut merged: Vec<Global> = Vec::with_capacity(kept.len());
+        // 1. Merge non-split entries on the stack (zero heap alloc up to 16):
+        //    - identical sync masks -> union access slots;
+        //    - identical access slots + matching sync[0] -> union sync[1];
+        //    - identical access slots + matching sync[1] -> union sync[0];
+        //    only when the merged candidate still satisfies `Global::global_takes()`.
+        let mut merged: smallvec::SmallVec<[Global; 16]> = smallvec::SmallVec::new();
         for &g in kept.iter() {
             if has_split(g) {
                 merged.push(g);
@@ -1011,6 +1013,26 @@ fn dedup_globals_with(kept: &mut Vec<Global>, merge_enabled: bool) {
                         (merge_access(prev.access[0], g.access[0]), merge_access(prev.access[1], g.access[1]))
                 {
                     let candidate = Global { sync: prev.sync, access: [a0, a1] };
+                    if candidate.global_takes() {
+                        *prev = candidate;
+                        combined = true;
+                        break;
+                    }
+                } else if prev.access == g.access && prev.sync[0] == g.sync[0] {
+                    let candidate = Global {
+                        sync: [prev.sync[0], prev.sync[1] | g.sync[1]],
+                        access: prev.access,
+                    };
+                    if candidate.global_takes() {
+                        *prev = candidate;
+                        combined = true;
+                        break;
+                    }
+                } else if prev.access == g.access && prev.sync[1] == g.sync[1] {
+                    let candidate = Global {
+                        sync: [prev.sync[0] | g.sync[0], prev.sync[1]],
+                        access: prev.access,
+                    };
                     if candidate.global_takes() {
                         *prev = candidate;
                         combined = true;
@@ -2427,6 +2449,45 @@ mod tests {
         let mut single = vec![a];
         dedup_globals(&mut single);
         assert_eq!(single, vec![a]);
+    }
+
+    #[test]
+    fn dedup_globals_merges_same_access_sync_masks() {
+        let to_vs = Global {
+            sync: [SYNC_COMPUTE_SHADING, SYNC_VERTEX_SHADING],
+            access: [ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE],
+        };
+        let to_ps = Global {
+            sync: [SYNC_COMPUTE_SHADING, SYNC_PIXEL_SHADING],
+            access: [ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE],
+        };
+        let mut kept = vec![to_vs, to_ps];
+        dedup_globals_with(&mut kept, true);
+        assert_eq!(
+            kept,
+            vec![Global {
+                sync: [SYNC_COMPUTE_SHADING, SYNC_VERTEX_SHADING | SYNC_PIXEL_SHADING],
+                access: [ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE],
+            }]
+        );
+
+        let from_vs = Global {
+            sync: [SYNC_VERTEX_SHADING, SYNC_COMPUTE_SHADING],
+            access: [ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE],
+        };
+        let from_ps = Global {
+            sync: [SYNC_PIXEL_SHADING, SYNC_COMPUTE_SHADING],
+            access: [ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE],
+        };
+        let mut kept_before = vec![from_vs, from_ps];
+        dedup_globals_with(&mut kept_before, true);
+        assert_eq!(
+            kept_before,
+            vec![Global {
+                sync: [SYNC_VERTEX_SHADING | SYNC_PIXEL_SHADING, SYNC_COMPUTE_SHADING],
+                access: [ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE],
+            }]
+        );
     }
 }
 

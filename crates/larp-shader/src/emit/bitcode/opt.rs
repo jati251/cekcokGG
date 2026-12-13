@@ -2180,12 +2180,41 @@ impl Module {
                     match (op, fa, fb) {
                         (Bin::Add, _, Some(0.0)) => return Some(a),
                         (Bin::Add, Some(0.0), _) => return Some(b),
+                        (Bin::Add, None, None) => {
+                            if let Some(nb) = self.negated_float(b) {
+                                self.insts[i as usize].op = Op::Bin(Bin::Sub, a, nb);
+                                *changed = true;
+                                return None;
+                            }
+                            if let Some(na) = self.negated_float(a) {
+                                self.insts[i as usize].op = Op::Bin(Bin::Sub, b, na);
+                                *changed = true;
+                                return None;
+                            }
+                            return None;
+                        }
                         (Bin::Sub, Some(0.0), _) => return self.negated_float(b),
                         (Bin::Sub, _, Some(0.0)) => return Some(a),
                         (Bin::Sub, _, _) if a == b => return Some(self.f32(0)),
+                        (Bin::Sub, None, None) => {
+                            if let Some(nb) = self.negated_float(b) {
+                                self.insts[i as usize].op = Op::Bin(Bin::Add, a, nb);
+                                *changed = true;
+                                return None;
+                            }
+                            return None;
+                        }
                         (Bin::Mul, _, Some(1.0)) => return Some(a),
                         (Bin::Mul, Some(1.0), _) => return Some(b),
                         (Bin::Mul, _, Some(0.0)) | (Bin::Mul, Some(0.0), _) => return Some(self.f32(0)),
+                        (Bin::Mul, None, None) => {
+                            if let (Some(na), Some(nb)) = (self.negated_float(a), self.negated_float(b)) {
+                                self.insts[i as usize].op = Op::Bin(Bin::Mul, na, nb);
+                                *changed = true;
+                                return None;
+                            }
+                            return None;
+                        }
                         (Bin::Mul, None, Some(y)) => {
                             if let Some(na) = self.negated_float(a) {
                                 let neg_y = self.f32((-y).to_bits());
@@ -2491,6 +2520,59 @@ impl Module {
                     }
                     _ => {}
                 }
+                // Bit-exact constant-chain collapse for consecutive shifts
+                // `(x << k1) << k2` / `(x >> k1) >> k2` and integer multiplies
+                // `(x * k1) * k2` (reduces address-math ALU & VGPR live ranges).
+                if matches!(op, Bin::Shl | Bin::LShr | Bin::AShr)
+                    && let Some(k2) = kb.filter(|&n| n < u64::from(bits))
+                    && let Some(&Op::Bin(op1, x, sh1)) = self.op_of(a)
+                    && op1 == op
+                    && let Some((w, k1)) = self.int_k(sh1)
+                    && w == bits
+                    && k1 < u64::from(bits)
+                {
+                    let total = k1.saturating_add(k2);
+                    if total >= u64::from(bits) {
+                        if op == Bin::AShr {
+                            let max_sh = self.k(ty, bits, u64::from(bits - 1));
+                            self.insts[i as usize].op = Op::Bin(Bin::AShr, x, max_sh);
+                            *changed = true;
+                            return None;
+                        }
+                        return Some(self.k(ty, bits, 0));
+                    }
+                    let combined = self.k(ty, bits, total);
+                    self.insts[i as usize].op = Op::Bin(op, x, combined);
+                    *changed = true;
+                    return None;
+                }
+                if op == Bin::Mul
+                    && let Some((inner, k2)) = match (ka, kb) {
+                        (None, Some(k2)) => Some((a, k2)),
+                        (Some(k2), None) => Some((b, k2)),
+                        _ => None,
+                    }
+                    && let Some(&Op::Bin(Bin::Mul, x, y)) = self.op_of(inner)
+                {
+                    let inner_pair = match (self.int_k(x), self.int_k(y)) {
+                        (Some((w, k1)), None) if w == bits => Some((y, k1)),
+                        (None, Some((w, k1))) if w == bits => Some((x, k1)),
+                        _ => None,
+                    };
+                    if let Some((base, k1)) = inner_pair {
+                        let c = k1.wrapping_mul(k2) & all;
+                        if c == 0 {
+                            return Some(self.k(ty, bits, 0));
+                        }
+                        if c == 1 {
+                            return Some(base);
+                        }
+                        let kv = self.k(ty, bits, c);
+                        self.insts[i as usize].op = Op::Bin(Bin::Mul, base, kv);
+                        *changed = true;
+                        return None;
+                    }
+                }
                 if op == Bin::LShr
                     && let Some(kb) = kb.filter(|&n| n < u64::from(bits))
                     && let Some(&Op::Bin(Bin::Shl, x, left)) = self.op_of(a)
@@ -2655,6 +2737,14 @@ impl Module {
                 }
                 if matches!(p, pred::EQ | pred::NE) {
                     for (cand, other) in [(a, b), (b, a)] {
+                        // `(x ^ y) == 0` -> `x == y`, `(x - y) == 0` -> `x == y` (and `!= 0` -> `!=`).
+                        if self.int_k(other).is_some_and(|(_, v)| v == 0)
+                            && let Some(&Op::Bin(Bin::Xor | Bin::Sub, x, y)) = self.op_of(cand)
+                        {
+                            self.insts[i as usize].op = Op::Cmp(p, x, y);
+                            *changed = true;
+                            return None;
+                        }
                         if self.int_k(other) == Some((32, 0))
                             && let V::Inst(ci) = cand
                             && let Op::Call(f, args) = &self.insts[ci as usize].op
@@ -13432,5 +13522,103 @@ mod pr3145_tests {
         assert_eq!(s.m.int_k(stored[3]), Some((32, u64::from(u32::MAX))), "~a | a -> -1");
         assert_eq!(s.m.int_k(stored[4]), Some((32, u64::from(u32::MAX))), "a ^ ~a -> -1");
         assert_eq!(s.m.int_k(stored[5]), Some((32, u64::from(u32::MAX))), "~a ^ a -> -1");
+    }
+
+    #[test]
+    fn folds_bit_exact_float_sign_and_integer_constant_chains() {
+        let mut s = crate::emit::shader::Shader::new(false);
+        let b = s.entry;
+        s.m.set_fast_fp(true);
+
+        let fptr = s.m.global("fin", s.t.f32, 3);
+        let fx = s.m.load(b, fptr);
+        let fy = s.m.load(b, fptr);
+        let zero = s.m.f32(0);
+        let neg_fx = s.m.bin(b, Bin::Sub, zero, fx);
+        let neg_fy = s.m.bin(b, Bin::Sub, zero, fy);
+        let add_neg = s.m.bin(b, Bin::Add, fx, neg_fy);
+        let sub_neg = s.m.bin(b, Bin::Sub, fx, neg_fy);
+        let mul_both_neg = s.m.bin(b, Bin::Mul, neg_fx, neg_fy);
+        let fout = s.m.global("fout", s.t.f32, 3);
+        for v in [add_neg, sub_neg, mul_both_neg] {
+            s.m.store(b, fout, v);
+        }
+
+        let iptr = s.m.global("iin", s.t.i32, 3);
+        let ix = s.m.load(b, iptr);
+        let k2 = s.m.i32(2);
+        let k3 = s.m.i32(3);
+        let k16 = s.m.i32(16);
+        let k32 = s.m.i32(32);
+        let kff = s.m.i32(0xFF);
+        let k0f = s.m.i32(0x0F);
+        let k5 = s.m.i32(5);
+        let k7 = s.m.i32(7);
+        let iy = s.m.load(b, iptr);
+        let sh1 = s.m.bin(b, Bin::Shl, ix, k2);
+        let sh2 = s.m.bin(b, Bin::Shl, sh1, k3); // -> ix << 5
+        let mul1 = s.m.bin(b, Bin::Mul, ix, k5);
+        let mul2 = s.m.bin(b, Bin::Mul, mul1, k7); // -> ix * 35
+        let add1 = s.m.bin(b, Bin::Add, ix, k16);
+        let add2 = s.m.bin(b, Bin::Add, add1, k32); // -> ix + 48
+        let add_cancel = s.m.bin(b, Bin::Sub, add1, k16); // -> ix
+        let and1 = s.m.bin(b, Bin::And, ix, kff);
+        let and2 = s.m.bin(b, Bin::And, and1, k0f); // -> ix & 0x0F
+        let i0 = s.m.i32(0);
+        let xor_xy = s.m.bin(b, Bin::Xor, ix, iy);
+        let cmp_xor0 = s.m.cmp(b, pred::EQ, xor_xy, i0); // -> ix == iy
+        let sub_xy = s.m.bin(b, Bin::Sub, ix, iy);
+        let cmp_sub0 = s.m.cmp(b, pred::NE, sub_xy, i0); // -> ix != iy
+        let iout = s.m.global("iout", s.t.i32, 3);
+        let bout = s.m.global("bout", s.t.i1, 3);
+        for v in [sh2, mul2, add2, add_cancel, and2] {
+            s.m.store(b, iout, v);
+        }
+        for v in [cmp_xor0, cmp_sub0] {
+            s.m.store(b, bout, v);
+        }
+        s.m.terminate(b, Term::Ret);
+
+        s.m.optimise(DEAD | FOLD | REUSE);
+
+        let fstored: Vec<V> = s.m.blocks[b]
+            .body
+            .iter()
+            .filter_map(|&id| match s.m.insts[id as usize].op {
+                Op::Store(p, v) if p == fout => Some(v),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(fstored.len(), 3);
+        assert!(matches!(s.m.op_of(fstored[0]), Some(&Op::Bin(Bin::Sub, a, b)) if a == fx && b == fy));
+        assert!(matches!(s.m.op_of(fstored[1]), Some(&Op::Bin(Bin::Add, a, b)) if a == fx && b == fy));
+        assert!(matches!(s.m.op_of(fstored[2]), Some(&Op::Bin(Bin::Mul, a, b)) if a == fx && b == fy));
+
+        let istored: Vec<V> = s.m.blocks[b]
+            .body
+            .iter()
+            .filter_map(|&id| match s.m.insts[id as usize].op {
+                Op::Store(p, v) if p == iout => Some(v),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(istored.len(), 5);
+        assert!(matches!(s.m.op_of(istored[0]), Some(&Op::Bin(Bin::Shl, a, k)) if a == ix && s.m.int_k(k) == Some((32, 5))));
+        assert!(matches!(s.m.op_of(istored[1]), Some(&Op::Bin(Bin::Mul, a, k)) if a == ix && s.m.int_k(k) == Some((32, 35))));
+        assert!(matches!(s.m.op_of(istored[2]), Some(&Op::Bin(Bin::Add, a, k)) if a == ix && s.m.int_k(k) == Some((32, 48))));
+        assert_eq!(istored[3], ix, "(x + 16) - 16 -> x");
+        assert!(matches!(s.m.op_of(istored[4]), Some(&Op::Bin(Bin::And, a, k)) if a == ix && s.m.int_k(k) == Some((32, 0x0F))));
+
+        let bstored: Vec<V> = s.m.blocks[b]
+            .body
+            .iter()
+            .filter_map(|&id| match s.m.insts[id as usize].op {
+                Op::Store(p, v) if p == bout => Some(v),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bstored.len(), 2);
+        assert!(matches!(s.m.op_of(bstored[0]), Some(&Op::Cmp(pred::EQ, a, b)) if a == ix && b == iy));
+        assert!(matches!(s.m.op_of(bstored[1]), Some(&Op::Cmp(pred::NE, a, b)) if a == ix && b == iy));
     }
 }

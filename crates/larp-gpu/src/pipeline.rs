@@ -131,10 +131,11 @@ fn reload_dxil(container: &[u8], quad: bool) -> Option<Arc<[u8]>> {
 /// Drops translated DXIL bytecodes from non-replaced shaders once warmup has
 /// finished, keeping `Shader::container` and binding metadata resident. Late
 /// pipelines reload DXIL on demand via `Shader::dxil_bytes` without re-pinning.
-/// Only sheds a slot whose reload probe returns the held bytes, so a shed
-/// entry is always persisted/reproducible from the shader cache.
+/// Sheds held translated DXIL blobs after warmup without re-reading every
+/// shader from disk (only runs when the on-disk shader cache is open, so any
+/// shed entry is reloaded on demand via `dxil_bytes()`).
 pub(crate) fn shed_dxil() {
-    if !shed_dxil_enabled() {
+    if !shed_dxil_enabled() || !crate::shader_cache::is_open() {
         return;
     }
     let snapshot: Vec<Arc<Shader>> = {
@@ -144,22 +145,21 @@ pub(crate) fn shed_dxil() {
     let mut count = 0u64;
     let mut freed = 0u64;
     for s in &snapshot {
-        for quad in [false, true] {
-            if let Some(bytes) = s.shed_dxil_if_safe(quad) {
+        if s.container.is_empty() {
+            continue;
+        }
+        for slot in [&s.translated, &s.quad, &s.unreplaced] {
+            if let Some(bytes) = shed_slot_fast(slot) {
                 count += 1;
                 freed += bytes;
             }
-        }
-        if let Some(bytes) = s.shed_unreplaced_if_safe() {
-            count += 1;
-            freed += bytes;
         }
     }
     if count > 0 {
         tracing::info!(
             count,
             freed_mb = format_args!("{:.1}", freed as f64 / (1024.0 * 1024.0)),
-            "shader translations: shed DXIL blobs after warmup (reloaded from shader cache on demand)"
+            "shader translations: shed DXIL blobs after warmup (zero-I/O fast path; reloaded from shader cache on demand)"
         );
     }
 }
@@ -273,11 +273,7 @@ impl Shader {
         reload(&self.container, quad)
     }
 
-    /// Sheds held DXIL when safely reloadable; returns bytes freed. Never sheds `container`.
-    pub(crate) fn shed_dxil_if_safe(&self, quad: bool) -> Option<u64> {
-        self.shed_dxil_if_safe_with(quad, shed_dxil_enabled(), &reload_dxil)
-    }
-
+    #[cfg(test)]
     fn shed_dxil_if_safe_with(
         &self,
         quad: bool,
@@ -289,21 +285,6 @@ impl Shader {
         }
         let slot = if quad { &self.quad } else { &self.translated };
         shed_slot(slot, &self.container, quad, reload)
-    }
-
-    pub(crate) fn shed_unreplaced_if_safe(&self) -> Option<u64> {
-        self.shed_unreplaced_if_safe_with(shed_dxil_enabled(), &reload_dxil)
-    }
-
-    fn shed_unreplaced_if_safe_with(
-        &self,
-        enabled: bool,
-        reload: &dyn Fn(&[u8], bool) -> Option<Arc<[u8]>>,
-    ) -> Option<u64> {
-        if !enabled || self.container.is_empty() {
-            return None;
-        }
-        shed_slot(&self.unreplaced, &self.container, false, reload)
     }
 
     /// The translation, made on first use; a shader that does not
@@ -558,6 +539,21 @@ impl Shader {
 
 /// Sheds one translation slot's DXIL only when `reload` reproduces the held bytes
 /// (persisted in the shader cache). Never touches the container.
+/// Zero-I/O DXIL shedding for a non-replaced shader slot when the on-disk
+/// shader cache is open (`shader_cache::is_open()`). Never touches `container`.
+fn shed_slot_fast(slot: &OnceLock<Option<Translated>>) -> Option<u64> {
+    let t = slot.get()?.as_ref()?;
+    if t.replaced {
+        return None;
+    }
+    let taken = t.dxil.lock().unwrap_or_else(|e| e.into_inner()).take()?;
+    let len = taken.len() as u64;
+    KEPT[2].fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    KEPT[3].fetch_sub(len, std::sync::atomic::Ordering::Relaxed);
+    Some(len)
+}
+
+#[cfg(test)]
 fn shed_slot(
     slot: &OnceLock<Option<Translated>>,
     container: &[u8],

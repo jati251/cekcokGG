@@ -254,11 +254,16 @@ fn card_most_for(budget: Option<u64>, pc_optimized: bool, handheld: bool) -> u64
 }
 
 fn card_most() -> u64 {
-    card_most_for(
+    let base = card_most_for(
         crate::cardmem::figures().map(|f| f.budget),
         crate::console::is_pc_optimized(),
         crate::console::is_handheld(),
-    )
+    );
+    if crate::console::is_ultra_light() {
+        base.min(CARD_MOST_TIGHT)
+    } else {
+        base
+    }
 }
 
 /// Bytes alive of copies' card sides, and of their "before" twins.

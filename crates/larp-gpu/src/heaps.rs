@@ -64,6 +64,9 @@ const MOST: u64 = 32 << 20;
 const STEP: u64 = 64 << 10;
 /// Let buffers made every frame keep reusing the spare under pressure.
 const SPARE_IDLE_MS: u64 = 5_000;
+/// On roomy GPUs (not under tight VRAM pressure), still reclaim a 100% empty
+/// spare card heap after 15 s of continuous idleness to trim dead idle VRAM.
+const SPARE_IDLE_ROOMY_MS: u64 = 15_000;
 
 /// Where a buffer's memory is and how it is reached.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -273,22 +276,31 @@ fn release(kind: Kind, released: Option<Heap>) {
     }
 }
 
-fn spare_idle(empty_since: Option<u64>, now: u64) -> bool {
-    empty_since.is_some_and(|since| now.saturating_sub(since) >= SPARE_IDLE_MS)
+fn spare_idle_for(empty_since: Option<u64>, now: u64, threshold_ms: u64) -> bool {
+    empty_since.is_some_and(|since| now.saturating_sub(since) >= threshold_ms)
 }
 
-/// Releases a cold, fully empty DEFAULT heap under local memory pressure.
-/// The pool lock covers the age check and removal, so a racing allocation
-/// either gets the heap and clears its age or searches for another one.
+#[cfg(test)]
+fn spare_idle(empty_since: Option<u64>, now: u64) -> bool {
+    spare_idle_for(empty_since, now, SPARE_IDLE_MS)
+}
+
+/// Releases a cold, fully empty DEFAULT heap: after 5 s under tight VRAM
+/// pressure, or after 15 s of continuous idleness on roomy GPUs (reclaiming
+/// dead idle VRAM without per-frame allocation churn).
 pub(crate) fn trim_idle_card_spare() {
-    if !crate::cardmem::tight_budget() || !crate::cardmem::figures().is_some_and(|f| f.used >= f.target()) {
-        return;
-    }
+    let tight_under_pressure = crate::cardmem::tight_budget()
+        && crate::cardmem::figures().is_some_and(|f| f.used >= f.target());
+    let threshold_ms = if tight_under_pressure {
+        SPARE_IDLE_MS
+    } else {
+        SPARE_IDLE_ROOMY_MS
+    };
     let now = crate::host::now_ms();
     let released = {
         let mut pools = pools();
         pools[Kind::Card as usize].heaps.iter_mut()
-            .find(|h| h.as_ref().is_some_and(|h| spare_idle(h.empty_since, now)))
+            .find(|h| h.as_ref().is_some_and(|h| spare_idle_for(h.empty_since, now, threshold_ms)))
             .and_then(Option::take)
     };
     release(Kind::Card, released);
