@@ -162,12 +162,8 @@ mod device_type {
     /// What the title's code maps to each model's device type.
     pub(super) fn console_mode(console: Console) -> u32 {
         match console {
-            Console::SeriesX => 0x64,
-            Console::SeriesS
-            | Console::PcOptimized
-            | Console::Handheld
-            | Console::Pascal4Gb
-            | Console::UltraLight => 0x60,
+            Console::XboxX => 0x64,
+            Console::XboxS | Console::Low => 0x60,
         }
     }
 
@@ -291,12 +287,9 @@ mod tests {
     use larp_gpu::console::Console;
 
     #[test]
-    fn console_mode_maps_pc_optimized_to_series_s() {
-        assert_eq!(super::device_type::console_mode(Console::SeriesX), 0x64);
-        assert_eq!(super::device_type::console_mode(Console::SeriesS), 0x60);
-        assert_eq!(super::device_type::console_mode(Console::PcOptimized), 0x60);
-        assert_eq!(super::device_type::console_mode(Console::Handheld), 0x60);
-        assert_eq!(super::device_type::console_mode(Console::Pascal4Gb), 0x60);
-        assert_eq!(super::device_type::console_mode(Console::UltraLight), 0x60);
+    fn console_mode_maps_low_and_xbox_s_to_series_s_guest() {
+        assert_eq!(super::device_type::console_mode(Console::XboxX), 0x64);
+        assert_eq!(super::device_type::console_mode(Console::XboxS), 0x60);
+        assert_eq!(super::device_type::console_mode(Console::Low), 0x60);
     }
 }

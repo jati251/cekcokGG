@@ -622,17 +622,12 @@ fn install_prompts(image: &larp_loader::LoadedImage, hash: &str) {
 fn parse_profile_to_console(raw: &str) -> Option<larp_hle::console::Console> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "2" | "xbox-x" | "xbox-series-x" | "series-x" | "high" | "ultra" => {
-            Some(larp_hle::console::Console::SeriesX)
+            Some(larp_hle::console::Console::XboxX)
         }
-        "1" | "xbox-s" | "xbox-series-s" | "balanced" | "med" | "medium" | "pc-optimized" => {
-            Some(larp_hle::console::Console::PcOptimized)
-        }
-        "0" | "low" | "low-end" | "lowend" | "ultra-light" | "potato" => {
-            Some(larp_hle::console::Console::UltraLight)
-        }
-        "handheld" => Some(larp_hle::console::Console::Handheld),
-        "pascal-4gb" => Some(larp_hle::console::Console::Pascal4Gb),
-        "series-s" => Some(larp_hle::console::Console::SeriesS),
+        "1" | "xbox-s" | "xbox-series-s" | "series-s" | "balanced" | "med" | "medium"
+        | "pc-optimized" => Some(larp_hle::console::Console::XboxS),
+        "0" | "low" | "low-end" | "lowend" | "ultra-light" | "potato" | "handheld"
+        | "pascal-4gb" => Some(larp_hle::console::Console::Low),
         _ => None,
     }
 }
@@ -662,12 +657,9 @@ fn resolve_console(
 ) -> larp_hle::console::Console {
     if let Some(c) = cli_console {
         return match c {
-            Console::SeriesX => larp_hle::console::Console::SeriesX,
-            Console::SeriesS => larp_hle::console::Console::SeriesS,
-            Console::PcOptimized => larp_hle::console::Console::PcOptimized,
-            Console::Handheld => larp_hle::console::Console::Handheld,
-            Console::Pascal4Gb => larp_hle::console::Console::Pascal4Gb,
-            Console::UltraLight => larp_hle::console::Console::UltraLight,
+            Console::Low => larp_hle::console::Console::Low,
+            Console::XboxS => larp_hle::console::Console::XboxS,
+            Console::XboxX => larp_hle::console::Console::XboxX,
         };
     }
     if let Some(env_val) = env_profile.and_then(parse_profile_to_console) {
@@ -678,7 +670,7 @@ fn resolve_console(
     {
         return ini_val;
     }
-    larp_hle::console::Console::PcOptimized
+    larp_hle::console::Console::XboxS
 }
 
 #[cfg(test)]
@@ -687,13 +679,15 @@ mod console_profile_tests {
 
     #[test]
     fn settings_ini_performance_profile_maps_to_real_console_mode() {
-        assert_eq!(parse_profile_to_console("high"), Some(larp_hle::console::Console::SeriesX));
-        assert_eq!(parse_profile_to_console("balanced"), Some(larp_hle::console::Console::PcOptimized));
-        assert_eq!(parse_profile_to_console("low"), Some(larp_hle::console::Console::UltraLight));
-        assert_eq!(parse_profile_to_console("low-end"), Some(larp_hle::console::Console::UltraLight));
+        assert_eq!(parse_profile_to_console("xbox-x"), Some(larp_hle::console::Console::XboxX));
+        assert_eq!(parse_profile_to_console("high"), Some(larp_hle::console::Console::XboxX));
+        assert_eq!(parse_profile_to_console("xbox-s"), Some(larp_hle::console::Console::XboxS));
+        assert_eq!(parse_profile_to_console("balanced"), Some(larp_hle::console::Console::XboxS));
+        assert_eq!(parse_profile_to_console("low"), Some(larp_hle::console::Console::Low));
+        assert_eq!(parse_profile_to_console("low-end"), Some(larp_hle::console::Console::Low));
         assert_eq!(
-            read_ini_performance_profile("[picture]\n; comment\nperformance_profile = high\n").as_deref(),
-            Some("high")
+            read_ini_performance_profile("[picture]\n; comment\nperformance_profile = xbox-x\n").as_deref(),
+            Some("xbox-x")
         );
         assert_eq!(
             read_ini_performance_profile("[picture]\nperformance_profile = default\n"),
@@ -701,26 +695,26 @@ mod console_profile_tests {
         );
         // Explicit CLI --console always wins over env/ini.
         assert_eq!(
-            resolve_console(Some(Console::SeriesS), Some("high"), Path::new("missing.ini")),
-            larp_hle::console::Console::SeriesS
+            resolve_console(Some(Console::XboxS), Some("xbox-x"), Path::new("missing.ini")),
+            larp_hle::console::Console::XboxS
         );
         // Env LARP_PROFILE resolves when CLI is omitted.
         assert_eq!(
-            resolve_console(None, Some("high"), Path::new("missing.ini")),
-            larp_hle::console::Console::SeriesX
+            resolve_console(None, Some("xbox-x"), Path::new("missing.ini")),
+            larp_hle::console::Console::XboxX
         );
         assert_eq!(
-            resolve_console(None, Some("balanced"), Path::new("missing.ini")),
-            larp_hle::console::Console::PcOptimized
+            resolve_console(None, Some("xbox-s"), Path::new("missing.ini")),
+            larp_hle::console::Console::XboxS
         );
         assert_eq!(
             resolve_console(None, Some("low"), Path::new("missing.ini")),
-            larp_hle::console::Console::UltraLight
+            larp_hle::console::Console::Low
         );
-        // Default fallback is Balanced (PcOptimized).
+        // Default fallback is Xbox S.
         assert_eq!(
             resolve_console(None, None, Path::new("missing.ini")),
-            larp_hle::console::Console::PcOptimized
+            larp_hle::console::Console::XboxS
         );
     }
 }

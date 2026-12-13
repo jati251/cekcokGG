@@ -122,16 +122,15 @@ static SW_VRS: AtomicBool = AtomicBool::new(false);
 static SINGLE_QUEUE: AtomicBool = AtomicBool::new(false);
 static FP32_GUARD: AtomicBool = AtomicBool::new(false);
 
-/// Returns `true` when the active console profile (`Console::UltraLight`, the
-/// default) should be automatically promoted to `Console::Pascal4Gb` because
-/// the host GPU lacks DXR Tier 1.1, lacks Mesh Shaders, or has `<= 4.5 GiB`
-/// dedicated VRAM (unless the user explicitly disabled `LARP_PASCAL_MODE=0`).
+/// Returns `true` when `Console::Low` should auto-enable legacy hardware
+/// fallbacks because the host GPU lacks DXR Tier 1.1, lacks Mesh Shaders,
+/// or has `<= 4.5 GiB` dedicated VRAM (unless `LARP_PASCAL_MODE=0`).
 pub const fn should_auto_promote_to_pascal(
     console: crate::console::Console,
     caps: HostCapabilities,
     explicit_pascal_env: Option<bool>,
 ) -> bool {
-    matches!(console, crate::console::Console::UltraLight)
+    matches!(console, crate::console::Console::Low)
         && should_recommend_pascal_mode(caps)
         && !matches!(explicit_pascal_env, Some(false))
 }
@@ -338,16 +337,16 @@ mod tests {
     }
 
     #[test]
-    fn ultra_light_auto_promotes_to_pascal_4gb_only_on_pascal_or_4gb_gpus() {
+    fn low_auto_enables_hardware_fallback_only_on_pascal_or_4gb_gpus() {
         use crate::console::Console;
-        assert!(should_auto_promote_to_pascal(Console::UltraLight, GTX_1050_TI, None));
-        assert!(!should_auto_promote_to_pascal(Console::UltraLight, RTX_4070, None));
-        assert!(!should_auto_promote_to_pascal(Console::UltraLight, INTEL_ARC_UMA, None));
+        assert!(should_auto_promote_to_pascal(Console::Low, GTX_1050_TI, None));
+        assert!(!should_auto_promote_to_pascal(Console::Low, RTX_4070, None));
+        assert!(!should_auto_promote_to_pascal(Console::Low, INTEL_ARC_UMA, None));
         // Explicit LARP_PASCAL_MODE=0 blocks auto-promotion.
-        assert!(!should_auto_promote_to_pascal(Console::UltraLight, GTX_1050_TI, Some(false)));
-        // Explicit non-default profiles (e.g. pc-optimized, series-s) are not auto-promoted.
-        assert!(!should_auto_promote_to_pascal(Console::PcOptimized, GTX_1050_TI, None));
-        assert!(!should_auto_promote_to_pascal(Console::SeriesS, GTX_1050_TI, None));
+        assert!(!should_auto_promote_to_pascal(Console::Low, GTX_1050_TI, Some(false)));
+        // Xbox S / Xbox X are not auto-promoted.
+        assert!(!should_auto_promote_to_pascal(Console::XboxS, GTX_1050_TI, None));
+        assert!(!should_auto_promote_to_pascal(Console::XboxX, GTX_1050_TI, None));
     }
 
     #[test]

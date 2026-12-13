@@ -421,7 +421,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "performance_profile",
         page: Page::Picture,
         label: "Performance profile",
-        about: "Profile preset: low (lightweight Xbox S), xbox-s (original Xbox Series S), or xbox-x (original Xbox Series X).",
+        about: "Profile preset: low, xbox-s (original Xbox S), or xbox-x (original Xbox X).",
         target: Target::PerformanceProfile,
         choices: &[c("low", 0.0), c("xbox-s", 1.0), c("xbox-x", 2.0)],
         when: When::Now,

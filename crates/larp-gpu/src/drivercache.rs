@@ -104,7 +104,7 @@ fn switch() -> Option<(u64, bool, bool)> {
     let continuous = crate::console::is_pc_optimized()
         || crate::console::is_ultra_light()
         || crate::console::is_pascal_4gb()
-        || matches!(crate::console::current(), crate::console::Console::SeriesX);
+        || matches!(crate::console::current(), crate::console::Console::XboxX);
     let base = parse_switch(
         std::env::var("LARP_DRIVER_CACHE_TRIM").ok().as_deref(),
         continuous,

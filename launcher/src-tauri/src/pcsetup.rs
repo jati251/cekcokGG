@@ -437,17 +437,17 @@ fn check_preset(facts: &Facts, console: &str, texture: &str) -> Option<Check> {
         format!("{:.0} GB", facts.vram_gb)
     };
     let wanted = if want_console == "low" {
-        "Low (Xbox S) (lightweight Xbox Series S + Texture Detail −2 levels for < 4 GB VRAM / UMA)".to_owned()
+        "Low (lightweight preset + Texture Detail −2 levels for < 4 GB VRAM / UMA)".to_owned()
     } else if want_console == "xbox-s" {
         if facts.vram_gb < 7.0 {
-            "Xbox Series S (original Series S defaults + adaptive PC CPU/VRAM shield). Tip: on 6 GB GPUs (RTX 2060 / 3050 6 GB), enabling Hybrid RT Lite in Graphics settings saves an extra 300–600 MB VRAM and +15–35% FPS while keeping authentic RTGI".to_owned()
+            "Xbox S (original Xbox S defaults + adaptive PC CPU/VRAM shield). Tip: on 6 GB GPUs (RTX 2060 / 3050 6 GB), enabling Hybrid RT Lite in Graphics settings saves an extra 300–600 MB VRAM and +15–35% FPS while keeping authentic RTGI".to_owned()
         } else {
-            "Xbox Series S (original Series S defaults + adaptive PC CPU/VRAM shield)".to_owned()
+            "Xbox S (original Xbox S defaults + adaptive PC CPU/VRAM shield)".to_owned()
         }
     } else if want_texture == "default" {
-        "Xbox Series S".to_owned()
+        "Xbox S".to_owned()
     } else {
-        "Xbox Series S and Texture Detail −2 levels (fixes textures staying black or blurry on 6 GB cards)".to_owned()
+        "Xbox S and Texture Detail −2 levels (fixes textures staying black or blurry on 6 GB cards)".to_owned()
     };
     Some(if ok {
         Check::new("preset", title, Status::Ok, format!("Matches the recommendation for {mem_label}: {wanted}."))
@@ -939,7 +939,7 @@ mod tests {
         let facts_8gb = Facts { vram_gb: 8.0, ..Default::default() };
         let ok = check_preset(&facts_8gb, "xbox-s", "default").unwrap();
         assert_eq!(ok.status, Status::Ok);
-        assert!(ok.detail.contains("Xbox Series S"));
+        assert!(ok.detail.contains("Xbox S"));
         assert!(!ok.detail.contains("RT Lite"));
         let warn = check_preset(&facts_8gb, "xbox-x", "default").unwrap();
         assert_eq!(warn.status, Status::Warn);

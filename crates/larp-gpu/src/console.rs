@@ -11,110 +11,71 @@ const GIB: usize = 1 << 30;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Console {
-    SeriesX = 0,
-    SeriesS = 1,
-    PcOptimized = 2,
-    Handheld = 3,
-    Pascal4Gb = 4,
+    Low = 0,
     #[default]
-    UltraLight = 5,
+    XboxS = 1,
+    XboxX = 2,
 }
 
 impl Console {
-    /// Title memory in bytes: (GPU-optimal, standard). Series X in the
-    /// advanced configuration; Series S, PC-Optimized, Handheld, Pascal 4GB,
-    /// and Ultra-Light expose the Series S console-mode range (7,776 MiB) to
-    /// the guest title.
+    /// Title memory in bytes: (GPU-optimal, standard). Xbox X uses the
+    /// Series X pool; Low and Xbox S expose the Series S console-mode range
+    /// (7,776 MiB) to the guest title.
     pub const fn title_memory(self) -> (usize, usize) {
         match self {
-            Console::SeriesX => (10 * GIB, 7 * GIB / 2),
-            Console::SeriesS
-            | Console::PcOptimized
-            | Console::Handheld
-            | Console::Pascal4Gb
-            | Console::UltraLight => (0, 7_776 << 20),
+            Console::XboxX => (10 * GIB, 7 * GIB / 2),
+            Console::Low | Console::XboxS => (0, 7_776 << 20),
         }
     }
 
     pub const fn name(self) -> &'static str {
         match self {
-            Console::SeriesX => "Xbox Series X",
-            Console::SeriesS => "Xbox Series S",
-            Console::PcOptimized => "Xbox Series S",
-            Console::Handheld => "Low (Xbox S)",
-            Console::Pascal4Gb => "Low (Xbox S)",
-            Console::UltraLight => "Low (Xbox S)",
+            Console::Low => "Low",
+            Console::XboxS => "Xbox S",
+            Console::XboxX => "Xbox X",
         }
     }
 
     /// True for profiles that present Xbox Series S (`0x60`) to the guest title.
     pub const fn is_series_s_guest(self) -> bool {
-        matches!(
-            self,
-            Console::SeriesS
-                | Console::PcOptimized
-                | Console::Handheld
-                | Console::Pascal4Gb
-                | Console::UltraLight
-        )
+        matches!(self, Console::Low | Console::XboxS)
     }
 
-    /// True when the cekcokGG hardware-adaptive PC-Optimized pipeline is active
-    /// (also inherited by `Handheld`, `Pascal4Gb`, and `UltraLight`).
+    /// True when the cekcokGG PC engine/VRAM optimizations are active (`Low` and `XboxS`).
     pub const fn is_pc_optimized(self) -> bool {
-        matches!(
-            self,
-            Console::PcOptimized | Console::Handheld | Console::Pascal4Gb | Console::UltraLight
-        )
+        matches!(self, Console::Low | Console::XboxS)
     }
 
-    /// True when the extreme 16 GB UMA / 720p Handheld profile (e.g. Intel Arc
-    /// UMA handhelds) is active.
-    pub const fn is_handheld(self) -> bool {
-        matches!(self, Console::Handheld)
+    /// True when the `Low` lightweight RAGE 9 profile is active.
+    pub const fn is_low(self) -> bool {
+        matches!(self, Console::Low)
     }
 
-    /// True when the PascalForge 4 GB VRAM / Zero-DXR profile (4 GB / non-DXR GPUs)
-    /// is active.
-    pub const fn is_pascal_4gb(self) -> bool {
-        matches!(self, Console::Pascal4Gb)
-    }
-
-    /// True when the default Ultra-Light RAGE 9 Diet profile (RTX 20/30/40)
-    /// is active.
+    /// Alias for `is_low()` (internal GPU/shader helpers).
     pub const fn is_ultra_light(self) -> bool {
-        matches!(self, Console::UltraLight)
+        matches!(self, Console::Low)
     }
 }
 
-static CONSOLE: AtomicU8 = AtomicU8::new(Console::UltraLight as u8);
+static CONSOLE: AtomicU8 = AtomicU8::new(Console::XboxS as u8);
+static PASCAL_AUTO_PROMOTED: AtomicBool = AtomicBool::new(false);
 
 /// Set before the title starts.
 pub fn set(console: Console) {
     CONSOLE.store(console as u8, Ordering::Relaxed);
 }
 
-/// Auto-promotes the default `UltraLight` profile to `Pascal4Gb` when host GPU
-/// probing detects missing DXR / Mesh Shaders or `<= 4.5 GB` dedicated VRAM.
+/// Auto-enables legacy hardware-fallback mode when `Low` runs on a GPU
+/// missing DXR / Mesh Shaders or with `<= 4.5 GB` dedicated VRAM.
 pub(crate) fn promote_to_pascal_4gb() -> bool {
-    CONSOLE
-        .compare_exchange(
-            Console::UltraLight as u8,
-            Console::Pascal4Gb as u8,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        )
-        .is_ok()
+    current() == Console::Low && !PASCAL_AUTO_PROMOTED.swap(true, Ordering::AcqRel)
 }
 
 pub fn current() -> Console {
     match CONSOLE.load(Ordering::Relaxed) {
-        0 => Console::SeriesX,
-        1 => Console::SeriesS,
-        2 => Console::PcOptimized,
-        3 => Console::Handheld,
-        4 => Console::Pascal4Gb,
-        _ => Console::UltraLight,
+        0 => Console::Low,
+        2 => Console::XboxX,
+        _ => Console::XboxS,
     }
 }
 
@@ -128,29 +89,27 @@ pub fn is_pc_optimized() -> bool {
     current().is_pc_optimized()
 }
 
-/// Convenience check: true when `Console::Handheld` (or `LARP_HANDHELD=1`) is active.
+/// Convenience check: true when `LARP_HANDHELD=1` is active.
 pub fn is_handheld() -> bool {
     static HANDHELD_ENV: OnceLock<Option<bool>> = OnceLock::new();
     let env_override = *HANDHELD_ENV.get_or_init(|| {
         parse_turbo_env(std::env::var("LARP_HANDHELD").ok().as_deref())
     });
-    env_override.unwrap_or_else(|| current().is_handheld())
+    env_override.unwrap_or(false)
 }
 
-/// Pure helper resolving Pascal 4 GB mode (`LARP_PASCAL_MODE`) from env and
-/// the active console profile (`Console::Pascal4Gb`).
+/// Pure helper resolving legacy 4 GB / non-DXR hardware fallback (`LARP_PASCAL_MODE`).
 pub fn parse_pascal_mode(raw: Option<&str>, profile_pascal: bool) -> bool {
     parse_turbo_env(raw).unwrap_or(profile_pascal)
 }
 
-/// Convenience check: true when `Console::Pascal4Gb` (`--console pascal-4gb`)
-/// or `LARP_PASCAL_MODE=1` is active.
+/// Convenience check: true when `LARP_PASCAL_MODE=1` or hardware fallback auto-promoted.
 pub fn is_pascal_4gb() -> bool {
     static PASCAL_ENV: OnceLock<Option<bool>> = OnceLock::new();
     let env_override = *PASCAL_ENV.get_or_init(|| {
         parse_turbo_env(std::env::var("LARP_PASCAL_MODE").ok().as_deref())
     });
-    env_override.unwrap_or_else(|| current().is_pascal_4gb())
+    env_override.unwrap_or_else(|| PASCAL_AUTO_PROMOTED.load(Ordering::Acquire))
 }
 
 /// Pure helper resolving Ultra-Light RAGE Diet mode from `LARP_ULTRA_LIGHT`,
@@ -391,26 +350,32 @@ mod tests {
     }
 
     #[test]
-    fn pascal_4gb_profile_properties_and_env_override() {
-        assert!(Console::Pascal4Gb.is_series_s_guest());
-        assert!(Console::Pascal4Gb.is_pc_optimized());
-        assert!(Console::Pascal4Gb.is_pascal_4gb());
-        assert!(!Console::Pascal4Gb.is_handheld());
-        assert_eq!(Console::Pascal4Gb.title_memory(), (0, 7_776 << 20));
+    fn console_profiles_have_clean_names_and_guest_tiers() {
+        assert_eq!(Console::default(), Console::XboxS);
+        assert_eq!(Console::Low.name(), "Low");
+        assert_eq!(Console::XboxS.name(), "Xbox S");
+        assert_eq!(Console::XboxX.name(), "Xbox X");
+
+        assert!(Console::Low.is_series_s_guest());
+        assert!(Console::Low.is_pc_optimized());
+        assert!(Console::Low.is_low());
+        assert_eq!(Console::Low.title_memory(), (0, 7_776 << 20));
+
+        assert!(Console::XboxS.is_series_s_guest());
+        assert!(Console::XboxS.is_pc_optimized());
+        assert!(!Console::XboxS.is_low());
+        assert_eq!(Console::XboxS.title_memory(), (0, 7_776 << 20));
+
+        assert!(!Console::XboxX.is_series_s_guest());
+        assert!(!Console::XboxX.is_pc_optimized());
+        assert!(!Console::XboxX.is_low());
+        assert_eq!(Console::XboxX.title_memory(), (10 * GIB, 7 * GIB / 2));
+
         assert!(parse_pascal_mode(None, true));
         assert!(!parse_pascal_mode(None, false));
         assert!(parse_pascal_mode(Some("1"), false));
         assert!(!parse_pascal_mode(Some("0"), true));
-    }
 
-    #[test]
-    fn ultra_light_is_default_and_honors_env_overrides() {
-        assert_eq!(Console::default(), Console::UltraLight);
-        assert!(Console::UltraLight.is_series_s_guest());
-        assert!(Console::UltraLight.is_pc_optimized());
-        assert!(Console::UltraLight.is_ultra_light());
-        assert!(!Console::UltraLight.is_pascal_4gb());
-        assert_eq!(Console::UltraLight.title_memory(), (0, 7_776 << 20));
         assert!(parse_ultra_light(None, None, true));
         assert!(!parse_ultra_light(None, None, false));
         assert!(parse_ultra_light(Some("1"), None, false));

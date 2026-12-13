@@ -208,16 +208,12 @@ enum Unimplemented {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum Console {
-    #[value(alias = "xbox-x", alias = "high")]
-    SeriesX,
-    SeriesS,
-    #[value(alias = "xbox-s", alias = "balanced")]
-    PcOptimized,
-    Handheld,
-    #[value(name = "pascal-4gb")]
-    Pascal4Gb,
-    #[value(name = "low", alias = "low-end", alias = "ultra-light", alias = "potato")]
-    UltraLight,
+    #[value(name = "low", alias = "low-end", alias = "ultra-light", alias = "potato", alias = "handheld", alias = "pascal-4gb")]
+    Low,
+    #[value(name = "xbox-s", alias = "series-s", alias = "pc-optimized", alias = "balanced")]
+    XboxS,
+    #[value(name = "xbox-x", alias = "series-x", alias = "high")]
+    XboxX,
 }
 
 fn main() -> Result<()> {
@@ -329,37 +325,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cli_parses_pc_optimized_console_flag() {
-        let cli = Cli::try_parse_from(["cekcokgg", "run", "game.exe", "--console", "pc-optimized"])
-            .expect("pc-optimized should be accepted by --console");
-        let Command::Run { console, .. } = cli.command else {
-            panic!("expected Run subcommand");
-        };
-        assert_eq!(console, Some(Console::PcOptimized));
-    }
-
-    #[test]
-    fn cli_parses_handheld_console_flag() {
-        let cli = Cli::try_parse_from(["cekcokgg", "run", "game.exe", "--console", "handheld"])
-            .expect("handheld should be accepted by --console");
-        let Command::Run { console, .. } = cli.command else {
-            panic!("expected Run subcommand");
-        };
-        assert_eq!(console, Some(Console::Handheld));
-    }
-
-    #[test]
-    fn cli_parses_pascal_4gb_console_flag() {
-        let cli = Cli::try_parse_from(["cekcokgg", "run", "game.exe", "--console", "pascal-4gb"])
-            .expect("pascal-4gb should be accepted by --console");
-        let Command::Run { console, .. } = cli.command else {
-            panic!("expected Run subcommand");
-        };
-        assert_eq!(console, Some(Console::Pascal4Gb));
-    }
-
-    #[test]
-    fn cli_defaults_to_ultra_light_and_parses_explicit_flag() {
+    fn cli_parses_three_profiles_and_legacy_aliases() {
         let default_cli = Cli::try_parse_from(["cekcokgg", "run", "game.exe"])
             .expect("default run invocation should succeed");
         let Command::Run { console: default_console, .. } = default_cli.command else {
@@ -367,22 +333,22 @@ mod tests {
         };
         assert_eq!(default_console, None);
 
-        let explicit_cli =
-            Cli::try_parse_from(["cekcokgg", "run", "game.exe", "--console", "ultra-light"])
-                .expect("ultra-light should be accepted by --console");
-        let Command::Run { console, .. } = explicit_cli.command else {
-            panic!("expected Run subcommand");
-        };
-        assert_eq!(console, Some(Console::UltraLight));
-
         for (flag, expected) in [
-            ("low", Console::UltraLight),
-            ("low-end", Console::UltraLight),
-            ("balanced", Console::PcOptimized),
-            ("high", Console::SeriesX),
+            ("low", Console::Low),
+            ("low-end", Console::Low),
+            ("ultra-light", Console::Low),
+            ("handheld", Console::Low),
+            ("pascal-4gb", Console::Low),
+            ("xbox-s", Console::XboxS),
+            ("series-s", Console::XboxS),
+            ("pc-optimized", Console::XboxS),
+            ("balanced", Console::XboxS),
+            ("xbox-x", Console::XboxX),
+            ("series-x", Console::XboxX),
+            ("high", Console::XboxX),
         ] {
             let cli = Cli::try_parse_from(["cekcokgg", "run", "game.exe", "--console", flag])
-                .expect("profile alias should be accepted");
+                .expect("profile flag/alias should be accepted");
             let Command::Run { console, .. } = cli.command else {
                 panic!("expected Run subcommand");
             };

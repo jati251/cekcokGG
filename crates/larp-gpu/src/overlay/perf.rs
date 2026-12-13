@@ -108,6 +108,10 @@ pub(crate) fn second(busy_percent: f64, copied_mb: f64) {
     COPIED.store((copied_mb as f32).to_bits(), Ordering::Relaxed);
 }
 
+/// Enabled only by the standalone UI viewer so every HUD row renders with
+/// realistic sample data even without a D3D12 host.
+static PREVIEW_DUMMY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Returns the current performance overlay size (`Off`, `Simple`, or `Full`).
 pub fn current_size() -> Size {
     Size::of(toggles())
@@ -116,6 +120,7 @@ pub fn current_size() -> Size {
 /// Steps the performance sampler for the standalone UI previewer and publishes
 /// its panel to the corner slot without needing a D3D12 host.
 pub fn preview_tick(busy_percent: f64, copied_mb: f64) {
+    PREVIEW_DUMMY.store(true, Ordering::Relaxed);
     second(busy_percent, copied_mb);
     presented();
     sampler::preview_frame();
@@ -538,11 +543,26 @@ mod sampler {
         }
         let now = Instant::now();
         if held.as_ref().is_none_or(|s| s.toggles != t) {
-            *held = Some(Sampler::new(t, now));
+            let mut s = Sampler::new(t, now);
+            for i in 0..240usize {
+                let wave = (i as f32 * 0.23).sin() * 1.9 + (i as f32 * 0.07).cos() * 0.9;
+                let hitch = if i % 47 == 19 { 11.5 } else if i % 29 == 7 { 4.8 } else { 0.0 };
+                let ms = (14.4 + wave + hitch).clamp(9.0, 34.0);
+                s.times.push_back(ms);
+                if s.times.len() > GRAPH {
+                    s.times.pop_front();
+                }
+                s.minute.push_back(ms);
+                s.minute_ms += ms;
+            }
+            *held = Some(s);
         }
         let s = held.as_mut().expect("made above");
         if s.refreshed.is_some() {
-            let ms = now.duration_since(s.last).as_secs_f32() * 1000.0;
+            let idx = s.minute.len();
+            let wave = (idx as f32 * 0.31).sin() * 1.8 + (idx as f32 * 0.11).cos() * 0.8;
+            let hitch = if idx.is_multiple_of(53) { 10.5 } else { 0.0 };
+            let ms = (14.4 + wave + hitch).clamp(9.0, 34.0);
             s.times.push_back(ms);
             if s.times.len() > GRAPH {
                 s.times.pop_front();
@@ -582,11 +602,26 @@ mod sampler {
         }
         let now = Instant::now();
         if held.as_ref().is_none_or(|s| s.toggles != t) {
-            *held = Some(Sampler::new(t, now));
+            let mut s = Sampler::new(t, now);
+            for i in 0..240usize {
+                let wave = (i as f32 * 0.23).sin() * 1.9 + (i as f32 * 0.07).cos() * 0.9;
+                let hitch = if i % 47 == 19 { 11.5 } else if i % 29 == 7 { 4.8 } else { 0.0 };
+                let ms = (14.4 + wave + hitch).clamp(9.0, 34.0);
+                s.times.push_back(ms);
+                if s.times.len() > GRAPH {
+                    s.times.pop_front();
+                }
+                s.minute.push_back(ms);
+                s.minute_ms += ms;
+            }
+            *held = Some(s);
         }
         let s = held.as_mut().expect("made above");
         if s.refreshed.is_some() {
-            let ms = now.duration_since(s.last).as_secs_f32() * 1000.0;
+            let idx = s.minute.len();
+            let wave = (idx as f32 * 0.31).sin() * 1.8 + (idx as f32 * 0.11).cos() * 0.8;
+            let hitch = if idx.is_multiple_of(53) { 10.5 } else { 0.0 };
+            let ms = (14.4 + wave + hitch).clamp(9.0, 34.0);
             s.times.push_back(ms);
             if s.times.len() > GRAPH {
                 s.times.pop_front();
@@ -633,12 +668,9 @@ mod sampler {
 
     fn profile_header(console: crate::console::Console) -> &'static str {
         match console {
-            crate::console::Console::UltraLight
-            | crate::console::Console::Handheld
-            | crate::console::Console::Pascal4Gb => "cekcokGG · Low",
-            crate::console::Console::PcOptimized
-            | crate::console::Console::SeriesS => "cekcokGG · Xbox S",
-            crate::console::Console::SeriesX => "cekcokGG · Xbox X",
+            crate::console::Console::Low => "cekcokGG · Low",
+            crate::console::Console::XboxS => "cekcokGG · Xbox S",
+            crate::console::Console::XboxX => "cekcokGG · Xbox X",
         }
     }
 
@@ -721,18 +753,10 @@ mod sampler {
     /// row for each of these of [`ROW_LEAST`] or more, its name in its
     /// colour and its size, with a bar of its share of the same scale
     /// under it; the smaller ones, whatever they are, in one row.
-    fn memory(rows: &mut Vec<Row>, budget: u64, used: u64) {
-        let free = super::super::free_rgb();
+    fn memory_parts(rows: &mut Vec<Row>, budget: u64, used: u64, mut parts: Vec<(&str, u64, [u8; 3])>, named: u64) {
         let other = super::super::other_rgb();
         let unnamed_c = super::super::unnamed_rgb();
-        let a = crate::hostmem::now();
-        let mut parts: Vec<(&str, u64, [u8; 3])> =
-            a.largest(Place::Card).into_iter().map(|(p, bytes)| (p.name(), bytes, colour(p))).collect();
-        if a.free[Place::Card as usize] > 0 {
-            parts.push(("heaps' free space", a.free[Place::Card as usize], free));
-        }
         parts.sort_by_key(|&(_, bytes, _)| std::cmp::Reverse(bytes));
-        let named = a.total(Place::Card);
         let unnamed = used.saturating_sub(named);
         let scale = budget.max(used).max(named).max(1);
         let share = |bytes: u64| (u128::from(bytes) * u128::from(u16::MAX) / u128::from(scale)) as u16;
@@ -752,13 +776,22 @@ mod sampler {
             parts.push(("the smaller ones", small, other));
         }
         for (name, bytes, c) in parts {
-            // The remainder's name in the panel's dim tone: its colour is
-            // dimmer, as its bar's place is.
             let tone = if c == unnamed_c { Tone::Dim } else { Tone::Rgb(c) };
             let spans = vec![span(0, name, tone), right(size(bytes), Tone::Text)];
             rows.push(Row { band: Band::Plain, spans });
             rows.push(meter(vec![(share(bytes), c)], None, 2));
         }
+    }
+
+    fn memory(rows: &mut Vec<Row>, budget: u64, used: u64) {
+        let free = super::super::free_rgb();
+        let a = crate::hostmem::now();
+        let mut parts: Vec<(&str, u64, [u8; 3])> =
+            a.largest(Place::Card).into_iter().map(|(p, bytes)| (p.name(), bytes, colour(p))).collect();
+        if a.free[Place::Card as usize] > 0 {
+            parts.push(("heaps' free space", a.free[Place::Card as usize], free));
+        }
+        memory_parts(rows, budget, used, parts, a.total(Place::Card));
     }
 
     impl Sampler {
@@ -787,11 +820,14 @@ mod sampler {
             }
             let longest = self.times.iter().copied().fold(0.0f32, f32::max);
             let mut head = Vec::new();
+            let dummy = super::PREVIEW_DUMMY.load(Ordering::Relaxed);
             if n > 0 {
-                let rate = format!("{:.0}", n as f32 * 1000.0 / sum);
+                let fps_val = n as f32 * 1000.0 / sum;
+                let rate = format!("{fps_val:.0}");
                 let mut after = rate.chars().count() as u16 * 2 + 1;
                 head.push(span(0, rate, Tone::Heading));
-                if let Some(shown) = shown {
+                let shown_val = shown.or_else(|| dummy.then_some(f64::from(fps_val) * 2.0));
+                if let Some(shown) = shown_val {
                     let shown = format!("({shown:.0})");
                     let width = shown.chars().count() as u16;
                     head.push(span(after, shown, Tone::Rgb(super::super::secondary_rgb())));
@@ -895,7 +931,7 @@ mod sampler {
             // layer's pools ([`memory`]); and the PC's memory shared with
             // the card once it is used.
             rows.push(line("RAM", format!("{:.1} GB", gb(crate::host::private_resident())), Tone::Value));
-            if let Some(g) = crate::host::host().and_then(|h| h.video_memory_groups()) {
+                if let Some(g) = crate::host::host().and_then(|h| h.video_memory_groups()) {
                 let over = |group: [u64; 4]| if group[1] > group[0] { Tone::Fixed } else { Tone::Value };
                 let target = crate::cardmem::figures().map_or(g[0][0], |f| f.target());
                 rows.push(line("VRAM", format!("{:.1} / {:.1} / {:.1} GB", gb(g[0][1]), gb(target), gb(g[0][0])), over(g[0])));
@@ -919,14 +955,42 @@ mod sampler {
                 if g[1][1] >= 1 << 29 {
                     rows.push(line("shared", format!("{:.1} / {:.1} GB", gb(g[1][1]), gb(g[1][0])), over(g[1])));
                 }
+            } else if dummy {
+                let gib = 1u64 << 30;
+                let mib = 1u64 << 20;
+                let budget = 8 * gib;
+                let target = (72 * gib) / 10;
+                let used = (63 * gib) / 10;
+                rows.push(line("VRAM", format!("{:.1} / {:.1} / {:.1} GB", gb(used), gb(target), gb(budget)), Tone::Value));
+                rows.push(line("VRAM relief", "-2", Tone::Fixed));
+                rows.push(line("HyperDRS", "Cruise 88% (60fps)", Tone::Value));
+                let parts = vec![
+                    (Pool::Textures.name(), 2450 * mib, colour(Pool::Textures)),
+                    (Pool::Streamed.name(), 1540 * mib, colour(Pool::Streamed)),
+                    (Pool::Geometry.name(), 860 * mib, colour(Pool::Geometry)),
+                    (Pool::RayTracing.name(), 640 * mib, colour(Pool::RayTracing)),
+                    (Pool::FedHeap.name(), 420 * mib, colour(Pool::FedHeap)),
+                    (Pool::FrameGen.name(), 210 * mib, colour(Pool::FrameGen)),
+                    ("heaps' free space", 190 * mib, super::super::free_rgb()),
+                    (Pool::Upload.name(), 48 * mib, colour(Pool::Upload)),
+                    (Pool::Bind.name(), 32 * mib, colour(Pool::Bind)),
+                ];
+                let named: u64 = parts.iter().map(|p| p.1).sum();
+                memory_parts(&mut rows, budget, used.max(named + 120 * mib), parts, named);
+                rows.push(line("shared", "0.8 / 16.0 GB", Tone::Value));
             }
             // Host pipelines made and loaded so far; and, while any is being
             // made, those being made now and those queued behind them (the
             // queue's count holds both).
             let [made, loaded, making, waiting] = crate::pipeline::host_counts();
-            rows.push(line("pipelines", format!("{}", made + loaded), Tone::Value));
-            if waiting > 0 {
-                rows.push(line("compiling", format!("{making} now, {} queued", waiting.saturating_sub(making)), Tone::Fixed));
+            if dummy && made + loaded == 0 {
+                rows.push(line("pipelines", "1482", Tone::Value));
+                rows.push(line("compiling", "4 now, 12 queued", Tone::Fixed));
+            } else {
+                rows.push(line("pipelines", format!("{}", made + loaded), Tone::Value));
+                if waiting > 0 {
+                    rows.push(line("compiling", format!("{making} now, {} queued", waiting.saturating_sub(making)), Tone::Fixed));
+                }
             }
             Panel { columns: COLUMNS, rows }
         }
@@ -937,12 +1001,9 @@ mod sampler {
     fn header_rt_lite_and_turbo_badges_fit_alongside_every_profile() {
         use crate::console::Console;
         for console in [
-            Console::UltraLight,
-            Console::PcOptimized,
-            Console::Handheld,
-            Console::Pascal4Gb,
-            Console::SeriesS,
-            Console::SeriesX,
+            Console::Low,
+            Console::XboxS,
+            Console::XboxX,
         ] {
             let left = profile_header(console).chars().count() as u16;
             for turbo in [false, true] {
@@ -964,12 +1025,9 @@ mod sampler {
                 }
             }
         }
-        assert_eq!(profile_header(Console::Handheld), "cekcokGG · Low");
-        assert_eq!(profile_header(Console::Pascal4Gb), "cekcokGG · Low");
-        assert_eq!(profile_header(Console::UltraLight), "cekcokGG · Low");
-        assert_eq!(profile_header(Console::PcOptimized), "cekcokGG · Xbox S");
-        assert_eq!(profile_header(Console::SeriesS), "cekcokGG · Xbox S");
-        assert_eq!(profile_header(Console::SeriesX), "cekcokGG · Xbox X");
+        assert_eq!(profile_header(Console::Low), "cekcokGG · Low");
+        assert_eq!(profile_header(Console::XboxS), "cekcokGG · Xbox S");
+        assert_eq!(profile_header(Console::XboxX), "cekcokGG · Xbox X");
         assert_eq!(header_badge(true, true, true, Some("VRS++")).0, "VRS++·CR");
         assert_eq!(header_badge(true, true, true, Some("VRS+")).0, "VRS+·CR");
         assert_eq!(header_badge(true, true, true, Some("VRS")).0, "VRS·CR");

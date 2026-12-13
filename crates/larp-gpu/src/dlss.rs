@@ -2043,13 +2043,13 @@ mod tests {
     #[test]
     fn resolve_scale_defaults_to_performance_and_clamps_native_on_series_s_guest() {
         assert_eq!(raw_scale(DEFAULT_SCALE_BITS), PERFORMANCE_SCALE);
-        assert_eq!(resolved_scale(raw_scale(DEFAULT_SCALE_BITS), Console::SeriesS, DLSS, None), PERFORMANCE_SCALE);
-        assert_eq!(resolved_scale(raw_scale(DEFAULT_SCALE_BITS), Console::UltraLight, DLSS, None), PERFORMANCE_SCALE);
-        assert_eq!(resolved_scale(raw_scale(DEFAULT_SCALE_BITS), Console::SeriesX, DLSS, None), PERFORMANCE_SCALE);
-        assert_eq!(resolved_scale(1.0, Console::SeriesS, DLSS, None), QUALITY);
-        assert_eq!(resolved_scale(1.0, Console::UltraLight, DLSS, None), QUALITY);
-        assert_eq!(resolved_scale(1.0, Console::SeriesX, DLSS, None), 1.0);
-        assert_eq!(resolved_scale(0.58, Console::SeriesS, DLSS, None), 0.58);
+        assert_eq!(resolved_scale(raw_scale(DEFAULT_SCALE_BITS), Console::XboxS, DLSS, None), PERFORMANCE_SCALE);
+        assert_eq!(resolved_scale(raw_scale(DEFAULT_SCALE_BITS), Console::Low, DLSS, None), PERFORMANCE_SCALE);
+        assert_eq!(resolved_scale(raw_scale(DEFAULT_SCALE_BITS), Console::XboxX, DLSS, None), PERFORMANCE_SCALE);
+        assert_eq!(resolved_scale(1.0, Console::XboxS, DLSS, None), QUALITY);
+        assert_eq!(resolved_scale(1.0, Console::Low, DLSS, None), QUALITY);
+        assert_eq!(resolved_scale(1.0, Console::XboxX, DLSS, None), 1.0);
+        assert_eq!(resolved_scale(0.58, Console::XboxS, DLSS, None), 0.58);
     }
 
     #[test]
@@ -2060,7 +2060,7 @@ mod tests {
         ] {
             let (w, h) = scaled_size(1920, 1080, scale, DLSS);
             assert_eq!((w, h), expected);
-            for console in [Console::SeriesS, Console::UltraLight, Console::SeriesX] {
+            for console in [Console::XboxS, Console::Low, Console::XboxX] {
                 let request = feature_request(console, Some((1920, 1080)), [1920, 1088], [w as u32, h as u32], [1920, 1080], true);
                 assert_eq!(request.quality, mode);
                 assert_eq!(request.render, [1920, 1080]);
@@ -2096,7 +2096,7 @@ mod tests {
 
     #[test]
     fn series_s_native_requires_checked_pools_dlss_and_an_exact_supported_output() {
-        for s in [Console::SeriesS, Console::PcOptimized, Console::Handheld, Console::Pascal4Gb, Console::UltraLight] {
+        for s in [Console::XboxS, Console::Low] {
             for (w, h) in [(1280, 720), (1280, 800), (1664, 936), (1680, 1050), (1920, 1080), (1920, 1200), (2560, 1440)] {
                 assert_eq!(resolved_scale(1.0, s, DLSS, Some((w, h))), 1.0);
                 assert_eq!(scaled_size(w as i32, h as i32, 1.0, DLSS), (w as i32, h as i32));
@@ -2116,14 +2116,14 @@ mod tests {
                 assert_eq!(resolved_scale(scale, s, DLSS, None), scale);
             }
         }
-        assert_eq!(resolved_scale(1.0, Console::SeriesX, DLSS, None), 1.0);
-        assert_eq!(resolved_scale(1.0, Console::SeriesX, FSR, None), 1.0);
+        assert_eq!(resolved_scale(1.0, Console::XboxX, DLSS, None), 1.0);
+        assert_eq!(resolved_scale(1.0, Console::XboxX, FSR, None), 1.0);
     }
 
     #[test]
     fn series_s_ngx_does_not_infer_dlaa_from_capacity_or_width_alone() {
         let output = [1280, 720];
-        for console in [Console::SeriesS, Console::UltraLight] {
+        for console in [Console::XboxS, Console::Low] {
             for render in [[1280, 704], [1264, 720], [848, 480]] {
                 let request = feature_request(console, Some((1280, 720)), output, render, output, false);
                 assert_eq!(request.quality, 2);
