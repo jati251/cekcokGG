@@ -79,7 +79,7 @@ pub struct LaunchOptions {
 impl Default for LaunchOptions {
     fn default() -> Self {
         Self {
-            console: "balanced".into(),
+            console: "xbox-s".into(),
             resolution: DEFAULT.into(),
             skip_intro: true,
             stream_budget: None,
@@ -264,9 +264,9 @@ impl Config {
                     dirty = true;
                 }
                 let normalized_console = match config.launch.console.as_str() {
-                    "low-end" | "ultra-light" => Some("low"),
-                    "pc-optimized" => Some("balanced"),
-                    "series-x" => Some("high"),
+                    "low-end" | "ultra-light" | "super-low" => Some("low"),
+                    "balanced" | "pc-optimized" | "series-s" => Some("xbox-s"),
+                    "high" | "series-x" => Some("xbox-x"),
                     _ => None,
                 };
                 if let Some(clean) = normalized_console {
@@ -296,6 +296,8 @@ impl Config {
             matches!(
                 options.console.as_str(),
                 "low"
+                    | "xbox-s"
+                    | "xbox-x"
                     | "balanced"
                     | "high"
                     | "pascal-4gb"
@@ -643,13 +645,15 @@ mod tests {
     #[test]
     fn defaults_and_validates_pc_optimized_and_auto_workers() {
         let mut config = Config::default();
-        assert_eq!(config.launch.console, "balanced");
+        assert_eq!(config.launch.console, "xbox-s");
         assert_eq!(config.launch.subrender_workers, 0);
         assert!(!config.launch.chrono_rt);
         config.validate().unwrap();
 
         for profile in [
             "low",
+            "xbox-s",
+            "xbox-x",
             "balanced",
             "high",
             "pascal-4gb",
@@ -664,7 +668,7 @@ mod tests {
             config.validate().unwrap_err().to_string(),
             "Choose a console"
         );
-        config.launch.console = "balanced".into();
+        config.launch.console = "xbox-s".into();
 
         for workers in [0, 5, 6, 7, 8] {
             config.launch.subrender_workers = workers;
@@ -686,7 +690,7 @@ mod tests {
         )
         .unwrap();
         let loaded = Config::load(dir.path()).unwrap();
-        assert_eq!(loaded.launch.console, "balanced");
+        assert_eq!(loaded.launch.console, "xbox-s");
         assert_eq!(loaded.launch.subrender_workers, 0);
 
         fs::write(

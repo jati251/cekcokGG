@@ -171,8 +171,8 @@ enum Command {
         /// Actually start the title. Without it, stop after binding.
         #[arg(long)]
         execute: bool,
-        /// The performance profile (low [experimental], balanced [default], high; plus handheld, pascal-4gb, series-s).
-        /// When omitted, follows `LARP_PROFILE` / `performance_profile` in `settings.ini` (defaulting to `balanced`).
+        /// The performance profile (low [Xbox S optimized], xbox-s [original Xbox Series S, default], xbox-x [original Xbox Series X]; plus handheld, pascal-4gb).
+        /// When omitted, follows `LARP_PROFILE` / `performance_profile` in `settings.ini` (defaulting to `xbox-s`).
         #[arg(long, value_enum)]
         console: Option<Console>,
         /// Target in MB for lowering texture and geometry category budgets,
@@ -208,10 +208,10 @@ enum Unimplemented {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum Console {
-    #[value(alias = "high")]
+    #[value(alias = "xbox-x", alias = "high")]
     SeriesX,
     SeriesS,
-    #[value(alias = "balanced")]
+    #[value(alias = "xbox-s", alias = "balanced")]
     PcOptimized,
     Handheld,
     #[value(name = "pascal-4gb")]

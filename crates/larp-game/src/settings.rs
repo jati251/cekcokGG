@@ -101,7 +101,7 @@ impl Target {
             Target::Hdr => Some("off"),
             Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity => Some("100%"),
             Target::SkipIntro => Some("off"),
-            Target::PerformanceProfile => Some("balanced"),
+            Target::PerformanceProfile => Some("xbox-s"),
         }
     }
 
@@ -421,9 +421,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "performance_profile",
         page: Page::Picture,
         label: "Performance profile",
-        about: "3-tier RAGE 9 performance preset: low (experimental lightweight), balanced (default, smooth 50-60+ FPS), or high (1:1 console visuals).",
+        about: "Profile preset: low (lightweight Xbox S), xbox-s (original Xbox Series S), or xbox-x (original Xbox Series X).",
         target: Target::PerformanceProfile,
-        choices: &[c("low", 0.0), c("balanced", 1.0), c("high", 2.0)],
+        choices: &[c("low", 0.0), c("xbox-s", 1.0), c("xbox-x", 2.0)],
         when: When::Now,
         env: Some("LARP_PROFILE"),
     },

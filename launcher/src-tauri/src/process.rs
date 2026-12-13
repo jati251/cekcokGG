@@ -470,8 +470,13 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     if launch.chrono_rt {
         child.env("LARP_CHRONO_RT", "1");
     }
-    // High profile preserves 1:1 console visuals, so never force Turbo on High.
-    let turbo_active = launch.turbo && launch.console != "high" && launch.console != "series-x";
+    // Original Xbox Series S and Xbox Series X preserve 1:1 console RAGE visuals,
+    // so never force Turbo on them; Turbo only applies to Low (Xbox S) or explicit legacy modes.
+    let turbo_active = launch.turbo
+        && !matches!(
+            launch.console.as_str(),
+            "xbox-s" | "xbox-x" | "high" | "series-x" | "series-s" | "balanced"
+        );
     child.env("LARP_TURBO", if turbo_active { "1" } else { "0" });
     if launch.subrender_workers > 0 {
         child.env(
@@ -521,7 +526,10 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         child.env("LARP_DSTORAGE_CACHE_GB", cap.to_string());
     }
 
-    if matches!(launch.console.as_str(), "low" | "balanced" | "high") {
+    if matches!(
+        launch.console.as_str(),
+        "low" | "xbox-s" | "xbox-x" | "balanced" | "high"
+    ) {
         child.env("LARP_PROFILE", &launch.console);
     }
 
@@ -1419,6 +1427,16 @@ mod tests {
         };
         assert!(config.launch.turbo);
 
+        // Default `xbox-s` preserves original Xbox Series S visuals (Turbo off).
+        let child = prepare_command(&config, &root, Kind::Play).unwrap();
+        let env: std::collections::HashMap<_, _> = child.get_envs().collect();
+        assert_eq!(
+            env[std::ffi::OsStr::new("LARP_TURBO")],
+            Some(std::ffi::OsStr::new("0"))
+        );
+
+        // `low` activates Turbo when enabled.
+        config.launch.console = "low".into();
         let child = prepare_command(&config, &root, Kind::Play).unwrap();
         let env: std::collections::HashMap<_, _> = child.get_envs().collect();
         assert_eq!(

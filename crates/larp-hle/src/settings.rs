@@ -145,8 +145,9 @@ fn parse(s: &Setting, value: &str) -> Option<Pick> {
     if s.target == Target::PerformanceProfile {
         match value.trim().to_ascii_lowercase().as_str() {
             "low" | "low-end" | "lowend" | "ultra-light" | "potato" => return Some(Some(0)),
-            "balanced" | "med" | "medium" | "pc-optimized" => return Some(Some(1)),
-            "high" | "ultra" | "series-x" => return Some(Some(2)),
+            "xbox-s" | "xbox-series-s" | "series-s" | "balanced" | "med" | "medium"
+            | "pc-optimized" => return Some(Some(1)),
+            "xbox-x" | "xbox-series-x" | "series-x" | "high" | "ultra" => return Some(Some(2)),
             _ => {}
         }
     }
@@ -241,8 +242,9 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         }
         Target::PerformanceProfile => match text.trim().to_ascii_lowercase().as_str() {
             "0" | "low" | "low-end" | "lowend" | "ultra-light" | "potato" => Some(0.0),
-            "1" | "balanced" | "med" | "medium" | "pc-optimized" => Some(1.0),
-            "2" | "high" | "ultra" | "series-x" => Some(2.0),
+            "1" | "xbox-s" | "xbox-series-s" | "series-s" | "balanced" | "med" | "medium"
+            | "pc-optimized" => Some(1.0),
+            "2" | "xbox-x" | "xbox-series-x" | "series-x" | "high" | "ultra" => Some(2.0),
             _ => None,
         },
         Target::DisplayMode => match text.trim().to_ascii_lowercase().as_str() {
@@ -611,122 +613,15 @@ const ULTRA_LIGHT_SOFT_DEFAULTS: &[(&str, &str)] = &[
     ("tex_lod_scale_slod4", "16"),
 ];
 
-/// Balanced soft defaults (`performance_profile = balanced` -> `Console::PcOptimized`):
-/// smooth 60+ FPS with crisp medium visuals, balanced upscaler, and 75% world density.
-const BALANCED_SOFT_DEFAULTS: &[(&str, &str)] = &[
-    ("upscaler_mode", "balanced"),
-    ("upscaler_sharpening", "0.4"),
-    ("async_compute_enabled", "on"),
-    ("vrs_enabled", "on"),
-    ("draw_scale", "85%"),
-    ("lod_scale", "0.75"),
-    ("grass_lod", "0.5"),
-    ("small_cull_threshold", "2"),
-    ("crowd_density", "75%"),
-    ("traffic_density", "75%"),
-    ("lighting_quality", "medium"),
-    ("global_illumination_quality", "medium"),
-    ("reflection_quality", "medium"),
-    ("volumetrics_quality", "low"),
-    ("volumetrics_lighting_quality", "low"),
-    ("volumetrics_raymarch_quality", "low"),
-    ("volumetrics_raymarch_resolution_unclamped", "off"),
-    ("directional_shadow_quality", "medium"),
-    ("shadow_soft_shadows", "medium"),
-    ("shadow_grass_shadows", "low"),
-    ("shadow_long_shadows", "off"),
-    ("subsurface_scatter_quality", "medium"),
-    ("hair_quality", "low"),
-    ("terrain_quality", "medium"),
-    ("deepsurface_quality", "medium"),
-    ("particle_quality", "medium"),
-    ("particle_lighting_quality", "low"),
-    ("physics_quality", "medium"),
-    ("tree_quality", "medium"),
-    ("tree_tessellation_enabled", "off"),
-    ("rt_directional_shadows", "low"),
-    ("rt_local_shadows", "low"),
-    ("rt_lod_light_shadows", "off"),
-    ("rt_dynamic_shadows", "on"),
-    ("bvh_quality", "low"),
-    ("motion_blur", "off"),
-    ("sharpen_enabled", "off"),
-    ("map_msaa", "off"),
-    ("lens_flares_screen_res_div_exponent", "2"),
-    ("local_shadow_quality", "medium"),
-    ("shadow_alpha_shadow_quality", "medium"),
-    ("water_quality", "medium"),
-    ("water_refraction_quality", "low"),
-    ("water_reflection_res_x", "512"),
-    ("water_reflection_res_y", "256"),
-    ("water_simulation_quality", "medium"),
-    ("water_surface_wave_sim_quality", "medium"),
-    ("damage_models_enabled", "on"),
-    ("decoration_resolution_shift", "1"),
-    ("vehicle_lod_bias", "0"),
-    ("tex_lod_scale_slod1", "3"),
-    ("tex_lod_scale_slod2", "6"),
-    ("tex_lod_scale_slod3", "12"),
-    ("tex_lod_scale_slod4", "24"),
-];
+/// Xbox Series S soft defaults (`performance_profile = xbox-s` -> `Console::PcOptimized`):
+/// 100% original Xbox Series S RAGE 9 defaults (zero RAGE graphics overrides;
+/// keeps all PC engine/GPU/DXIL/Zero-GS/RT layer optimizations).
+const XBOX_S_SOFT_DEFAULTS: &[(&str, &str)] = &[];
 
-/// High-fidelity soft defaults (`performance_profile = high` / Series X in
-/// `settings.ini` or F10 Picture tab): full Xbox Series X visual fidelity.
-const HIGH_SOFT_DEFAULTS: &[(&str, &str)] = &[
-    ("upscaler_mode", "quality"),
-    ("upscaler_sharpening", "0.2"),
-    ("async_compute_enabled", "on"),
-    ("vrs_enabled", "on"),
-    ("draw_scale", "100%"),
-    ("lod_scale", "1"),
-    ("grass_lod", "1"),
-    ("crowd_density", "100%"),
-    ("traffic_density", "100%"),
-    ("lighting_quality", "high"),
-    ("global_illumination_quality", "high"),
-    ("reflection_quality", "high"),
-    ("volumetrics_quality", "high"),
-    ("volumetrics_lighting_quality", "high"),
-    ("volumetrics_raymarch_quality", "high"),
-    ("directional_shadow_quality", "high"),
-    ("shadow_soft_shadows", "high"),
-    ("shadow_grass_shadows", "high"),
-    ("shadow_long_shadows", "on"),
-    ("subsurface_scatter_quality", "high"),
-    ("pom_quality", "high"),
-    ("mirror_quality", "high"),
-    ("hair_quality", "high"),
-    ("hair_simulation_quality", "high"),
-    ("terrain_quality", "high"),
-    ("tree_quality", "high"),
-    ("tessellation", "high"),
-    ("tree_tessellation_enabled", "on"),
-    ("water_tessellation_quality", "high"),
-    ("water_lighting_quality", "high"),
-    ("water_refraction_quality", "high"),
-    ("water_reflection_ssr", "on"),
-    ("water_reflection_res_x", "1024"),
-    ("water_reflection_res_y", "512"),
-    ("deepsurface_quality", "high"),
-    ("particle_quality", "high"),
-    ("particle_lighting_quality", "high"),
-    ("physics_quality", "high"),
-    ("sharpen_enabled", "on"),
-    ("map_msaa", "on"),
-    ("lens_flares_screen_res_div_exponent", "1"),
-    ("rt_directional_shadows", "high"),
-    ("rt_local_shadows", "high"),
-    ("rt_dynamic_shadows", "on"),
-    ("bvh_quality", "high"),
-    ("local_shadow_quality", "high"),
-    ("shadow_alpha_shadow_quality", "high"),
-    ("water_quality", "high"),
-    ("water_simulation_quality", "high"),
-    ("water_surface_wave_sim_quality", "high"),
-    ("damage_models_enabled", "on"),
-    ("decoration_resolution_shift", "0"),
-    ("vehicle_lod_bias", "0"),
-];
+/// Xbox Series X soft defaults (`performance_profile = xbox-x` -> `Console::SeriesX`):
+/// 100% original Xbox Series X RAGE 9 defaults (zero RAGE graphics overrides;
+/// keeps all PC engine/GPU/DXIL/Zero-GS/RT layer optimizations).
+const XBOX_X_SOFT_DEFAULTS: &[(&str, &str)] = &[];
 
 /// Keys actively taking effect from each soft-default layer (not overridden by
 /// an explicit `settings.ini` choice or `LARP_*` environment variable).
@@ -756,15 +651,15 @@ fn pc_opt_rage_tuning_enabled(env_val: Option<&str>) -> bool {
 fn apply_profile_live(s: &mut State, profile_choice: usize) -> usize {
     let profile_name = match profile_choice {
         0 => "low",
-        2 => "high",
-        _ => "balanced",
+        2 => "xbox-x",
+        _ => "xbox-s",
     };
     let mut touched = std::collections::HashSet::new();
     for &(key, _) in PC_OPT_SOFT_DEFAULTS
         .iter()
         .chain(ULTRA_LIGHT_SOFT_DEFAULTS.iter())
-        .chain(BALANCED_SOFT_DEFAULTS.iter())
-        .chain(HIGH_SOFT_DEFAULTS.iter())
+        .chain(XBOX_S_SOFT_DEFAULTS.iter())
+        .chain(XBOX_X_SOFT_DEFAULTS.iter())
     {
         touched.insert(key);
     }
@@ -789,11 +684,10 @@ fn apply_profile_live(s: &mut State, profile_choice: usize) -> usize {
             apply_table(ULTRA_LIGHT_SOFT_DEFAULTS);
         }
         2 => {
-            apply_table(HIGH_SOFT_DEFAULTS);
+            apply_table(XBOX_X_SOFT_DEFAULTS);
         }
         _ => {
-            apply_table(PC_OPT_SOFT_DEFAULTS);
-            apply_table(BALANCED_SOFT_DEFAULTS);
+            apply_table(XBOX_S_SOFT_DEFAULTS);
         }
     }
     let mut queued = 0usize;
@@ -873,7 +767,7 @@ fn apply_soft_defaults(
             }
         }
     };
-    if profile_choice != Some(2)
+    if !matches!(profile_choice, Some(1) | Some(2))
         && (pc_optimized || turbo || handheld || ultra_light || pascal_4gb)
         && rage_tuning
     {
@@ -881,17 +775,16 @@ fn apply_soft_defaults(
     }
     match profile_choice {
         Some(0) => {
-            // Low (Experimental): clean self-contained table matching `apply_profile_live(s, 0)` 1:1
-            // (no legacy RT_LITE / TURBO layer pollution).
+            // Low (Xbox S): clean self-contained lightweight preset matching `apply_profile_live(s, 0)` 1:1.
             apply_layer(ULTRA_LIGHT_SOFT_DEFAULTS, &mut ultra_light_applied);
         }
         Some(1) => {
-            // Balanced (default): proven smooth 50-60+ FPS with crisp medium visuals.
-            apply_layer(BALANCED_SOFT_DEFAULTS, &mut ultra_light_applied);
+            // Xbox Series S (default): 100% original Xbox Series S RAGE 9 defaults.
+            apply_layer(XBOX_S_SOFT_DEFAULTS, &mut ultra_light_applied);
         }
         Some(2) => {
-            // High: 1:1 Xbox Series X visual fidelity.
-            apply_layer(HIGH_SOFT_DEFAULTS, &mut ultra_light_applied);
+            // Xbox Series X: 100% original Xbox Series X RAGE 9 defaults.
+            apply_layer(XBOX_X_SOFT_DEFAULTS, &mut ultra_light_applied);
         }
         _ => {
             // Legacy console layer flags (when no explicit `performance_profile` is set):
@@ -1091,20 +984,20 @@ pub fn load(path: PathBuf) {
     let handheld = larp_gpu::console::is_handheld();
     let pascal_4gb = larp_gpu::console::is_pascal_4gb();
     let ultra_light = larp_gpu::console::is_ultra_light() && !pascal_4gb;
-    let pc_opt = larp_gpu::console::is_pc_optimized() || handheld || ultra_light || pascal_4gb;
+    let explicit_turbo = larp_gpu::console::parse_turbo_env(
+        std::env::var("LARP_TURBO").ok().as_deref(),
+    );
+    let explicit_rt_lite = larp_gpu::console::parse_turbo_env(
+        std::env::var("LARP_RT_LITE").ok().as_deref(),
+    );
+    // Original Xbox Series S (`Console::PcOptimized`) and Xbox Series X (`Console::SeriesX`)
+    // keep 100% original console RAGE 9 defaults (zero RAGE graphics overrides) unless
+    // the user explicitly opts into Low (Xbox S) or `LARP_TURBO=1`.
+    let pc_opt = handheld || ultra_light || pascal_4gb || explicit_turbo == Some(true);
     let rage_tuning_env = std::env::var("LARP_PC_OPT_RAGE_TUNING").ok();
     let rage_tuning = pc_opt_rage_tuning_enabled(rage_tuning_env.as_deref());
-    let turbo = larp_gpu::console::is_turbo()
-        || ((handheld || ultra_light || pascal_4gb)
-            && larp_gpu::console::parse_turbo_env(
-                std::env::var("LARP_TURBO").ok().as_deref(),
-            ) != Some(false));
-    let rt_lite = larp_gpu::rt::is_rt_lite()
-        || (handheld
-            && larp_gpu::rt::resolve_rt_lite(
-                std::env::var("LARP_RT_LITE").ok().as_deref(),
-                turbo,
-            ));
+    let turbo = explicit_turbo.unwrap_or(handheld || pascal_4gb);
+    let rt_lite = explicit_rt_lite.unwrap_or(handheld);
     let (opts, applied) = build_opts_full(
         &file,
         &path,
@@ -2182,8 +2075,8 @@ mod tests {
             .chain(TURBO_SOFT_DEFAULTS.iter())
             .chain(HANDHELD_SOFT_DEFAULTS.iter())
             .chain(ULTRA_LIGHT_SOFT_DEFAULTS.iter())
-            .chain(BALANCED_SOFT_DEFAULTS.iter())
-            .chain(HIGH_SOFT_DEFAULTS.iter())
+            .chain(XBOX_S_SOFT_DEFAULTS.iter())
+            .chain(XBOX_X_SOFT_DEFAULTS.iter())
             .chain(PASCAL_4GB_SOFT_DEFAULTS.iter())
         {
             let def = SETTINGS
@@ -2726,8 +2619,8 @@ shadow_long_shadows = on
     }
 
     #[test]
-    fn performance_profile_switches_between_low_balanced_and_high() {
-        // Both `low` and legacy `low-end` resolve to Low (Experimental).
+    fn performance_profile_switches_between_low_xbox_s_and_xbox_x() {
+        // Both `low` and legacy `low-end` resolve to Low (Xbox S).
         for low_ini in ["performance_profile = low\n", "performance_profile = low-end\n"] {
             let low = file::File::parse(low_ini);
             let (opts_low, _) = build_opts_full(&low, Path::new("settings.ini"), |_| None, true, true, true, true, false, true, false);
@@ -2736,6 +2629,9 @@ shadow_long_shadows = on
             assert_eq!(opt_by_key(&opts_low, "crowd_density").written(), Some(0.5));
             assert_eq!(opt_by_key(&opts_low, "vrs_enabled").written(), Some(1.0));
             assert_eq!(opt_by_key(&opts_low, "global_illumination_quality").written(), Some(1.0));
+            assert_eq!(opt_by_key(&opts_low, "bvh_quality").written(), Some(0.0));
+            assert_eq!(opt_by_key(&opts_low, "rt_directional_shadows").written(), Some(0.0));
+            assert_eq!(opt_by_key(&opts_low, "rt_local_shadows").written(), Some(0.0));
             assert_eq!(opt_by_key(&opts_low, "ssro_sample_count").written(), Some(4.0));
             assert_eq!(opt_by_key(&opts_low, "upscaler_sharpening").written(), Some(0.3));
             assert_eq!(opt_by_key(&opts_low, "local_shadow_quality").written(), Some(1.0));
@@ -2746,28 +2642,29 @@ shadow_long_shadows = on
             assert_eq!(opt_by_key(&opts_low, "rt_dynamic_shadows").written(), Some(1.0));
         }
 
-        let bal = file::File::parse("performance_profile = balanced\n");
-        let (opts_bal, _) = build_opts_full(&bal, Path::new("settings.ini"), |_| None, true, true, true, true, false, true, false);
-        assert_eq!(opt_by_key(&opts_bal, "draw_scale").written(), Some(0.85));
-        assert_eq!(opt_by_key(&opts_bal, "crowd_density").written(), Some(0.75));
-        assert_eq!(opt_by_key(&opts_bal, "upscaler_sharpening").written(), Some(0.4));
-        assert_eq!(opt_by_key(&opts_bal, "local_shadow_quality").written(), Some(1.0));
-        assert_eq!(opt_by_key(&opts_bal, "water_simulation_quality").written(), Some(1.0));
-        assert_eq!(opt_by_key(&opts_bal, "damage_models_enabled").written(), Some(1.0));
-        assert_eq!(opt_by_key(&opts_bal, "decoration_resolution_shift").written(), Some(1.0));
+        // `xbox-s` (and legacy `balanced`) use 100% original Xbox Series S defaults (zero RAGE overrides).
+        for xs_ini in ["performance_profile = xbox-s\n", "performance_profile = balanced\n"] {
+            let xs = file::File::parse(xs_ini);
+            let (opts_xs, applied_xs) = build_opts_full(&xs, Path::new("settings.ini"), |_| None, true, true, true, true, false, true, false);
+            assert!(applied_xs.pc_opt.is_empty());
+            assert!(applied_xs.ultra_light.is_empty());
+            assert_eq!(opt_by_key(&opts_xs, "draw_scale").written(), None);
+            assert_eq!(opt_by_key(&opts_xs, "crowd_density").written(), None);
+            assert_eq!(opt_by_key(&opts_xs, "global_illumination_quality").written(), None);
+            assert_eq!(opt_by_key(&opts_xs, "bvh_quality").written(), None);
+        }
 
-        let high = file::File::parse("performance_profile = high\n");
-        let (opts_high, _) = build_opts_full(&high, Path::new("settings.ini"), |_| None, true, true, true, true, false, true, false);
-        assert_eq!(opt_by_key(&opts_high, "draw_scale").written(), Some(1.0));
-        assert_eq!(opt_by_key(&opts_high, "crowd_density").written(), Some(1.0));
-        assert_eq!(opt_by_key(&opts_high, "global_illumination_quality").written(), Some(2.0));
-        assert_eq!(opt_by_key(&opts_high, "upscaler_mode").written(), Some(2.0 / 3.0));
-        assert_eq!(opt_by_key(&opts_high, "upscaler_sharpening").written(), Some(0.2));
-        assert_eq!(opt_by_key(&opts_high, "local_shadow_quality").written(), Some(2.0));
-        assert_eq!(opt_by_key(&opts_high, "water_simulation_quality").written(), Some(2.0));
-        assert_eq!(opt_by_key(&opts_high, "damage_models_enabled").written(), Some(1.0));
-        assert_eq!(opt_by_key(&opts_high, "decoration_resolution_shift").written(), Some(0.0));
-        assert_eq!(opt_by_key(&opts_high, "vehicle_lod_bias").written(), Some(0.0));
+        // `xbox-x` (and legacy `high`) use 100% original Xbox Series X defaults (zero RAGE overrides).
+        for xx_ini in ["performance_profile = xbox-x\n", "performance_profile = high\n"] {
+            let xx = file::File::parse(xx_ini);
+            let (opts_xx, applied_xx) = build_opts_full(&xx, Path::new("settings.ini"), |_| None, true, true, true, true, false, true, false);
+            assert!(applied_xx.pc_opt.is_empty());
+            assert!(applied_xx.ultra_light.is_empty());
+            assert_eq!(opt_by_key(&opts_xx, "draw_scale").written(), None);
+            assert_eq!(opt_by_key(&opts_xx, "crowd_density").written(), None);
+            assert_eq!(opt_by_key(&opts_xx, "global_illumination_quality").written(), None);
+            assert_eq!(opt_by_key(&opts_xx, "bvh_quality").written(), None);
+        }
     }
 
     #[test]
@@ -2794,14 +2691,22 @@ shadow_long_shadows = on
         assert_eq!(gi_low.queued, Some(None));
         assert_eq!(gi_low.soft_default.map(|i| gi_low.def.choices[i].text), Some("medium"));
 
-        // Switch live to High (2): restores high soft defaults cleanly.
+        // Switch live to Xbox Series S (1) or Xbox Series X (2): clears soft defaults to restore original console values.
         QUEUED.store(false, Ordering::Release);
-        let n_high = apply_profile_live(&mut st, 2);
-        assert!(n_high > 0);
+        let n_xs = apply_profile_live(&mut st, 1);
+        assert!(n_xs > 0);
         assert!(QUEUED.load(Ordering::Acquire));
-        let gi_high = opt_by_key(&st.opts, "global_illumination_quality");
-        assert_eq!(gi_high.queued, Some(None));
-        assert_eq!(gi_high.soft_default.map(|i| gi_high.def.choices[i].text), Some("high"));
+        let gi_xs = opt_by_key(&st.opts, "global_illumination_quality");
+        assert_eq!(gi_xs.queued, Some(None));
+        assert_eq!(gi_xs.soft_default, None);
+
+        QUEUED.store(false, Ordering::Release);
+        let n_xx = apply_profile_live(&mut st, 2);
+        assert!(n_xx > 0);
+        assert!(QUEUED.load(Ordering::Acquire));
+        let gi_xx = opt_by_key(&st.opts, "global_illumination_quality");
+        assert_eq!(gi_xx.queued, Some(None));
+        assert_eq!(gi_xx.soft_default, None);
         QUEUED.store(false, Ordering::Release);
     }
 

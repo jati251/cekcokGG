@@ -11,7 +11,7 @@ export function recommendedPreset(hardware: Hardware | undefined): { console: st
   const isUma = Boolean(hardware.isUma) || (vramGb < 2 && sharedGb >= 2) || (vramGb > 0 && vramGb < 4 && isIntel)
   if (isUma || (vramGb > 0 && vramGb <= 4.5)) return { console: 'low', texture: '2 levels down' }
   if (vramGb <= 0) return null
-  if (vramGb < 11) return { console: 'balanced', texture: 'default' }
+  if (vramGb < 11) return { console: 'xbox-s', texture: 'default' }
   return null
 }
 

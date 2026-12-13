@@ -70,7 +70,7 @@ pub fn recommended_preset(vram_gb: f64) -> Option<(&'static str, &'static str)> 
     } else if vram_gb < 4.0 {
         Some(("low", "2 levels down"))
     } else if vram_gb < 11.0 {
-        Some(("balanced", "default"))
+        Some(("xbox-s", "default"))
     } else {
         None
     }
@@ -437,17 +437,17 @@ fn check_preset(facts: &Facts, console: &str, texture: &str) -> Option<Check> {
         format!("{:.0} GB", facts.vram_gb)
     };
     let wanted = if want_console == "low" {
-        "Low (1080p + Texture Detail −2 levels for < 4 GB VRAM / UMA)".to_owned()
-    } else if want_console == "balanced" {
+        "Low (Xbox S) (lightweight Xbox Series S + Texture Detail −2 levels for < 4 GB VRAM / UMA)".to_owned()
+    } else if want_console == "xbox-s" {
         if facts.vram_gb < 7.0 {
-            "Balanced (1080p + adaptive CPU/VRAM shield + automatic texture relief under pressure, keeping original textures sharp). Tip: on 6 GB GPUs (RTX 2060 / 3050 6 GB), enabling Hybrid RT Lite in Graphics settings saves an extra 300–600 MB VRAM and +15–35% FPS while keeping authentic RTGI".to_owned()
+            "Xbox Series S (original Series S defaults + adaptive PC CPU/VRAM shield). Tip: on 6 GB GPUs (RTX 2060 / 3050 6 GB), enabling Hybrid RT Lite in Graphics settings saves an extra 300–600 MB VRAM and +15–35% FPS while keeping authentic RTGI".to_owned()
         } else {
-            "Balanced (1080p + adaptive CPU/VRAM shield + automatic texture relief under pressure, keeping original textures sharp)".to_owned()
+            "Xbox Series S (original Series S defaults + adaptive PC CPU/VRAM shield)".to_owned()
         }
     } else if want_texture == "default" {
-        "Balanced".to_owned()
+        "Xbox Series S".to_owned()
     } else {
-        "Balanced and Texture Detail −2 levels (fixes textures staying black or blurry on 6 GB cards)".to_owned()
+        "Xbox Series S and Texture Detail −2 levels (fixes textures staying black or blurry on 6 GB cards)".to_owned()
     };
     Some(if ok {
         Check::new("preset", title, Status::Ok, format!("Matches the recommendation for {mem_label}: {wanted}."))
@@ -930,23 +930,23 @@ mod tests {
     #[test]
     fn presets_follow_vram() {
         assert_eq!(recommended_preset(0.125), Some(("low", "2 levels down")));
-        assert_eq!(recommended_preset(5.9), Some(("balanced", "default")));
-        assert_eq!(recommended_preset(8.0), Some(("balanced", "default")));
-        assert_eq!(recommended_preset(10.0), Some(("balanced", "default")));
+        assert_eq!(recommended_preset(5.9), Some(("xbox-s", "default")));
+        assert_eq!(recommended_preset(8.0), Some(("xbox-s", "default")));
+        assert_eq!(recommended_preset(10.0), Some(("xbox-s", "default")));
         assert_eq!(recommended_preset(12.0), None);
         assert_eq!(recommended_preset(0.0), None);
 
         let facts_8gb = Facts { vram_gb: 8.0, ..Default::default() };
-        let ok = check_preset(&facts_8gb, "balanced", "default").unwrap();
+        let ok = check_preset(&facts_8gb, "xbox-s", "default").unwrap();
         assert_eq!(ok.status, Status::Ok);
-        assert!(ok.detail.contains("Balanced"));
+        assert!(ok.detail.contains("Xbox Series S"));
         assert!(!ok.detail.contains("RT Lite"));
-        let warn = check_preset(&facts_8gb, "high", "default").unwrap();
+        let warn = check_preset(&facts_8gb, "xbox-x", "default").unwrap();
         assert_eq!(warn.status, Status::Warn);
         assert_eq!(warn.fix, Some("Apply recommended"));
 
         let facts_6gb = Facts { vram_gb: 6.0, ..Default::default() };
-        let check_6gb = check_preset(&facts_6gb, "balanced", "default").unwrap();
+        let check_6gb = check_preset(&facts_6gb, "xbox-s", "default").unwrap();
         assert_eq!(check_6gb.status, Status::Ok);
         assert!(check_6gb.detail.contains("RT Lite"));
         assert!(check_6gb.detail.contains("300–600 MB VRAM"));
@@ -971,7 +971,7 @@ mod tests {
         assert!(gpu_check.detail.contains("XeSS-FG 2×"), "{}", gpu_check.detail);
         assert!(gpu_check.detail.contains("XeLL"), "{}", gpu_check.detail);
 
-        let warn = check_preset(&claw, "balanced", "default").unwrap();
+        let warn = check_preset(&claw, "xbox-s", "default").unwrap();
         assert_eq!(warn.status, Status::Warn);
         assert_eq!(warn.fix, Some("Apply recommended"));
         assert!(warn.detail.contains("16 GB UMA"), "{}", warn.detail);

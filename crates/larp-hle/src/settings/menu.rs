@@ -713,10 +713,10 @@ fn active_profile_header() -> (String, String) {
     let profile = match larp_gpu::console::current() {
         larp_gpu::console::Console::UltraLight
         | larp_gpu::console::Console::Handheld
-        | larp_gpu::console::Console::Pascal4Gb => "Low (Exp)",
+        | larp_gpu::console::Console::Pascal4Gb => "Low (Xbox S)",
         larp_gpu::console::Console::PcOptimized
-        | larp_gpu::console::Console::SeriesS => "Balanced",
-        larp_gpu::console::Console::SeriesX => "High",
+        | larp_gpu::console::Console::SeriesS => "Xbox Series S",
+        larp_gpu::console::Console::SeriesX => "Xbox Series X",
     };
     let mut flags: Vec<&str> = Vec::new();
     if larp_gpu::console::is_pascal_4gb() {

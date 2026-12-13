@@ -38,12 +38,12 @@ impl Console {
 
     pub const fn name(self) -> &'static str {
         match self {
-            Console::SeriesX => "High",
-            Console::SeriesS => "Balanced",
-            Console::PcOptimized => "Balanced",
-            Console::Handheld => "Low",
-            Console::Pascal4Gb => "Low",
-            Console::UltraLight => "Low (Experimental)",
+            Console::SeriesX => "Xbox Series X",
+            Console::SeriesS => "Xbox Series S",
+            Console::PcOptimized => "Xbox Series S",
+            Console::Handheld => "Low (Xbox S)",
+            Console::Pascal4Gb => "Low (Xbox S)",
+            Console::UltraLight => "Low (Xbox S)",
         }
     }
 

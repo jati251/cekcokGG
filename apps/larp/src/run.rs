@@ -621,8 +621,10 @@ fn install_prompts(image: &larp_loader::LoadedImage, hash: &str) {
 
 fn parse_profile_to_console(raw: &str) -> Option<larp_hle::console::Console> {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "2" | "high" | "ultra" | "series-x" => Some(larp_hle::console::Console::SeriesX),
-        "1" | "balanced" | "med" | "medium" | "pc-optimized" => {
+        "2" | "xbox-x" | "xbox-series-x" | "series-x" | "high" | "ultra" => {
+            Some(larp_hle::console::Console::SeriesX)
+        }
+        "1" | "xbox-s" | "xbox-series-s" | "balanced" | "med" | "medium" | "pc-optimized" => {
             Some(larp_hle::console::Console::PcOptimized)
         }
         "0" | "low" | "low-end" | "lowend" | "ultra-light" | "potato" => {

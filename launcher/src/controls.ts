@@ -75,12 +75,12 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'console',
     label: 'Performance Profile',
     description:
-      'Low (Experimental): lightweight RAGE 9 cuts (50% upscale, 50% crowd/traffic, 0.65x tree imposters, 32-tri BVH filter) on the clean Balanced foundation. Balanced (Default): smooth 50-60+ FPS with crisp visuals. High: 1:1 console visuals.',
+      'Low (Xbox S): lightweight Xbox Series S RAGE cuts (50% upscale, 50% crowd/traffic, 0.65x tree imposters, low BVH/RT shadows) for constrained GPUs. Xbox Series S (Default): 100% original Xbox Series S defaults with PC engine optimizations. Xbox Series X: 100% original Xbox Series X defaults.',
     control: 'select',
     choices: [
-      ['low', 'Low (Experimental)'],
-      ['balanced', 'Balanced (Default)'],
-      ['high', 'High'],
+      ['low', 'Low (Xbox S)'],
+      ['xbox-s', 'Xbox Series S (Default)'],
+      ['xbox-x', 'Xbox Series X'],
     ],
   },
   {

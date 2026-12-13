@@ -108,6 +108,19 @@ pub(crate) fn second(busy_percent: f64, copied_mb: f64) {
     COPIED.store((copied_mb as f32).to_bits(), Ordering::Relaxed);
 }
 
+/// Returns the current performance overlay size (`Off`, `Simple`, or `Full`).
+pub fn current_size() -> Size {
+    Size::of(toggles())
+}
+
+/// Steps the performance sampler for the standalone UI previewer and publishes
+/// its panel to the corner slot without needing a D3D12 host.
+pub fn preview_tick(busy_percent: f64, copied_mb: f64) {
+    second(busy_percent, copied_mb);
+    presented();
+    sampler::preview_frame();
+}
+
 /// CPU use over the last second or more: this process's and the whole PC's,
 /// in percent of all the PC's logical processors, and the busiest thread of
 /// this process, in percent of one processor (near 100% that thread is what
@@ -556,6 +569,46 @@ mod sampler {
         }
     }
 
+    /// Samples a frame and publishes the corner panel directly without needing
+    /// a D3D12 host (used by the standalone UI previewer).
+    pub(super) fn preview_frame() {
+        if Size::of(toggles()) == Size::Off {
+            return;
+        }
+        let mut held = lock();
+        let t = TOGGLES.load(Ordering::Acquire);
+        if Size::of(t) == Size::Off {
+            return;
+        }
+        let now = Instant::now();
+        if held.as_ref().is_none_or(|s| s.toggles != t) {
+            *held = Some(Sampler::new(t, now));
+        }
+        let s = held.as_mut().expect("made above");
+        if s.refreshed.is_some() {
+            let ms = now.duration_since(s.last).as_secs_f32() * 1000.0;
+            s.times.push_back(ms);
+            if s.times.len() > GRAPH {
+                s.times.pop_front();
+            }
+            s.minute.push_back(ms);
+            s.minute_ms += ms;
+            while s.minute.len() > 1 && s.minute_ms - s.minute[0] >= LOWS_OVER_MS {
+                s.minute_ms -= s.minute.pop_front().unwrap_or(0.0);
+            }
+        }
+        s.last = now;
+        if s.refreshed.is_some_and(|at| now.duration_since(at) < REFRESH) {
+            return;
+        }
+        s.refreshed = Some(now);
+        s.presents.push_back((now, PRESENTS.load(Ordering::Relaxed)));
+        if s.presents.len() > PRESENT_SAMPLES {
+            s.presents.pop_front();
+        }
+        super::super::show_in_corner(s.panel());
+    }
+
     fn span(column: u16, text: impl Into<String>, tone: Tone) -> Span {
         Span {
             column,
@@ -584,8 +637,8 @@ mod sampler {
             | crate::console::Console::Handheld
             | crate::console::Console::Pascal4Gb => "cekcokGG · Low",
             crate::console::Console::PcOptimized
-            | crate::console::Console::SeriesS => "cekcokGG · Balanced",
-            crate::console::Console::SeriesX => "cekcokGG · High",
+            | crate::console::Console::SeriesS => "cekcokGG · Xbox S",
+            crate::console::Console::SeriesX => "cekcokGG · Xbox X",
         }
     }
 
@@ -914,9 +967,9 @@ mod sampler {
         assert_eq!(profile_header(Console::Handheld), "cekcokGG · Low");
         assert_eq!(profile_header(Console::Pascal4Gb), "cekcokGG · Low");
         assert_eq!(profile_header(Console::UltraLight), "cekcokGG · Low");
-        assert_eq!(profile_header(Console::PcOptimized), "cekcokGG · Balanced");
-        assert_eq!(profile_header(Console::SeriesS), "cekcokGG · Balanced");
-        assert_eq!(profile_header(Console::SeriesX), "cekcokGG · High");
+        assert_eq!(profile_header(Console::PcOptimized), "cekcokGG · Xbox S");
+        assert_eq!(profile_header(Console::SeriesS), "cekcokGG · Xbox S");
+        assert_eq!(profile_header(Console::SeriesX), "cekcokGG · Xbox X");
         assert_eq!(header_badge(true, true, true, Some("VRS++")).0, "VRS++·CR");
         assert_eq!(header_badge(true, true, true, Some("VRS+")).0, "VRS+·CR");
         assert_eq!(header_badge(true, true, true, Some("VRS")).0, "VRS·CR");

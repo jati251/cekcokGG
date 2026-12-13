@@ -355,8 +355,8 @@ function refineFailureNotice(raw: string): { text: string; actions: NoticeAction
     if (mode === 'native' || mode === 'ultra quality' || mode === 'quality') {
       tips.push('lower Upscaler Mode to Balanced or Performance')
     }
-    if (config.launch.console === 'high' || config.launch.console === 'series-x') {
-      tips.push('try Balanced or Low profile to cut VRAM usage')
+    if (config.launch.console === 'xbox-x' || config.launch.console === 'high' || config.launch.console === 'series-x') {
+      tips.push('try Xbox Series S or Low (Xbox S) profile to cut VRAM usage')
     }
     if (!config.launch.rtLite) {
       tips.push('enable Hybrid RT Lite in Graphics settings (−300–600 MB VRAM)')
@@ -787,14 +787,14 @@ function renderSegmentedHtml(
 
 function defaultResolutionLabel(): string {
   if (config.launch.console === 'low') {
-    return t('Default ({0} · {1})', '1920×1080', 'Low')
+    return t('Default ({0} · {1})', '1920×1080', 'Low (Xbox S)')
   }
-  if (config.launch.console === 'balanced') {
-    return t('Default ({0} · {1})', '1920×1080', 'Balanced')
+  if (config.launch.console === 'xbox-s' || config.launch.console === 'balanced') {
+    return t('Default ({0} · {1})', '1920×1080', 'Xbox Series S')
   }
   return isSeriesS()
-    ? t('Default ({0} · {1})', '1920×1080', 'Balanced')
-    : t('Default ({0} · {1})', '3840×2160', 'High')
+    ? t('Default ({0} · {1})', '1920×1080', 'Xbox Series S')
+    : t('Default ({0} · {1})', '3840×2160', 'Xbox Series X')
 }
 
 function renderResolutionSelectHtml(id: string): string {
@@ -814,9 +814,13 @@ function renderResolutionSelectHtml(id: string): string {
     </div>`
 }
 
-/** The game asserts at a native render size on Series S guest 0x60 (Low / Balanced), so Native / DLAA is High (Series X) only. */
+/** The game asserts at a native render size on Series S guest 0x60 (Low / Xbox Series S), so Native / DLAA is Xbox Series X only. */
 function isSeriesS(): boolean {
-  return config.launch.console !== 'high' && config.launch.console !== 'series-x'
+  return (
+    config.launch.console !== 'xbox-x' &&
+    config.launch.console !== 'high' &&
+    config.launch.console !== 'series-x'
+  )
 }
 
 /** A setting's choices as this console can take them. */
@@ -1092,10 +1096,10 @@ function renderQuickGraphicsInner(): string {
       ${row(
         'Profile',
         config.launch.console === 'low'
-          ? 'Low (Experimental): lighter RAGE settings for higher FPS on constrained GPUs.'
-          : config.launch.console === 'high'
-            ? 'High: 1:1 console visual fidelity (4K target, full RAGE quality).'
-            : 'Balanced: recommended 1080p default with adaptive CPU/VRAM shield and crisp visuals.',
+          ? 'Low (Xbox S): lightweight Xbox Series S RAGE cuts for higher FPS on constrained GPUs.'
+          : config.launch.console === 'xbox-x' || config.launch.console === 'high'
+            ? 'Xbox Series X: 100% original Xbox Series X default graphics (4K target).'
+            : 'Xbox Series S: 100% original Xbox Series S default graphics with PC engine optimizations.',
         renderConsoleSelectHtml('quick-console'),
       )}
       ${row(t('Resolution'), t('Size of the game window.'), renderResolutionSelectHtml('quick-resolution'))}
@@ -2544,7 +2548,11 @@ async function applySetupFix(id: string): Promise<boolean> {
         if (config.launch.console !== preset.console) {
           config.launch.console = preset.console
           const profileLabel =
-            preset.console === 'low' ? 'Low' : preset.console === 'high' ? 'High' : 'Balanced'
+            preset.console === 'low'
+              ? 'Low (Xbox S)'
+              : preset.console === 'xbox-x' || preset.console === 'high'
+                ? 'Xbox Series X'
+                : 'Xbox Series S'
           await saveConfig(`Console: ${profileLabel}`)
         }
         dropNativeOnSeriesS()
