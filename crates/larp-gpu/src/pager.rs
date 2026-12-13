@@ -706,9 +706,9 @@ fn keep_pages() -> u32 {
         let mb = arena_keep_mb_for(
             override_val.as_deref(),
             crate::host::total_physical_ram(),
-            crate::console::is_pc_optimized(),
+            true,
             crate::console::is_handheld(),
-            false, // Desktop Low shares PcOptimized's healthy arena keep (avoids 32 MB thrashing)
+            false,
             crate::console::is_pascal_4gb(),
         );
         let pages = (mb.min(1 << 20) << 20) / PAGE as u64;

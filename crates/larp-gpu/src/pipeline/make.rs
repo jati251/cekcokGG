@@ -1632,7 +1632,7 @@ fn progress() {
 }
 
 /// The progress panel: the count, and a bar under it.
-fn progress_panel(made: u64, of: u64) -> crate::overlay::Panel {
+pub fn progress_panel(made: u64, of: u64) -> crate::overlay::Panel {
     use crate::overlay::{Band, Panel, Row, Span, Tone};
     const COLUMNS: u16 = 40;
     let count = format!("{made} / {of}");
@@ -2047,7 +2047,7 @@ fn worker_count() -> (usize, usize) {
     };
     let (workers, while_held) = match asked {
         Some(n) => (n, n),
-        None => default_worker_counts(logical, ram_gib, avail_phys, crate::console::is_pc_optimized()),
+        None => default_worker_counts(logical, ram_gib, avail_phys, true),
     };
     tracing::info!(
         workers,

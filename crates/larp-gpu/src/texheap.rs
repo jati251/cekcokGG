@@ -159,9 +159,9 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
         override_mb.as_deref(),
         tight,
         ultra_tight,
-        crate::console::is_pc_optimized(),
+        true,
         crate::console::is_handheld(),
-        false, // Desktop Low shares PcOptimized's healthy texheap block sizing
+        false,
         crate::console::is_pascal_4gb(),
         streaming_headroom,
     );

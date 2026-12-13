@@ -1815,7 +1815,7 @@ impl Store {
         self.limit = kept_limit_for(
             f,
             kept_cap(),
-            crate::console::is_pc_optimized(),
+            true,
             crate::console::is_handheld() || crate::console::is_pascal_4gb(),
         );
         self.trim_to_limit(frame);

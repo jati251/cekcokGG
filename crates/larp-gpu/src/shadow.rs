@@ -256,7 +256,7 @@ fn card_most_for(budget: Option<u64>, pc_optimized: bool, handheld: bool) -> u64
 fn card_most() -> u64 {
     card_most_for(
         crate::cardmem::figures().map(|f| f.budget),
-        crate::console::is_pc_optimized(),
+        true,
         crate::console::is_handheld(),
     )
 }

@@ -41,11 +41,6 @@ impl Console {
         matches!(self, Console::Low | Console::XboxS)
     }
 
-    /// True when the cekcokGG PC engine/VRAM optimizations are active (`Low` and `XboxS`).
-    pub const fn is_pc_optimized(self) -> bool {
-        matches!(self, Console::Low | Console::XboxS)
-    }
-
     /// True when the `Low` lightweight RAGE 9 profile is active.
     pub const fn is_low(self) -> bool {
         matches!(self, Console::Low)
@@ -82,11 +77,6 @@ pub fn current() -> Console {
 /// Convenience check: true when the active profile presents Series S (`0x60`) to the guest.
 pub fn is_series_s_guest() -> bool {
     current().is_series_s_guest()
-}
-
-/// Convenience check: true when `PcOptimized` or `Handheld` adaptive optimizations are active.
-pub fn is_pc_optimized() -> bool {
-    current().is_pc_optimized()
 }
 
 /// Convenience check: true when `LARP_HANDHELD=1` is active.
@@ -183,12 +173,12 @@ pub fn is_turbo() -> bool {
     let env_override = *TURBO_ENV.get_or_init(|| {
         parse_turbo_env(std::env::var("LARP_TURBO").ok().as_deref())
     });
-    let enabled = env_override.unwrap_or_else(is_pc_optimized);
+    let enabled = env_override.unwrap_or_else(|| current().is_low());
     if enabled && !LOGGED.swap(true, Ordering::Relaxed) {
         let via = if env_override == Some(true) {
             "LARP_TURBO"
         } else {
-            "pc-optimized default"
+            "low profile default"
         };
         tracing::info!(
             via,
@@ -357,17 +347,14 @@ mod tests {
         assert_eq!(Console::XboxX.name(), "Xbox X");
 
         assert!(Console::Low.is_series_s_guest());
-        assert!(Console::Low.is_pc_optimized());
         assert!(Console::Low.is_low());
         assert_eq!(Console::Low.title_memory(), (0, 7_776 << 20));
 
         assert!(Console::XboxS.is_series_s_guest());
-        assert!(Console::XboxS.is_pc_optimized());
         assert!(!Console::XboxS.is_low());
         assert_eq!(Console::XboxS.title_memory(), (0, 7_776 << 20));
 
         assert!(!Console::XboxX.is_series_s_guest());
-        assert!(!Console::XboxX.is_pc_optimized());
         assert!(!Console::XboxX.is_low());
         assert_eq!(Console::XboxX.title_memory(), (10 * GIB, 7 * GIB / 2));
 

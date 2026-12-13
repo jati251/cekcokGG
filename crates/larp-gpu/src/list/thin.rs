@@ -86,7 +86,7 @@ pub(crate) fn on() -> bool {
     *ON.get_or_init(|| {
         let asked = std::env::var("LARP_DEFER_LISTS").ok().map(|v| v.trim().to_ascii_lowercase());
         let cpus = std::thread::available_parallelism().map_or(8, |n| n.get());
-        let auto = default_auto(asked.as_deref(), crate::console::is_pc_optimized(), cpus);
+        let auto = default_auto(asked.as_deref(), true, cpus);
         // Default ON in VODKA (benchmarked +6.8% city FPS, 100% GPU util); opt out via `LARP_DEFER_LISTS=0`/`off`.
         let enabled = !matches!(asked.as_deref(), Some("0" | "off" | "false" | "no"));
         if !enabled {
@@ -706,7 +706,7 @@ fn threads() -> usize {
         return n.min(MOST_THREADS);
     }
     let cpus = std::thread::available_parallelism().map_or(8, |n| n.get());
-    default_threads_for(cpus, crate::console::is_pc_optimized())
+    default_threads_for(cpus, true)
 }
 
 fn start() {

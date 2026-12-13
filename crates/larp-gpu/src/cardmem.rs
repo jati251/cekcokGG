@@ -601,7 +601,7 @@ fn placement_cap(budget: u64, upscaler: bool) -> u64 {
     placement_cap_for(
         budget,
         upscaler,
-        crate::console::is_pc_optimized(),
+        true,
         crate::console::is_handheld(),
     )
 }

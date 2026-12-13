@@ -1680,6 +1680,19 @@ static LAST_DYNAMIC_CULL_GEAR: std::sync::atomic::AtomicU8 =
     std::sync::atomic::AtomicU8::new(0);
 static LAST_DYNAMIC_CULL_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 
+/// Enables dummy live-hook and title values for the standalone UI viewer so
+/// every setting row displays its live status and sample title value.
+pub fn enable_preview_dummy() {
+    let mut guard = state();
+    let Some(s) = guard.as_mut() else { return };
+    s.live = true;
+    for opt in &mut s.opts {
+        if opt.title.is_none() {
+            opt.title = opt.def.choices.first().map(|c| c.value).or(Some(1.0));
+        }
+    }
+}
+
 /// Opt-in (`LARP_DYNAMIC_CULL=1`): kept OFF by default so live
 /// `frame_settings_mgr_apply` commits never disturb active shadow/lighting state.
 fn parse_dynamic_cull_env(raw: Option<&str>, _pc_optimized: bool) -> bool {
@@ -1694,7 +1707,7 @@ fn dynamic_cull_enabled() -> bool {
     *ON.get_or_init(|| {
         parse_dynamic_cull_env(
             std::env::var("LARP_DYNAMIC_CULL").ok().as_deref(),
-            larp_gpu::console::is_pc_optimized(),
+            true,
         )
     })
 }

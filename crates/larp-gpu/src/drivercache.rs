@@ -101,13 +101,9 @@ fn parse_switch(env_val: Option<&str>, pc_optimized: bool) -> Option<(u64, bool,
 }
 
 fn switch() -> Option<(u64, bool, bool)> {
-    let continuous = crate::console::is_pc_optimized()
-        || crate::console::is_ultra_light()
-        || crate::console::is_pascal_4gb()
-        || matches!(crate::console::current(), crate::console::Console::XboxX);
     let base = parse_switch(
         std::env::var("LARP_DRIVER_CACHE_TRIM").ok().as_deref(),
-        continuous,
+        true,
     );
     // In Pascal 4GB mode, trim cold DXCache mappings every 30 s when unset.
     if std::env::var_os("LARP_DRIVER_CACHE_TRIM").is_none()

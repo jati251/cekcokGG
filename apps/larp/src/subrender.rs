@@ -821,17 +821,15 @@ fn select_workers(
 /// across all CPU counts (preserving RAGE's native async compute), else `most`.
 fn asked(most: usize) -> Option<usize> {
     let env_val = std::env::var("LARP_SUBRENDER_WORKERS").ok();
-    let pc_optimized = larp_gpu::console::is_pc_optimized()
-        || matches!(larp_gpu::console::current(), larp_gpu::console::Console::XboxX);
-    let selected = select_workers(most, env_val.as_deref(), pc_optimized);
-    if env_val.is_none() && pc_optimized && selected.is_none() {
+    let selected = select_workers(most, env_val.as_deref(), true);
+    if env_val.is_none() && selected.is_none() {
         let logical_cpus = std::thread::available_parallelism()
             .map(std::num::NonZeroUsize::get)
             .unwrap_or(BUILT);
         tracing::info!(
             logical_cpus,
             workers = BUILT,
-            "recording threads: pc-optimized chose {BUILT} workers (preserving title async compute)"
+            "recording threads: core chose {BUILT} workers (preserving title async compute)"
         );
     }
     selected

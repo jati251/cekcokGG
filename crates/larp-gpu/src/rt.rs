@@ -262,7 +262,7 @@ pub fn behind_cull_enabled() -> bool {
         let raw = std::env::var("LARP_RT_BEHIND_CULL").ok();
         let on = resolve_behind_cull(
             raw.as_deref(),
-            crate::console::is_pc_optimized(),
+            true,
             crate::console::is_handheld(),
         );
         if on {
@@ -406,7 +406,7 @@ fn pool_bytes() -> u64 {
     let explicit = std::env::var("LARP_RT_POSITIONS_MB").ok();
     let mb = pool_mb_for(
         explicit.as_deref(),
-        crate::console::is_pc_optimized(),
+        true,
         crate::cardmem::ultra_tight_budget(),
         is_rt_lite(),
         crate::console::is_handheld(),
@@ -634,7 +634,7 @@ fn make_copies(device: &ID3D12Device, size: u64) -> Option<Copies> {
     let copy = pass(device, "copies of positions", COPY, &COPY_ROOT)?;
     let instances = pass(device, "instances with their copies", INSTANCES, &INSTANCES_ROOT)?;
     const WHAT: &str = "ray tracing positions' pool";
-    let chunk = pool_chunk_for(crate::cardmem::ultra_tight_budget(), crate::console::is_pc_optimized());
+    let chunk = pool_chunk_for(crate::cardmem::ultra_tight_budget(), true);
     let sparse = if off() {
         None
     } else {

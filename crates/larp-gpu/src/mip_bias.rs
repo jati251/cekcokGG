@@ -143,7 +143,7 @@ fn mode() -> Mode {
     *MODE.get_or_init(|| {
         mode_for_profile(
             std::env::var(SWITCH).ok().as_deref(),
-            crate::console::is_pc_optimized(),
+            true,
             crate::console::is_pascal_4gb(),
             crate::console::is_ultra_light(),
         )

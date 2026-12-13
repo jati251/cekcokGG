@@ -230,7 +230,7 @@ fn one() -> bool {
         let on = resolve_one_queue_for_vendor(
             one_env.as_deref(),
             async_env.as_deref(),
-            crate::console::is_pc_optimized(),
+            true,
             crate::console::is_handheld(),
             pascal_4gb,
             ultra_light,

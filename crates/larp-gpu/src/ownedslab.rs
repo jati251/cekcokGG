@@ -206,7 +206,7 @@ static SLABS: Mutex<Slabs<ID3D12Heap>> = Mutex::new(Slabs {
 pub(crate) fn place(size: u64) -> Option<(ID3D12Heap, u64, Placed)> {
     let (heap_size, slack) = slab_limits(
         crate::cardmem::ultra_tight_budget(),
-        crate::console::is_pc_optimized(),
+        true,
         crate::console::is_handheld(),
     );
     SLABS
