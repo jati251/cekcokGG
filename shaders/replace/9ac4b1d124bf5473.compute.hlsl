@@ -235,7 +235,6 @@ struct SPIRV_Cross_Input
 groupshared uint _47[512];
 static RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _1116;
 static RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _1416;
-static RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _1606;
 
 void comp_main()
 {
@@ -1560,7 +1559,7 @@ void comp_main()
                                 {
                                     RayDesc _8ident = {float3(_651, _654, _657), 0.0f, float3(_457, _468, _473), 10000.0f};
                                     // Site 3 (console entry 0x2200): structure view 1, flags RAY_FLAG_FORCE_NON_OPAQUE, mask 0xff; its candidate body runs in the Proceed() loop; told by the diagnostics build's counters.
-                                    _1606.TraceRayInline(_37, 2u, 255u, _8ident);
+                                    _1416.TraceRayInline(_37, 2u, 255u, _8ident);
                                 }
                                 uint _1640;
                                 _1640 = 1176256512u;
@@ -1575,7 +1574,7 @@ void comp_main()
                                     bool _1643;
                                     if (_1635)
                                     {
-                                        bool _1642 = _1606.Proceed();
+                                        bool _1642 = _1416.Proceed();
                                         _1643 = _1642;
                                     }
                                     else
@@ -1593,20 +1592,20 @@ void comp_main()
                                     _1638 += 1u;
                                     if (_cap <= _1638)
                                     {
-                                        _1606.Abort();
+                                        _1416.Abort();
                                         _capped3 = true;
                                         _3595 = false;
                                         _3327 = true;
                                         break;
                                     }
-                                    float _1718 = _1606.CandidateTriangleRayT();
-                                    bool _1719 = _1606.CandidateTriangleFrontFace();
+                                    float _1718 = _1416.CandidateTriangleRayT();
+                                    bool _1719 = _1416.CandidateTriangleFrontFace();
                                     uint _1721 = _1719 ? 254u : 255u;
                                     uint _1724 = _1640 | asuint(_1718);
                                     _1641 = (254u == _1721) ? asuint(((_1724 & 2147483647u) == 0u) ? asfloat(_1724) : min(asfloat(_1640), _1718)) : _1640;
                                     if (_1721 != 254u)
                                     {
-                                        _1606.CommitNonOpaqueTriangleHit();
+                                        _1416.CommitNonOpaqueTriangleHit();
                                     }
                                     _1640 = _1641;
                                 }
@@ -1619,8 +1618,8 @@ void comp_main()
                                     float _1650;
                                     if (_1635)
                                     {
-                                        uint _1646 = _1606.CommittedStatus();
-                                        float _1648 = _1606.CommittedRayT();
+                                        uint _1646 = _1416.CommittedStatus();
+                                        float _1648 = _1416.CommittedRayT();
                                         _1649 = _1646 == 1u;
                                         _1650 = _1648;
                                     }

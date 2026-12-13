@@ -81,7 +81,7 @@ uint2 main(PSIn inp) : SV_Target0
 
     uint frameBase;
     ByteAddressBuffer frameBuf = open_raw(tab0, 416u, frameBase);
-    uint frameIdx = frameBuf.Load(frameBase + 1520u);
+    uint frameIdx = frameBuf.Load(raw_off(frameBase, 1520u));
 
     uint seed = ((inp.tc0 >> 23u) + frameIdx + 37u) & 63u;
     float fseed = float(seed);

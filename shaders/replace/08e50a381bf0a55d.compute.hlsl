@@ -180,6 +180,8 @@ float2 spvUnpackHalf2x16(uint value)
 
 void comp_main()
 {
+    RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _larp_rq_0;
+    RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _larp_rq_1;
     uint4 _152 = asuint(_65_m0[3u]);
     uint _157 = WaveReadLaneFirst(gl_LocalInvocationIndex);
     uint _163 = ((_157 & 4294967264u) + WaveGetLaneIndex()) % 32u;
@@ -779,22 +781,21 @@ void comp_main()
                                         if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                         {
                                             RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
-                                            RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
-                                            rq.TraceRayInline(scene0, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, _800, rq_ray);
-                                            while (rq.Proceed())
+                                            _larp_rq_0.TraceRayInline(scene0, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, _800, rq_ray);
+                                            while (_larp_rq_0.Proceed())
                                             {
                                                 // The title's stop (console 0x1E4C, v_cmp_le_u32 s67, v21; s67 = cb +0x1AC, _1005): a lane whose count has
                                                 // reached the cap leaves the walk with its committed state.
                                                 if (LARP_RT_REFL_CAP(_1005) <= rq1_n)
                                                 {
-                                                    rq.Abort();
+                                                    _larp_rq_0.Abort();
                                                     break;
                                                 }
                                                 rq1_n += 1u;
                                                 // The candidate: t, its range test against the committed t, barycentrics, kind; culling is the flag's.
-                                                float _9223 = rq.CandidateTriangleRayT();
+                                                float _9223 = _larp_rq_0.CandidateTriangleRayT();
                                                 uint _9224 = asuint(_9223);
-                                                float _8268 = (rq.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? rq.CommittedRayT() : rq_tmax;
+                                                float _8268 = (_larp_rq_0.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? _larp_rq_0.CommittedRayT() : rq_tmax;
                                                 bool _9226 = 0.0f <= _9223;
                                                 bool _9227 = _9223 < _8268;
                                                 bool _9229 = true;
@@ -803,18 +804,18 @@ void comp_main()
                                                 {
                                                     continue;
                                                 }
-                                                float _9246 = rq.CandidateTriangleBarycentrics().x;
+                                                float _9246 = _larp_rq_0.CandidateTriangleBarycentrics().x;
                                                 uint _9247 = asuint(_9246);
-                                                float _9249 = rq.CandidateTriangleBarycentrics().y;
+                                                float _9249 = _larp_rq_0.CandidateTriangleBarycentrics().y;
                                                 uint _9250 = asuint(_9249);
-                                                uint _9251 = rq.CandidateTriangleFrontFace() ? 254u : 255u;
+                                                uint _9251 = _larp_rq_0.CandidateTriangleFrontFace() ? 254u : 255u;
                                                 uint _8229 = 1u;  // the candidate triangle pointer: a triangle
                                                 uint _9084 = 0u;  // walk state, not read (dead in the compiled program)
                                                 uint _9121 = 0u;  // walk state, not read (dead in the compiled program)
-                                                uint rqc_id = rq.CandidateInstanceID();
-                                                uint rqc_contrib = rq.CandidateInstanceContributionToHitGroupIndex();
-                                                uint rqc_geom = rq.CandidateGeometryIndex();
-                                                uint rqc_prim = rq.CandidatePrimitiveIndex();
+                                                uint rqc_id = _larp_rq_0.CandidateInstanceID();
+                                                uint rqc_contrib = _larp_rq_0.CandidateInstanceContributionToHitGroupIndex();
+                                                uint rqc_geom = _larp_rq_0.CandidateGeometryIndex();
+                                                uint rqc_prim = _larp_rq_0.CandidatePrimitiveIndex();
                                                 uint _10683;
                                                 uint _10684;
                                                 uint _10685;
@@ -1480,22 +1481,22 @@ void comp_main()
                                                 _8248 = _10690;
                                                 if (_10676)
                                                 {
-                                                    rq.CommitNonOpaqueTriangleHit();
+                                                    _larp_rq_0.CommitNonOpaqueTriangleHit();
                                                 }
                                             }
-                                            if (rq.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+                                            if (_larp_rq_0.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
                                             {
                                                 rq1_hit = true;
-                                                rq1_t = rq.CommittedRayT();
-                                                rq1_bary = rq.CommittedTriangleBarycentrics();
-                                                rq1_front = rq.CommittedTriangleFrontFace();
-                                                rq1_id = rq.CommittedInstanceID();
-                                                rq1_contrib = rq.CommittedInstanceContributionToHitGroupIndex();
-                                                rq1_index = rq.CommittedInstanceIndex();
-                                                rq1_geom = rq.CommittedGeometryIndex();
-                                                rq1_prim = rq.CommittedPrimitiveIndex();
-                                                rq1_tri = rt_triangle(rt_instances0.Load(4u * rq.CommittedInstanceIndex()), rq.CommittedGeometryIndex(), rq.CommittedPrimitiveIndex());
-                                                rq1_o2w = rq.CommittedObjectToWorld3x4();
+                                                rq1_t = _larp_rq_0.CommittedRayT();
+                                                rq1_bary = _larp_rq_0.CommittedTriangleBarycentrics();
+                                                rq1_front = _larp_rq_0.CommittedTriangleFrontFace();
+                                                rq1_id = _larp_rq_0.CommittedInstanceID();
+                                                rq1_contrib = _larp_rq_0.CommittedInstanceContributionToHitGroupIndex();
+                                                rq1_index = _larp_rq_0.CommittedInstanceIndex();
+                                                rq1_geom = _larp_rq_0.CommittedGeometryIndex();
+                                                rq1_prim = _larp_rq_0.CommittedPrimitiveIndex();
+                                                rq1_tri = rt_triangle(rt_instances0.Load(4u * _larp_rq_0.CommittedInstanceIndex()), _larp_rq_0.CommittedGeometryIndex(), _larp_rq_0.CommittedPrimitiveIndex());
+                                                rq1_o2w = _larp_rq_0.CommittedObjectToWorld3x4();
                                             }
                                         }
                                         // At X: the committed hit (t, kind, barycentrics, the pointers as status 1) or the values at E; the
@@ -2487,22 +2488,21 @@ void comp_main()
                                         if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                         {
                                             RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
-                                            RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
-                                            rq.TraceRayInline(scene0, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, _800, rq_ray);
-                                            while (rq.Proceed())
+                                            _larp_rq_0.TraceRayInline(scene0, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, _800, rq_ray);
+                                            while (_larp_rq_0.Proceed())
                                             {
                                                 // The title's stop (console 0x35B4, v_cmp_le_u32 s67, v21; s67 = cb +0x1AC, _1005): a lane whose count has
                                                 // reached the cap leaves the walk with its committed state.
                                                 if (LARP_RT_REFL_CAP(_1005) <= rq2_n)
                                                 {
-                                                    rq.Abort();
+                                                    _larp_rq_0.Abort();
                                                     break;
                                                 }
                                                 rq2_n += 1u;
                                                 // The candidate: t, its range test against the committed t, barycentrics, kind; culling is the flag's.
-                                                float _3791 = rq.CandidateTriangleRayT();
+                                                float _3791 = _larp_rq_0.CandidateTriangleRayT();
                                                 uint _3792 = asuint(_3791);
-                                                float _2831 = (rq.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? rq.CommittedRayT() : rq_tmax;
+                                                float _2831 = (_larp_rq_0.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? _larp_rq_0.CommittedRayT() : rq_tmax;
                                                 bool _3794 = 0.0f <= _3791;
                                                 bool _3795 = _3791 < _2831;
                                                 bool _3797 = true;
@@ -2511,17 +2511,17 @@ void comp_main()
                                                 {
                                                     continue;
                                                 }
-                                                float _3815 = rq.CandidateTriangleBarycentrics().x;
+                                                float _3815 = _larp_rq_0.CandidateTriangleBarycentrics().x;
                                                 uint _3816 = asuint(_3815);
-                                                float _3818 = rq.CandidateTriangleBarycentrics().y;
+                                                float _3818 = _larp_rq_0.CandidateTriangleBarycentrics().y;
                                                 uint _3819 = asuint(_3818);
-                                                uint _3820 = rq.CandidateTriangleFrontFace() ? 254u : 255u;
+                                                uint _3820 = _larp_rq_0.CandidateTriangleFrontFace() ? 254u : 255u;
                                                 uint _2794 = 1u;  // the candidate triangle pointer: a triangle
                                                 uint _3647 = 0u;  // walk state, not read (dead in the compiled program)
-                                                uint rqc_id = rq.CandidateInstanceID();
-                                                uint rqc_contrib = rq.CandidateInstanceContributionToHitGroupIndex();
-                                                uint rqc_geom = rq.CandidateGeometryIndex();
-                                                uint rqc_prim = rq.CandidatePrimitiveIndex();
+                                                uint rqc_id = _larp_rq_0.CandidateInstanceID();
+                                                uint rqc_contrib = _larp_rq_0.CandidateInstanceContributionToHitGroupIndex();
+                                                uint rqc_geom = _larp_rq_0.CandidateGeometryIndex();
+                                                uint rqc_prim = _larp_rq_0.CandidatePrimitiveIndex();
                                                 uint _5085;
                                                 uint _5086;
                                                 uint _5087;
@@ -3120,22 +3120,22 @@ void comp_main()
                                                 _2813 = _5091;
                                                 if (_5078)
                                                 {
-                                                    rq.CommitNonOpaqueTriangleHit();
+                                                    _larp_rq_0.CommitNonOpaqueTriangleHit();
                                                 }
                                             }
-                                            if (rq.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+                                            if (_larp_rq_0.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
                                             {
                                                 rq2_hit = true;
-                                                rq2_t = rq.CommittedRayT();
-                                                rq2_bary = rq.CommittedTriangleBarycentrics();
-                                                rq2_front = rq.CommittedTriangleFrontFace();
-                                                rq2_id = rq.CommittedInstanceID();
-                                                rq2_contrib = rq.CommittedInstanceContributionToHitGroupIndex();
-                                                rq2_index = rq.CommittedInstanceIndex();
-                                                rq2_geom = rq.CommittedGeometryIndex();
-                                                rq2_prim = rq.CommittedPrimitiveIndex();
-                                                rq2_tri = rt_triangle(rt_instances0.Load(4u * rq.CommittedInstanceIndex()), rq.CommittedGeometryIndex(), rq.CommittedPrimitiveIndex());
-                                                rq2_o2w = rq.CommittedObjectToWorld3x4();
+                                                rq2_t = _larp_rq_0.CommittedRayT();
+                                                rq2_bary = _larp_rq_0.CommittedTriangleBarycentrics();
+                                                rq2_front = _larp_rq_0.CommittedTriangleFrontFace();
+                                                rq2_id = _larp_rq_0.CommittedInstanceID();
+                                                rq2_contrib = _larp_rq_0.CommittedInstanceContributionToHitGroupIndex();
+                                                rq2_index = _larp_rq_0.CommittedInstanceIndex();
+                                                rq2_geom = _larp_rq_0.CommittedGeometryIndex();
+                                                rq2_prim = _larp_rq_0.CommittedPrimitiveIndex();
+                                                rq2_tri = rt_triangle(rt_instances0.Load(4u * _larp_rq_0.CommittedInstanceIndex()), _larp_rq_0.CommittedGeometryIndex(), _larp_rq_0.CommittedPrimitiveIndex());
+                                                rq2_o2w = _larp_rq_0.CommittedObjectToWorld3x4();
                                             }
                                         }
                                         // At X: the committed hit (t, kind, barycentrics, the pointers as status 1) or the values at E; the
@@ -5269,26 +5269,25 @@ void comp_main()
                                             if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                             {
                                                 RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
-                                                RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
-                                                rq.TraceRayInline(scene1, RAY_FLAG_FORCE_NON_OPAQUE, 255u, rq_ray);
-                                                while (rq.Proceed())
+                                                _larp_rq_1.TraceRayInline(scene1, RAY_FLAG_FORCE_NON_OPAQUE, 255u, rq_ray);
+                                                while (_larp_rq_1.Proceed())
                                                 {
                                                     // The title's stop (console 0x61B4, v_cmp_le_u32 s67, v31; s67 = cb +0x1AC, _1005): a lane whose count has
                                                     // reached the cap leaves the walk with its committed state.
                                                     if (LARP_RT_REFL_CAP(_1005) <= rq3_n)
                                                     {
-                                                        rq.Abort();
+                                                        _larp_rq_1.Abort();
                                                         break;
                                                     }
                                                     rq3_n += 1u;
-                                                    float rq_ct = rq.CandidateTriangleRayT();
+                                                    float rq_ct = _larp_rq_1.CandidateTriangleRayT();
                                                     // The walk takes a candidate only in [0, the committed t); the query may offer one at it.
-                                                    float rq_ctmax = (rq.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? rq.CommittedRayT() : rq_tmax;
+                                                    float rq_ctmax = (_larp_rq_1.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? _larp_rq_1.CommittedRayT() : rq_tmax;
                                                     if (!((0.0f <= rq_ct) && (rq_ct < rq_ctmax)))
                                                     {
                                                         continue;
                                                     }
-                                                    if (rq.CandidateTriangleFrontFace())
+                                                    if (_larp_rq_1.CandidateTriangleFrontFace())
                                                     {
                                                         // The walk's min, as the translation computes it.
                                                         uint rq_or = _14406 | asuint(rq_ct);
@@ -5296,13 +5295,13 @@ void comp_main()
                                                     }
                                                     else
                                                     {
-                                                        rq.CommitNonOpaqueTriangleHit();
+                                                        _larp_rq_1.CommitNonOpaqueTriangleHit();
                                                     }
                                                 }
-                                                if (rq.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+                                                if (_larp_rq_1.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
                                                 {
                                                     rq3_hit = true;
-                                                    rq3_t = rq.CommittedRayT();
+                                                    rq3_t = _larp_rq_1.CommittedRayT();
                                                 }
                                             }
                                             // At X: the committed t or t max, the nearest front t, the iteration count (the loop's), the triangle pointer

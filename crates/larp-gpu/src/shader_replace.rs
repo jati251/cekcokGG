@@ -495,7 +495,7 @@ fn folder() -> Result<PathBuf, String> {
     })
 }
 
-/// Replacements that shipped broken and are no longer shipped. A launcher
+/// Replacements that shipped broken and are no longer shipped by default. A launcher
 /// update only adds and overwrites files, so their `.dxil` can still be in
 /// an installed folder; skipping them by name keeps the translation in use.
 /// Take a name out of this list when a fixed replacement comes back.
@@ -505,29 +505,66 @@ const RETIRED: &[&str] = &[
     "89a622617919c92a.mesh",
     "a6a6702e5c2a8ba9.mesh",
     "b7a81f5b96f4ca93.mesh",
-    // Issue #109 / #123 / #31 / #63 / #80: orphaned foliage pixel replacements (paired with the
-    // retired mesh shaders above) plus hand-written graphics-stage replacements whose constant-row
-    // user-data cbuffer reads bypass the #2811 NVIDIA USER_ZERO fix (black objects, red foliage
-    // flicker, and tree model swapping on NVIDIA). Compute replacements remain active.
+    // Orphaned foliage pixel replacements (paired with retired foliage mesh shaders above)
+    // and heavy deferred G-buffer / ped-mesh replacements kept opt-in (`LARP_ENABLE_DEFERRED_PS=1`
+    // / `LARP_ENABLE_NATIVE_MESH=1` / `LARP_ENABLE_NATIVE_GFX=1`).
     "64ea0f3428db6a24.pixel",
     "6539386abadf88c7.pixel",
     "43e24028d4a1faef.pixel",
     "43fc2af1f70920f1.pixel",
-    "456f02b52910aabc.pixel",
-    "2d0cace65bc05bb2.pixel",
-    "e732a8b4bea4c0dd.vertex",
-    "1d7b30217b395cd8.vertex",
-    "23f70fe3863757dc.vertex",
-    "25ebc92075b62822.vertex",
-    "72c739b61097456d.vertex",
     "f841ad74ec6e7367.mesh",
     "5bd95fdec765c0d6.mesh",
 ];
 
+/// Verified `#2811` USER_ZERO-fixed Zero-GS rectangle vertex shaders (eliminating
+/// `rect_list_gs` across 240+ tiled-lighting and DoF pipelines) plus standalone DoF
+/// early-discard and Hair V-Buffer pixel shaders. Enabled by default; set
+/// `LARP_ZERO_GS=0|off` to fall back to the translated shaders for A/B bisection.
+const ZERO_GS_SAFE_GFX: &[&str] = &[
+    "1d7b30217b395cd8.vertex",
+    "23f70fe3863757dc.vertex",
+    "25ebc92075b62822.vertex",
+    "72c739b61097456d.vertex",
+    "e732a8b4bea4c0dd.vertex",
+    "456f02b52910aabc.pixel",
+    "2d0cace65bc05bb2.pixel",
+];
+
+fn zero_gs_safe_gfx_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let enabled = !matches!(
+            std::env::var("LARP_ZERO_GS")
+                .ok()
+                .as_deref()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .as_deref(),
+            Some("0" | "off" | "false" | "no")
+        );
+        if !enabled {
+            tracing::info!("shader_replace: Zero-GS tiled-lighting/DoF/Hair native shaders disabled (LARP_ZERO_GS=0)");
+        }
+        enabled
+    })
+}
+
+fn deferred_ps_opt_in() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        matches!(
+            std::env::var("LARP_ENABLE_DEFERRED_PS")
+                .ok()
+                .as_deref()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .as_deref(),
+            Some("1" | "on" | "true" | "yes")
+        )
+    })
+}
+
 /// Whether `name` (`<hash>.<stage>.<extension>`) belongs to a retired replacement.
-/// Set `LARP_ENABLE_NATIVE_GFX=1` (or `LARP_ENABLE_NATIVE_MESH=1` for mesh-only)
-/// to opt into testing the USER_ZERO-fixed native graphics replacements (6 mesh,
-/// 6 pixel, 5 vertex) without touching the default safe path.
+/// Set `LARP_ENABLE_NATIVE_GFX=1` (or `LARP_ENABLE_NATIVE_MESH=1` / `LARP_ENABLE_DEFERRED_PS=1`)
+/// to opt into testing the remaining retired graphics replacements.
 fn native_gfx_opt_in() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -541,7 +578,7 @@ fn native_gfx_opt_in() -> bool {
         );
         if enabled {
             tracing::info!(
-                "shader_replace: opt-in 17 USER_ZERO-fixed native DXIL graphics shaders enabled"
+                "shader_replace: opt-in retired native DXIL graphics shaders enabled (LARP_ENABLE_NATIVE_GFX=1)"
             );
         }
         enabled
@@ -559,7 +596,23 @@ fn native_mesh_opt_in() -> bool {
 }
 
 fn retired(name: &str) -> bool {
+    if !zero_gs_safe_gfx_enabled()
+        && ZERO_GS_SAFE_GFX
+            .iter()
+            .any(|r| name.strip_prefix(r).is_some_and(|rest| rest.starts_with('.')))
+    {
+        return true;
+    }
     if native_gfx_opt_in() {
+        return false;
+    }
+    if deferred_ps_opt_in()
+        && matches!(
+            name.split('.').next(),
+            Some("43e24028d4a1faef" | "43fc2af1f70920f1")
+        )
+        && name.contains(".pixel.")
+    {
         return false;
     }
     if native_mesh_opt_in()
@@ -1307,5 +1360,33 @@ mod tests {
         assert_ne!(chrono_only, half_only);
         assert_ne!(no_rt_only, rtgi_only);
         assert_ne!(all, rtgi_only);
+    }
+
+    #[test]
+    fn phase4_zero_gs_safe_gfx_active_while_foliage_and_deferred_stay_retired() {
+        // Promoted #2811-fixed Zero-GS tiled-lighting/DoF/Hair shaders are active by default.
+        for active in [
+            "1d7b30217b395cd8.vertex.dxil",
+            "23f70fe3863757dc.vertex.dxil",
+            "25ebc92075b62822.vertex.dxil",
+            "72c739b61097456d.vertex.dxil",
+            "e732a8b4bea4c0dd.vertex.dxil",
+            "456f02b52910aabc.pixel.dxil",
+            "2d0cace65bc05bb2.pixel.dxil",
+        ] {
+            assert!(!retired(active), "{active} should be active by default");
+        }
+        // Foliage mesh/pixel shaders and opt-in deferred PS remain retired by default.
+        for parked in [
+            "adc5c689b0552cc2.mesh.dxil",
+            "89a622617919c92a.mesh.dxil",
+            "64ea0f3428db6a24.pixel.dxil",
+            "6539386abadf88c7.pixel.dxil",
+            "43e24028d4a1faef.pixel.dxil",
+            "43fc2af1f70920f1.pixel.dxil",
+            "f841ad74ec6e7367.mesh.dxil",
+        ] {
+            assert!(retired(parked), "{parked} should remain retired by default");
+        }
     }
 }
