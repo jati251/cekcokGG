@@ -3,14 +3,14 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>cekcokGG — In-Game UI Viewer</title>
+  <title>cekcokGG — UI Viewer</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
       width: 100%;
       height: 100%;
       background: #000000;
-      color: #e6e8f0;
+      color: #e6f4ef;
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       overflow: hidden;
       user-select: none;
@@ -35,6 +35,32 @@
     canvas.smooth {
       image-rendering: auto;
     }
+    .launcher-wrap {
+      display: none;
+      align-items: center;
+      justify-content: center;
+      width: 100vw;
+      height: 100vh;
+      background: #000000;
+      padding: 20px 20px 64px;
+    }
+    .launcher-wrap.active {
+      display: flex;
+    }
+    .launcher-frame {
+      width: 1040px;
+      height: 700px;
+      max-width: calc(100vw - 32px);
+      max-height: calc(100vh - 84px);
+      border: 1px solid #265c56;
+      border-radius: 10px;
+      background: #08161f;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
+    }
+    .launcher-frame.full {
+      width: calc(100vw - 32px);
+      height: calc(100vh - 84px);
+    }
     .hud {
       position: fixed;
       left: 50%;
@@ -45,8 +71,8 @@
       align-items: center;
       gap: 8px;
       padding: 8px 12px;
-      background: rgba(14, 14, 20, 0.88);
-      border: 1px solid #2b2e42;
+      background: rgba(8, 22, 31, 0.90);
+      border: 1px solid #265c56;
       border-radius: 10px;
       backdrop-filter: blur(8px);
       font-size: 12px;
@@ -63,16 +89,16 @@
       align-items: center;
       gap: 4px;
       padding-right: 8px;
-      border-right: 1px solid #252838;
+      border-right: 1px solid #1f4b47;
     }
     .group:last-child {
       padding-right: 0;
       border-right: none;
     }
     button, select {
-      background: #191a24;
-      color: #f0f2f8;
-      border: 1px solid #30344a;
+      background: #0e2429;
+      color: #e6f4ef;
+      border: 1px solid #265c56;
       border-radius: 6px;
       padding: 4px 8px;
       font: inherit;
@@ -80,15 +106,21 @@
       cursor: pointer;
     }
     button:hover, select:hover {
-      background: #242635;
-      border-color: #ff6b2b;
+      background: #153630;
+      border-color: #34d399;
+    }
+    button.active {
+      background: #34d399;
+      color: #091a12;
+      border-color: #34d399;
+      font-weight: 700;
     }
     button:active {
-      background: #ff6b2b;
-      color: #0a0a0e;
+      background: #22d3ee;
+      color: #08161f;
     }
     .info {
-      color: #9ea5ba;
+      color: #94c2c0;
       font-size: 11px;
       white-space: nowrap;
     }
@@ -97,23 +129,32 @@
       right: 12px;
       bottom: 12px;
       font-size: 11px;
-      color: #555b70;
+      color: #5e8c8a;
       pointer-events: none;
     }
   </style>
 </head>
 <body>
-  <div class="stage">
+  <div class="stage" id="ingameStage">
     <canvas id="screen" width="1920" height="1080"></canvas>
+  </div>
+
+  <div class="launcher-wrap" id="launcherStage">
+    <iframe id="launcherFrame" class="launcher-frame" src="about:blank" title="cekcokGG Launcher UI"></iframe>
   </div>
 
   <div class="hud" id="hud">
     <div class="group">
+      <button id="tabIngame" class="active" onclick="setMode('ingame')">In-Game UI</button>
+      <button id="tabLauncher" onclick="setMode('launcher')">Launcher UI</button>
+    </div>
+
+    <div class="group ingame-only">
       <button onclick="sendAction('toggle_menu')" title="F10">F10 Menu</button>
       <button onclick="sendAction('toggle_perf')" title="F9">F9 Perf</button>
       <button onclick="sendAction('toggle_pipeline')" title="F8">F8 Pipeline</button>
     </div>
-    <div class="group">
+    <div class="group ingame-only">
       <button onclick="sendAction('prev_page')" title="PageUp / [">PgUp</button>
       <button onclick="sendAction('up')" title="ArrowUp">▲</button>
       <button onclick="sendAction('down')" title="ArrowDown">▼</button>
@@ -123,7 +164,7 @@
       <button onclick="sendAction('back')" title="Escape">Esc</button>
       <button onclick="sendAction('next_page')" title="PageDown / ]">PgDn</button>
     </div>
-    <div class="group">
+    <div class="group ingame-only">
       <select id="res" onchange="updateCanvasSize()">
         <option value="1280x720">1280×720</option>
         <option value="1920x1080" selected>1920×1080</option>
@@ -138,14 +179,26 @@
       </select>
       <button id="scaleMode" onclick="toggleSmooth()" title="Toggle pixel scaling">Crisp</button>
     </div>
+
+    <div class="group launcher-only" style="display:none;">
+      <select id="launcherSize" onchange="updateLauncherSize()">
+        <option value="1040x700" selected>1040×700</option>
+        <option value="1280x800">1280×800</option>
+        <option value="full">Full</option>
+      </select>
+      <button onclick="reloadLauncher()">Reload</button>
+      <span class="info">Vite HMR :1420</span>
+    </div>
+
     <div class="group">
-      <span class="info" id="info">loading…</span>
+      <span class="info ingame-only" id="info">loading…</span>
       <button onclick="toggleHud()" title="H">Hide (H)</button>
     </div>
   </div>
   <div class="hint" id="hint" style="display:none;">Press H to show controls</div>
 
   <script>
+    const LAUNCHER_URL = 'http://127.0.0.1:1420/';
     const canvas = document.getElementById('screen');
     const ctx = canvas.getContext('2d');
     const resEl = document.getElementById('res');
@@ -154,8 +207,55 @@
     const hudEl = document.getElementById('hud');
     const hintEl = document.getElementById('hint');
     const scaleModeBtn = document.getElementById('scaleMode');
+    const ingameStage = document.getElementById('ingameStage');
+    const launcherStage = document.getElementById('launcherStage');
+    const launcherFrame = document.getElementById('launcherFrame');
+    const launcherSizeEl = document.getElementById('launcherSize');
+    const tabIngame = document.getElementById('tabIngame');
+    const tabLauncher = document.getElementById('tabLauncher');
 
+    let mode = 'ingame';
+    let launcherLoaded = false;
     let inFlight = false;
+
+    function setMode(next) {
+      mode = next;
+      const isLauncher = mode === 'launcher';
+      ingameStage.style.display = isLauncher ? 'none' : 'flex';
+      launcherStage.classList.toggle('active', isLauncher);
+      tabIngame.classList.toggle('active', !isLauncher);
+      tabLauncher.classList.toggle('active', isLauncher);
+      document.querySelectorAll('.ingame-only').forEach(el => {
+        el.style.display = isLauncher ? 'none' : '';
+      });
+      document.querySelectorAll('.launcher-only').forEach(el => {
+        el.style.display = isLauncher ? 'flex' : 'none';
+      });
+      if (isLauncher && !launcherLoaded) {
+        launcherFrame.src = LAUNCHER_URL;
+        launcherLoaded = true;
+      } else if (!isLauncher) {
+        refreshNow();
+      }
+    }
+
+    function updateLauncherSize() {
+      const val = launcherSizeEl.value;
+      launcherFrame.classList.toggle('full', val === 'full');
+      if (val !== 'full') {
+        const [w, h] = val.split('x');
+        launcherFrame.style.width = `${w}px`;
+        launcherFrame.style.height = `${h}px`;
+      } else {
+        launcherFrame.style.width = '';
+        launcherFrame.style.height = '';
+      }
+    }
+
+    function reloadLauncher() {
+      launcherFrame.src = LAUNCHER_URL;
+      launcherLoaded = true;
+    }
 
     function currentSize() {
       const [w, h] = resEl.value.split('x').map(Number);
@@ -189,7 +289,7 @@
     }
 
     async function fetchFrame() {
-      if (inFlight) return;
+      if (inFlight || mode !== 'ingame') return;
       inFlight = true;
       try {
         const { w, h, dpi } = currentSize();
@@ -212,7 +312,7 @@
           const y = view.getUint32(off, true); off += 4;
           const pw = view.getUint32(off, true); off += 4;
           const ph = view.getUint32(off, true); off += 4;
-          off += 8; // number (u64)
+          off += 8;
           const byteLen = pw * ph * 4;
           const pixels = new Uint8ClampedArray(buf, off, byteLen);
           off += byteLen;
@@ -236,6 +336,12 @@
         if (e.key === 'Escape') e.target.blur();
         else return;
       }
+      if (e.key === 'h' || e.key === 'H') {
+        e.preventDefault();
+        toggleHud();
+        return;
+      }
+      if (mode !== 'ingame') return;
       const map = {
         F10: 'toggle_menu',
         F9: 'toggle_perf',
@@ -253,11 +359,6 @@
         '[': 'prev_page',
         ']': 'next_page',
       };
-      if (e.key === 'h' || e.key === 'H') {
-        e.preventDefault();
-        toggleHud();
-        return;
-      }
       const action = map[e.key];
       if (action) {
         e.preventDefault();

@@ -35,6 +35,29 @@ pub struct Paths {
     pub cache_dir: PathBuf,
     pub bindings: PathBuf,
     pub shader_replace: PathBuf,
+    pub mods_dir: PathBuf,
+}
+
+fn deserialize_perf_overlay<'de, D>(deserializer: D) -> std::result::Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum PerfOverlayCompat {
+        Bool(bool),
+        Str(String),
+    }
+
+    Ok(match PerfOverlayCompat::deserialize(deserializer)? {
+        PerfOverlayCompat::Bool(true) => "full".into(),
+        PerfOverlayCompat::Bool(false) => "off".into(),
+        PerfOverlayCompat::Str(s) => match s.to_ascii_lowercase().as_str() {
+            "1" | "on" | "true" | "full" => "full".into(),
+            "mini" | "small" | "simple" => "simple".into(),
+            _ => "off".into(),
+        },
+    })
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -49,16 +72,23 @@ pub struct LaunchOptions {
     pub ultimate_edition: bool,
     pub vice_city_pack: bool,
     pub dlss_preset: String,
+    pub rr_preset: String,
     pub dlss_int8: String,
+    pub antilag: String,
     pub rt: String,
     pub vrs: String,
+    pub drs: String,
+    pub hdr_paper_white: Option<u16>,
     pub rt_lite: bool,
     pub chrono_rt: bool,
     pub turbo: bool,
+    pub handheld_mode: bool,
+    pub pascal_mode: bool,
     pub mip_bias: Option<f32>,
     pub subrender_workers: u8,
     pub lazy_pipelines: bool,
-    pub perf_overlay: bool,
+    #[serde(deserialize_with = "deserialize_perf_overlay")]
+    pub perf_overlay: String,
     pub hide_pipeline_banner: bool,
     pub auto_minimize: bool,
     pub game_language: String,
@@ -67,6 +97,10 @@ pub struct LaunchOptions {
     pub vsync: bool,
     pub async_compute: bool,
     pub weather_fix: bool,
+    pub audio_lite: String,
+    pub audio_buffer_ms: Option<u16>,
+    pub cpu_cores: String,
+    pub no_mods: bool,
     pub ds_triggers: bool,
     pub ds_trigger_strength: String,
     pub ds_lightbar: String,
@@ -88,16 +122,22 @@ impl Default for LaunchOptions {
             ultimate_edition: false,
             vice_city_pack: false,
             dlss_preset: DEFAULT.into(),
+            rr_preset: DEFAULT.into(),
             dlss_int8: "off".into(),
-            rt: "hardware".into(),
+            antilag: "auto".into(),
+            rt: "auto".into(),
             vrs: "auto".into(),
+            drs: "auto".into(),
+            hdr_paper_white: None,
             rt_lite: false,
             chrono_rt: false,
-            turbo: true,
+            turbo: false,
+            handheld_mode: false,
+            pascal_mode: false,
             mip_bias: None,
             subrender_workers: 0,
             lazy_pipelines: false,
-            perf_overlay: false,
+            perf_overlay: "off".into(),
             hide_pipeline_banner: false,
             auto_minimize: true,
             game_language: "auto".into(),
@@ -106,6 +146,10 @@ impl Default for LaunchOptions {
             vsync: false,
             async_compute: true,
             weather_fix: false,
+            audio_lite: "auto".into(),
+            audio_buffer_ms: None,
+            cpu_cores: "fast".into(),
+            no_mods: false,
             ds_triggers: true,
             ds_trigger_strength: "strong".into(),
             ds_lightbar: "dynamic".into(),
@@ -228,6 +272,7 @@ impl Config {
                     .or_else(|| cekcokgg_storage("cache"))
                     .unwrap_or_else(|| base.join("cache")),
                 shader_replace: from_env("LARP_SHADER_REPLACE").unwrap_or_default(),
+                mods_dir: from_env("LARP_MODS_DIR").unwrap_or_default(),
             },
             ..Self::default()
         }
@@ -248,8 +293,8 @@ impl Config {
                     config.launch.subrender_workers = clamped;
                     dirty = true;
                 }
-                if config.launch.rt != "hardware" {
-                    config.launch.rt = "hardware".into();
+                if !matches!(config.launch.rt.as_str(), "auto" | "hardware" | "off") {
+                    config.launch.rt = "auto".into();
                     dirty = true;
                 }
                 if !SUPPORTED_LANGUAGES.contains(&config.language.as_str()) {
@@ -320,9 +365,16 @@ impl Config {
         ensure!(
             matches!(
                 options.dlss_preset.as_str(),
-                "default" | "M" | "L" | "K" | "J" | "E" | "D" | "C" | "B" | "A"
+                "default" | "O" | "N" | "M" | "L" | "K" | "J" | "E" | "D" | "C" | "B" | "A"
             ),
             "Choose a supported DLSS preset"
+        );
+        ensure!(
+            matches!(
+                options.rr_preset.as_str(),
+                "default" | "M" | "L" | "K" | "J" | "G" | "F" | "E" | "D" | "C" | "B" | "A"
+            ),
+            "Choose a supported Ray Reconstruction preset"
         );
         ensure!(
             matches!(
@@ -338,7 +390,11 @@ impl Config {
             "Choose a supported DLSS INT8 mode"
         );
         ensure!(
-            matches!(options.rt.as_str(), "hardware" | "off"),
+            matches!(options.antilag.as_str(), "auto" | "on" | "off"),
+            "Choose a supported Anti-Lag 2 mode"
+        );
+        ensure!(
+            matches!(options.rt.as_str(), "auto" | "hardware" | "off"),
             "Choose a ray tracing mode"
         );
         ensure!(
@@ -347,6 +403,50 @@ impl Config {
                 "auto" | "foveated-aggressive" | "foveated" | "on" | "off"
             ),
             "Choose a supported VRS mode"
+        );
+        ensure!(
+            matches!(options.drs.as_str(), "auto" | "off" | "30" | "40" | "60"),
+            "Choose a supported Dynamic Resolution mode"
+        );
+        ensure!(
+            options
+                .hdr_paper_white
+                .is_none_or(|nits| (80..=500).contains(&nits)),
+            "HDR paper white must be between 80 and 500 nits"
+        );
+        ensure!(
+            matches!(options.perf_overlay.as_str(), "off" | "simple" | "full"),
+            "Choose a supported performance overlay mode"
+        );
+        ensure!(
+            matches!(options.audio_lite.as_str(), "auto" | "on" | "off"),
+            "Choose a supported Audio Lite mode"
+        );
+        ensure!(
+            options.audio_buffer_ms.is_none_or(|ms| ms <= 500),
+            "Audio buffer must be between 0 and 500 ms"
+        );
+        ensure!(
+            matches!(options.cpu_cores.as_str(), "fast" | "title" | "free"),
+            "Choose a supported CPU core affinity mode"
+        );
+        ensure!(
+            matches!(
+                options.ds_trigger_strength.as_str(),
+                "strong" | "medium" | "weak" | "off"
+            ),
+            "Choose a supported DualSense trigger strength"
+        );
+        ensure!(
+            matches!(
+                options.ds_lightbar.as_str(),
+                "dynamic" | "off" | "blue" | "red" | "amber" | "magenta" | "white"
+            ),
+            "Choose a supported DualSense light bar mode"
+        );
+        ensure!(
+            options.kept_mips_mb.is_none_or(|mb| mb >= 1),
+            "Texture retention cache budget must be at least 1 MiB"
         );
         ensure!(
             SUPPORTED_LANGUAGES.contains(&self.language.as_str()),
@@ -515,6 +615,12 @@ pub fn validate_path(key: &str, path: &Path) -> Result<()> {
                 "Select a shader replacement folder"
             );
         }
+        "modsDir" => {
+            ensure!(
+                path.as_os_str().is_empty() || absolute(path)?.is_dir(),
+                "Select a mods folder"
+            );
+        }
         "bindings" | "mfgUnlocker" => {
             let ext = if key == "bindings" { "ini" } else { "dll" };
             ensure!(
@@ -587,7 +693,7 @@ mod tests {
     }
 
     #[test]
-    fn migrates_legacy_rt_off_to_hardware() {
+    fn preserves_valid_rt_modes_and_migrates_invalid_to_auto() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(
             dir.path().join("launcher-config.json"),
@@ -595,7 +701,27 @@ mod tests {
         )
         .unwrap();
         let loaded = Config::load(dir.path()).unwrap();
-        assert_eq!(loaded.launch.rt, "hardware");
+        assert_eq!(loaded.launch.rt, "off");
+
+        fs::write(
+            dir.path().join("launcher-config.json"),
+            r#"{"launch": {"rt": "bogus"}}"#,
+        )
+        .unwrap();
+        let loaded = Config::load(dir.path()).unwrap();
+        assert_eq!(loaded.launch.rt, "auto");
+    }
+
+    #[test]
+    fn perf_overlay_deserializes_legacy_bool_and_modes() {
+        let on: Config = serde_json::from_str(r#"{"launch": {"perfOverlay": true}}"#).unwrap();
+        assert_eq!(on.launch.perf_overlay, "full");
+        let off: Config = serde_json::from_str(r#"{"launch": {"perfOverlay": false}}"#).unwrap();
+        assert_eq!(off.launch.perf_overlay, "off");
+        let simple: Config =
+            serde_json::from_str(r#"{"launch": {"perfOverlay": "simple"}}"#).unwrap();
+        assert_eq!(simple.launch.perf_overlay, "simple");
+        simple.validate().unwrap();
     }
 
     #[test]
@@ -713,13 +839,13 @@ mod tests {
         let mut config: Config = serde_json::from_str(r#"{"launch": {}}"#).unwrap();
         assert_eq!(config.launch.vrs, "auto");
         assert!(!config.launch.rt_lite);
-        assert!(config.launch.turbo);
+        assert!(!config.launch.turbo);
         config.validate().unwrap();
 
         for mode in ["auto", "foveated-aggressive", "foveated", "on", "off"] {
             config.launch.vrs = mode.into();
             config.launch.rt_lite = true;
-            config.launch.turbo = false;
+            config.launch.turbo = true;
             config.validate().unwrap();
         }
         config.launch.vrs = "ultra".into();
@@ -734,12 +860,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut config = Config::initial(dir.path());
         assert_eq!(config.theme.preset, "cekcok");
-        assert!(config.launch.turbo);
-        config.launch.turbo = false;
+        assert!(!config.launch.turbo);
+        config.launch.turbo = true;
         config.launch.vrs = "foveated-aggressive".into();
         config.save(dir.path()).unwrap();
         let loaded = Config::load(dir.path()).unwrap();
-        assert!(!loaded.launch.turbo);
+        assert!(loaded.launch.turbo);
         assert_eq!(loaded.launch.vrs, "foveated-aggressive");
         assert_eq!(loaded.theme.preset, "cekcok");
 

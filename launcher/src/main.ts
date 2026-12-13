@@ -1,3 +1,5 @@
+import './preview-mock'
+import pkg from '../package.json'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
@@ -24,6 +26,7 @@ import {
   pathFields,
   postfxFields,
   segmentedTitleControls,
+  settingImpactTags,
   settingsTabs,
   upscalingTabFields,
   worldFields,
@@ -45,7 +48,7 @@ import {
   normalizeHex,
   resolveEffectiveTokens,
 } from './palette'
-import { drawPaletteDrawer as renderPaletteDrawer, renderAppearanceSection } from './palette-drawer'
+import { drawPaletteDrawer as renderPaletteDrawer } from './palette-drawer'
 import {
   drawRuntimeProgress as renderRuntimeProgress,
   renderRuntimes as renderRuntimesView,
@@ -103,6 +106,7 @@ import brandLogoUrl from './assets/logo.png'
 import './theme.css'
 import './style.css'
 import './shell.css'
+import './redesign.css'
 
 const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: 'Play', label: 'Play', icon: icons.play },
@@ -152,6 +156,7 @@ let pathStates: Record<keyof Paths, PathCheckState> = {
   cacheDir: { state: 'missing', detail: 'Checking…' },
   bindings: { state: 'optional', detail: 'Optional' },
   shaderReplace: { state: 'optional', detail: 'Auto' },
+  modsDir: { state: 'optional', detail: 'Auto' },
 }
 type NoticeAction = { label: string; action: string; primary?: boolean }
 let notice: { text: string; error: boolean; actions?: NoticeAction[] } | undefined
@@ -789,7 +794,7 @@ function defaultResolutionLabel(): string {
   if (config.launch.console === 'low') {
     return t('Default ({0} · {1})', '1920×1080', 'Low')
   }
-  if (config.launch.console === 'xbox-s' || config.launch.console === 'balanced') {
+  if (config.launch.console === 'xbox-s') {
     return t('Default ({0} · {1})', '1920×1080', 'Xbox S')
   }
   return isSeriesS()
@@ -814,13 +819,9 @@ function renderResolutionSelectHtml(id: string): string {
     </div>`
 }
 
-/** The game asserts at a native render size on Series S guest 0x60 (Low / Xbox S), so Native / DLAA is Xbox X only. */
+/** The game asserts at a native render size on Low / Xbox S guest 0x60, so Native / DLAA is Xbox X only. */
 function isSeriesS(): boolean {
-  return (
-    config.launch.console !== 'xbox-x' &&
-    config.launch.console !== 'high' &&
-    config.launch.console !== 'series-x'
-  )
+  return config.launch.console !== 'xbox-x'
 }
 
 /** A setting's choices as this console can take them. */
@@ -828,10 +829,10 @@ function choicesFor(key: string, choices: string[]): string[] {
   return key === 'upscaler_mode' && isSeriesS() ? choices.filter(c => c !== 'native') : choices
 }
 
-/** On Series S a saved Native / DLAA becomes Quality. */
+/** On Low / Xbox S a saved Native / DLAA becomes Quality. */
 function dropNativeOnSeriesS(): void {
   if (isSeriesS() && settingValue('upscaler_mode') === 'native') {
-    saveTitleSetting('upscaler_mode', 'quality', 'Upscaler Mode (Native is Series X only)')
+    saveTitleSetting('upscaler_mode', 'quality', 'Upscaler Mode (Native is Xbox X only)')
   }
 }
 
@@ -842,6 +843,19 @@ function renderConsoleSelectHtml(id: string): string {
     <div class="select-wrap wide">
       <select id="${id}" class="select-native" data-option="console">
         ${choices.map(([v, l]) => `<option value="${esc(v)}"${config.launch.console === v ? ' selected' : ''}>${esc(t(l))}</option>`).join('')}
+      </select>
+      <span class="select-chevron">${icons.chevron}</span>
+    </div>`
+}
+
+function renderGameLanguageSelectHtml(id: string): string {
+  const field = launchFields.find(f => f.key === 'gameLanguage')
+  const choices = field?.choices ?? []
+  const current = config.launch.gameLanguage || 'auto'
+  return `
+    <div class="select-wrap wide">
+      <select id="${id}" class="select-native" data-option="gameLanguage">
+        ${choices.map(([v, l]) => `<option value="${esc(v)}"${current === v ? ' selected' : ''}>${esc(t(l))}</option>`).join('')}
       </select>
       <span class="select-chevron">${icons.chevron}</span>
     </div>`
@@ -1077,80 +1091,19 @@ function renderXessBannerOnPlay(): string {
 }
 
 function renderQuickGraphicsInner(): string {
-  const up = settingValue('upscaler')
-  const fg = settingValue('frame_generation')
-  const fgOff = fg === 'default' || fg === 'off'
-  const gen = settingValue('frame_generator')
-
-  const row = (label: string, hint: string, control: string): string => `
-      <div class="quick-item">
-        <div class="quick-copy">
-          <span class="quick-label">${label}</span>
-          <small class="quick-hint">${hint}</small>
-        </div>
-        <div class="quick-pair">${control}</div>
-      </div>`
-
   return `
-    <div class="quick-grid">
-      ${row(
-        'Profile',
-        config.launch.console === 'low'
-          ? 'Low: lightweight RAGE 9 cuts for higher FPS on constrained GPUs.'
-          : config.launch.console === 'xbox-x' || config.launch.console === 'high'
-            ? 'Xbox X: 100% original Xbox X default graphics (4K target).'
-            : 'Xbox S: 100% original Xbox S default graphics with PC engine optimizations.',
-        renderConsoleSelectHtml('quick-console'),
-      )}
-      ${row(t('Resolution'), t('Size of the game window.'), renderResolutionSelectHtml('quick-resolution'))}
-      ${row(
-        t('Upscaler'),
-        t('Draws at a lower resolution and upscales the picture.'),
-        renderSegmentedHtml('setting', 'upscaler', up, segmentedTitleControls.upscaler) +
-          renderUpscalerModeSelectHtml('quick-upscaler-mode', up === 'off'),
-      )}
-      ${row(
-        t('Frame generation'),
-        !fgOff && gen === 'xess' && !isIntelGpu()
-          ? 'Intel XeSS runs at 2× on NVIDIA/AMD (3×/4× require Intel Arc).'
-          : !fgOff && gen === 'fsr'
-            ? 'AMD FSR inserts 1 generated frame (2×) on any GPU.'
-            : 'Inserts generated frames between rendered ones.',
-        renderSegmentedHtml('setting', 'frame_generation', fg, frameGenerationOptions()) +
-          renderSegmentedHtml('setting', 'frame_generator', gen, segmentedTitleControls.frame_generator, fgOff),
-      )}
-      ${row(
-        'FPS cap',
-        'Highest frame rate the game runs at.',
-        renderSegmentedHtml('setting', 'frame_rate', settingValue('frame_rate'), segmentedTitleControls.frame_rate),
-      )}
-      ${row(
-        'Hybrid RT Lite (Low-End RTX)',
-        'Keeps RTGI ON (no indoor bloom bugs) while shifting RT shadows & reflections to raster/screen-space fallbacks (+15–35% FPS, −300–600 MB VRAM).',
-        `<label class="switch" title="Toggle Hybrid RT Lite">
-          <input type="checkbox" data-option="rtLite"${config.launch.rtLite ? ' checked' : ''}>
-          <span class="switch-track"></span>
-        </label>`,
-      )}
-      ${row(
-        'ChronoRT (Half-Rate RT)',
-        'Half-rate checkerboard / tightened RT ray budgets cut RT GPU load ~35–50% on weak RT hardware (opt-in).',
-        `<label class="switch" title="Toggle ChronoRT (Half-Rate RT)">
-          <input type="checkbox" data-option="chronoRt"${config.launch.chronoRt ? ' checked' : ''}>
-          <span class="switch-track"></span>
-        </label>`,
-      )}
-      ${row(
-        'Turbo / Max-FPS Mode',
-        'Imperceptible visual cuts (tree tessellation & grass shadows off, 85% draw scale, low volumetrics/hair/decal) on Low/Balanced while keeping High 1:1.',
-        `<label class="switch" title="Toggle Turbo / Max-FPS Mode">
-          <input type="checkbox" data-option="turbo"${config.launch.turbo ? ' checked' : ''}>
-          <span class="switch-track"></span>
-        </label>`,
-      )}
+    <div class="quick-chip">
+      <span class="quick-chip-label">Profile</span>
+      ${renderConsoleSelectHtml('quick-console')}
     </div>
-    ${renderXessBannerOnPlay()}
-    ${renderMfgBannerOnPlay()}`
+    <div class="quick-chip">
+      <span class="quick-chip-label">Resolution</span>
+      ${renderResolutionSelectHtml('quick-resolution')}
+    </div>
+    <div class="quick-chip">
+      <span class="quick-chip-label">Language</span>
+      ${renderGameLanguageSelectHtml('quick-game-language')}
+    </div>`
 }
 
 function updateQuickGraphics(): void {
@@ -1202,22 +1155,31 @@ function renderPlay(): string {
       </div>`
   }
 
+  const gpuName = hardware?.gpu ? compactGpuName(hardware.gpu, true) : 'Detecting GPU…'
+  const vramGb = hardware?.vramBytes ? hardware.vramBytes / 1024 ** 3 : 0
+  const vramText = vramGb > 0 ? `${Math.round(vramGb)} GB VRAM` : ''
+  const ramText = hardware?.ramBytes ? `${Math.round(hardware.ramBytes / 1024 ** 3)} GB RAM` : ''
+  const coresText = hardware?.logicalCores ? `${hardware.logicalCores}T CPU` : ''
+  const hwSub = [vramText, ramText, coresText].filter(Boolean).join(' · ')
+  const ver = boot?.appVersion || pkg.version
+
   return `
-    <div class="play-stack">
-      <section class="live-panel" id="hero-telemetry" aria-label="Live game stats" hidden>
-        <div class="live-stat">
-          <span class="live-stat-label">Frame rate</span>
-          <span class="live-stat-val" id="telemetry-fps">—</span>
-        </div>
-        <div class="live-stat">
-          <span class="live-stat-label">Frame time</span>
-          <span class="live-stat-val" id="telemetry-ms">—</span>
-        </div>
-        <div class="live-stat">
-          <span class="live-stat-label">Session</span>
-          <span class="live-stat-val" id="telemetry-elapsed">00:00</span>
-        </div>
-      </section>
+    <div class="launcher-home">
+      <div class="launcher-home-top">
+        <section class="live-panel" id="hero-telemetry" aria-label="Live game stats" hidden>
+          <div class="live-stat">
+            <span class="live-stat-label">Frame rate</span>
+            <span class="live-stat-val" id="telemetry-fps">—</span>
+          </div>
+          <div class="live-stat">
+            <span class="live-stat-label">Frame time</span>
+            <span class="live-stat-val" id="telemetry-ms">—</span>
+          </div>
+          <div class="live-stat">
+            <span class="live-stat-label">Session</span>
+            <span class="live-stat-val" id="telemetry-elapsed">00:00</span>
+          </div>
+        </section>
         <div class="shader-drawer" id="shader-drawer" aria-label="Shader preparation" hidden>
           <div class="shader-drawer-top">
             <div class="shader-drawer-title">
@@ -1240,24 +1202,53 @@ function renderPlay(): string {
             <div class="shader-counter"><dt>Elapsed</dt><dd id="shader-c-elapsed">00:00</dd></div>
           </dl>
         </div>
+      </div>
 
-      <section class="quick-card" aria-label="Quick graphics settings">
-        <div class="section-head">
-          <h2 class="section-title">Quick settings</h2>
-          <button type="button" class="link-btn" data-jump-settings="graphics">
-            <span>All settings</span>${icons.arrowRight}
-          </button>
+      <div class="launcher-home-bottom">
+        <div class="launcher-hero">
+          <div class="launcher-kicker">
+            <span class="launcher-ver-tag">v${esc(ver)}</span>
+            <span>XBOX SERIES COMPATIBILITY LAYER</span>
+          </div>
+          <h1 class="launcher-title">cekcok<em>GG</em></h1>
+          <p class="launcher-sub">DirectX 12 translation layer</p>
+
+          <div class="launcher-quick-strip" id="quick-graphics-body">
+            ${renderQuickGraphicsInner()}
+          </div>
+
+          <div class="launcher-cta-row">
+            <button type="button" class="launcher-play-cta" data-process="play">
+              ${icons.play}
+              <span>PLAY</span>
+            </button>
+            <button type="button" class="launcher-sec-cta" data-process="shaders">
+              ${icons.shaders}
+              <span>Prepare Shaders</span>
+            </button>
+            <button type="button" class="launcher-icon-cta" data-jump-settings="graphics" title="All Graphics Settings">
+              ${icons.settings}
+            </button>
+          </div>
         </div>
-        <div id="quick-graphics-body">${renderQuickGraphicsInner()}</div>
-      </section>
 
-      <footer class="facts-bar" id="play-facts">${renderFactsBarInner()}</footer>
+        <div class="telemetry-card" title="Detected Hardware">
+          <div class="telemetry-card-gpu">${esc(gpuName)}</div>
+          ${hwSub ? `<div class="telemetry-card-meta">${esc(hwSub)}</div>` : ''}
+        </div>
+      </div>
     </div>`
 }
 
 /* ============================================================================
  * SETTINGS VIEW (Downhill Revived Style: Clean Tabs, Flat Rows, Auto-Save)
  * ============================================================================ */
+
+function renderImpactTags(key: string): string {
+  const tags = settingImpactTags[key]
+  if (!tags?.length) return ''
+  return tags.map(tag => `<span class="impact-tag is-${tag.tone}">${esc(tag.label)}</span>`).join('')
+}
 
 function renderTitleSettingRow(def: Definition): string {
   const isRes = def.launchOnly && def.key === 'resolution'
@@ -1320,6 +1311,7 @@ function renderTitleSettingRow(def: Definition): string {
       <div class="setting-info">
         <div class="setting-label-row">
           <label class="setting-label" for="${id}">${esc(t(def.label))}</label>
+          ${renderImpactTags(def.key)}
           <span class="mod-dot" title="${esc(t('Modified from default'))}"></span>
         </div>
         <p class="setting-desc">${esc(t(desc))}</p>
@@ -1425,6 +1417,7 @@ function renderLaunchFieldRow(field: LaunchFieldMeta): string {
       <div class="setting-info">
         <div class="setting-label-row">
           <label class="setting-label" for="${id}">${esc(t(field.label))}</label>
+          ${renderImpactTags(field.key)}
           <span class="mod-dot" title="${esc(t('Modified from default'))}"></span>
         </div>
         <p class="setting-desc">${esc(t(desc))}</p>
@@ -1688,7 +1681,6 @@ function drawSettingsTabContent(): void {
       <div class="flat-rows">
         ${gameTabLaunchFields.map(renderFieldByKey).join('')}
       </div>
-      ${renderAppearanceSection(config, paletteOpen)}
       <div class="adv-section">
         <h3 class="adv-section-title">${esc(t('Paths & Driver Profile'))}</h3>
         <div class="flat-rows">
@@ -1735,8 +1727,9 @@ function drawSettingsTabContent(): void {
 
   const engineHtml = filterKeys(advancedEngineFields, 'engine performance tuning')
   const overridesHtml =
-    filterKeys(advancedOverrideFields, 'overrides entitlements mfg unlocker') +
-    (matches('shader replacements folder override', 'shaderReplace') ? renderPathSettingRow('shaderReplace') : '')
+    filterKeys(advancedOverrideFields, 'overrides entitlements mfg unlocker mods') +
+    (matches('shader replacements folder override', 'shaderReplace') ? renderPathSettingRow('shaderReplace') : '') +
+    (matches('native mods folder dll asi override', 'modsDir') ? renderPathSettingRow('modsDir') : '')
 
   const advancedDefs = [...definitions.values()].filter(def => def.advanced)
   let untestedCount = 0
@@ -1982,7 +1975,7 @@ function applyTokenColorChange(tokenKey: string, hexValue: string, fromCoreAccen
   const resetBtn = el<HTMLButtonElement>('palette-reset-btn')
   if (resetBtn) {
     resetBtn.textContent = custom ? 'Reset Overrides' : 'Reset Default'
-    resetBtn.disabled = !custom && activePreset === 'ember'
+    resetBtn.disabled = !custom && activePreset === 'cekcok'
   }
 
   scheduleColorSave()
@@ -2550,7 +2543,7 @@ async function applySetupFix(id: string): Promise<boolean> {
           const profileLabel =
             preset.console === 'low'
               ? 'Low'
-              : preset.console === 'xbox-x' || preset.console === 'high'
+              : preset.console === 'xbox-x'
                 ? 'Xbox X'
                 : 'Xbox S'
           await saveConfig(`Console: ${profileLabel}`)
@@ -2590,6 +2583,7 @@ async function applyAllSetupFixes(): Promise<void> {
 function selectTab(next: Tab, focus = false): void {
   if (tab !== next) {
     tab = next
+    el('app-frame')?.setAttribute('data-tab', tab)
     if (notice && !notice.error) setNotice()
     renderPane()
     const canvas = el('canvas')
@@ -2812,8 +2806,10 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * Auto-Updater (GitHub Releases, git.gtahub.st mirror)
  * ============================================================================ */
 
+const UPDATE_ICON_SVG = `<svg class="rail-update-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6"/><path d="M13.8 2.5v2.9h-2.9"/></svg>`
+
 function drawUpdateUi(): void {
-  const version = boot?.appVersion || '0.3.0'
+  const version = boot?.appVersion || pkg.version
   const railBtn = el<HTMLButtonElement>('rail-update-btn')
   if (railBtn) {
     railBtn.disabled = updateChecking || updateInstalling
@@ -2821,13 +2817,13 @@ function drawUpdateUi(): void {
     if (updateInstalling) {
       railBtn.innerHTML = `<span class="dot live"></span><span class="rail-update-label">Updating…</span>`
     } else if (updateChecking) {
-      railBtn.innerHTML = `<span class="rail-update-ver">v${esc(version)}</span><span class="rail-update-label">Checking…</span>`
+      railBtn.innerHTML = `${UPDATE_ICON_SVG}<span class="rail-update-ver">v${esc(version)}</span><span class="rail-update-label">Checking…</span>`
     } else if (updateInfo?.updateAvailable) {
       railBtn.innerHTML = `<span class="dot live"></span><span class="rail-update-label">Update v${esc(updateInfo.latestVersion)}</span>`
       railBtn.title = `cekcokGG v${updateInfo.latestVersion} is available — click to install`
     } else {
-      railBtn.innerHTML = `<span class="rail-update-ver">v${esc(version)}</span><span class="rail-update-label">Check updates</span>`
-      railBtn.title = `cekcokGG v${version}`
+      railBtn.innerHTML = `${UPDATE_ICON_SVG}<span class="rail-update-ver">v${esc(version)}</span><span class="rail-update-label">Check updates</span>`
+      railBtn.title = `cekcokGG v${version} — Check for updates`
     }
   }
 
@@ -3060,14 +3056,7 @@ function wireEvents(): void {
 
   app.addEventListener('change', event => {
     const target = event.target as HTMLInputElement | HTMLSelectElement
-    if (target.dataset.launcherLanguage) {
-      const nextLang = setLanguage(target.value) as Language
-      config.language = nextLang
-      syncShellTranslations()
-      renderPane()
-      updateChrome()
-      void saveConfig(t('Launcher Language')).catch(() => undefined)
-    } else if (target.dataset.path) {
+    if (target.dataset.path) {
       void changePath(target.dataset.path as keyof Paths | 'mfgUnlocker', target.value.trim())
     } else if (target.dataset.setting) {
       saveTitleSetting(target.dataset.setting, target.value)
@@ -3304,16 +3293,19 @@ function syncShellTranslations(): void {
 }
 
 function mountShell(): void {
+  const ver = boot?.appVersion || pkg.version
   app.innerHTML = `
-    <div class="app-frame cekcok-frame" id="app-frame">
+    <div class="app-frame cekcok-frame" id="app-frame" data-tab="${tab}">
+      <div class="vice-backdrop" aria-hidden="true"></div>
       <header class="titlebar cekcok-topbar" data-tauri-drag-region>
-        <div class="topbar-brand" data-tauri-drag-region aria-label="cekcokGG v0.5.0">
+        <div class="topbar-brand" data-tauri-drag-region aria-label="cekcokGG v${ver}">
           <div class="wordmark-emblem" data-tauri-drag-region>
             <img class="wordmark-logo" src="${brandLogoUrl}" alt="cekcokGG" width="30" height="30" draggable="false">
           </div>
           <span class="wordmark-name" data-tauri-drag-region>cekcok<em>GG</em></span>
           <button type="button" class="rail-update-btn topbar-ver-pill" id="rail-update-btn" data-action="check-update" title="Check for updates">
-            <span class="rail-update-ver">v0.5.0</span>
+            ${UPDATE_ICON_SVG}
+            <span class="rail-update-ver">v${ver}</span>
             <span class="rail-update-label">Check updates</span>
           </button>
         </div>

@@ -33,6 +33,24 @@ function Get-WatchStamp {
 }
 
 $script:Proc = $null
+$script:LauncherProc = $null
+
+function Stop-Launcher {
+    if ($script:LauncherProc -and !$script:LauncherProc.HasExited) {
+        Stop-Process -Id $script:LauncherProc.Id -Force -ErrorAction SilentlyContinue
+    }
+    $script:LauncherProc = $null
+}
+
+function Start-Launcher {
+    $launcherDir = Join-Path $Root "launcher"
+    if (Test-Path (Join-Path $launcherDir "package.json")) {
+        Write-Host "[ui-viewer:watch] Starting Launcher Vite HMR (http://127.0.0.1:1420/)..." -ForegroundColor Cyan
+        $script:LauncherProc = Start-Process -FilePath "cmd.exe" `
+            -ArgumentList "/c", "pnpm --dir `"$launcherDir`" dev" `
+            -NoNewWindow -PassThru
+    }
+}
 
 function Stop-Viewer {
     if ($script:Proc -and !$script:Proc.HasExited) {
@@ -61,6 +79,7 @@ function Build-Viewer {
 }
 
 try {
+    Start-Launcher
     Write-Host "[ui-viewer:watch] Initial build..." -ForegroundColor Cyan
     if (Build-Viewer) {
         Start-Viewer $Open.IsPresent
@@ -85,4 +104,5 @@ try {
     }
 } finally {
     Stop-Viewer
+    Stop-Launcher
 }

@@ -246,12 +246,17 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_XESS_FG",
     "LARP_MFG_UNLOCKER",
     "LARP_DLSS_PRESET",
+    "LARP_RR_PRESET",
     "LARP_DLSS_INT8",
     "LARP_DLSS_INT8_DIR",
+    "LARP_ANTILAG",
     "LARP_OWNED",
     "LARP_HANDHELD",
+    "LARP_PASCAL_MODE",
     "LARP_RT",
     "LARP_VRS",
+    "LARP_DRS",
+    "LARP_HDR_PAPER_WHITE",
     "LARP_RT_LITE",
     "LARP_CHRONO_RT",
     "LARP_TURBO",
@@ -265,6 +270,11 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_VSYNC",
     "LARP_ASYNC_COMPUTE",
     "LARP_WEATHER_FIX",
+    "LARP_AUDIO_LITE",
+    "LARP_AUDIO_BUFFER_MS",
+    "LARP_CORES",
+    "LARP_NO_MODS",
+    "LARP_MODS_DIR",
     "LARP_DS_TRIGGERS",
     "LARP_DS_HAPTICS",
     "LARP_DS_TRIGGER_STRENGTH",
@@ -345,6 +355,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     }
 
     config::validate_path("bindings", &paths.bindings)?;
+    config::validate_path("modsDir", &paths.mods_dir)?;
     let data = config::data_dir(&paths.data_dir)?;
     child.env("LARP_DATA_DIR", data);
     let dlss_dir = resolve_runtime_dir(root, &paths.game_dir, "dlss", "nvngx_dlss.dll")
@@ -432,6 +443,12 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     if launch.dlss_preset != DEFAULT {
         child.env("LARP_DLSS_PRESET", &launch.dlss_preset);
     }
+    if launch.rr_preset != DEFAULT {
+        child.env("LARP_RR_PRESET", &launch.rr_preset);
+    }
+    if launch.antilag != "auto" && !launch.antilag.is_empty() {
+        child.env("LARP_ANTILAG", &launch.antilag);
+    }
     if launch.dlss_int8 != "off" {
         let dir = resolve_runtime_dir(root, &paths.game_dir, "dlss-int8", "dlssg_sm86.dll")
             .unwrap_or_else(|| root.join("dlss-int8"));
@@ -450,19 +467,31 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         child.env("LARP_OWNED", owned.join(","));
     }
 
+    if matches!(launch.rt.as_str(), "hardware" | "off") {
+        child.env("LARP_RT", &launch.rt);
+    }
     child
-        .env("LARP_RT", "hardware")
         .env(
             "LARP_LAZY_PIPELINES",
             if launch.lazy_pipelines { "1" } else { "0" },
         )
         .env(
             "LARP_PERF_OVERLAY",
-            if launch.perf_overlay { "1" } else { "0" },
+            match launch.perf_overlay.as_str() {
+                "full" => "1",
+                "simple" => "simple",
+                _ => "0",
+            },
         )
         .env("LARP_ULTRAWIDE", if launch.ultrawide { "1" } else { "0" });
     if !launch.vrs.is_empty() && launch.vrs != "auto" {
         child.env("LARP_VRS", &launch.vrs);
+    }
+    if !launch.drs.is_empty() && launch.drs != "auto" {
+        child.env("LARP_DRS", &launch.drs);
+    }
+    if let Some(nits) = launch.hdr_paper_white {
+        child.env("LARP_HDR_PAPER_WHITE", nits.to_string());
     }
     if launch.rt_lite {
         child.env("LARP_RT_LITE", "1");
@@ -470,14 +499,15 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     if launch.chrono_rt {
         child.env("LARP_CHRONO_RT", "1");
     }
-    // Original Xbox Series S and Xbox Series X preserve 1:1 console RAGE visuals,
-    // so never force Turbo on them; Turbo only applies to Low (Xbox S) or explicit legacy modes.
-    let turbo_active = launch.turbo
-        && !matches!(
-            launch.console.as_str(),
-            "xbox-s" | "xbox-x" | "high" | "series-x" | "series-s" | "balanced"
-        );
-    child.env("LARP_TURBO", if turbo_active { "1" } else { "0" });
+    if launch.turbo {
+        child.env("LARP_TURBO", "1");
+    }
+    if launch.handheld_mode {
+        child.env("LARP_HANDHELD", "1");
+    }
+    if launch.pascal_mode {
+        child.env("LARP_PASCAL_MODE", "1");
+    }
     if launch.subrender_workers > 0 {
         child.env(
             "LARP_SUBRENDER_WORKERS",
@@ -501,6 +531,22 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     }
     if launch.weather_fix {
         child.env("LARP_WEATHER_FIX", "1");
+    }
+    if launch.audio_lite == "on" {
+        child.env("LARP_AUDIO_LITE", "1");
+    } else if launch.audio_lite == "off" {
+        child.env("LARP_AUDIO_LITE", "0");
+    }
+    if let Some(ms) = launch.audio_buffer_ms {
+        child.env("LARP_AUDIO_BUFFER_MS", ms.to_string());
+    }
+    if launch.cpu_cores != "fast" && !launch.cpu_cores.is_empty() {
+        child.env("LARP_CORES", &launch.cpu_cores);
+    }
+    if launch.no_mods {
+        child.env("LARP_NO_MODS", "1");
+    } else if !paths.mods_dir.as_os_str().is_empty() {
+        child.env("LARP_MODS_DIR", &paths.mods_dir);
     }
     // DualSense: left unset when on, so they turn on only while a PlayStation
     // pad is connected (`1` would force the PS5 rumble curve on Xbox pads too).
@@ -1301,7 +1347,7 @@ mod tests {
             "LARP_RT_FAST_TRACE",
             "LARP_SLFG_NO_CAMERA",
             "LARP_SHADER_OPT",
-            "LARP_NO_MODS",
+            "LARP_INFLATE_STATS",
         ] {
             assert!(!is_managed_larp_env(key), "{key} is a user override and must not be cleared");
         }
@@ -1425,32 +1471,21 @@ mod tests {
             },
             ..Default::default()
         };
-        assert!(config.launch.turbo);
+        assert!(!config.launch.turbo);
 
-        // Default `xbox-s` preserves original Xbox Series S visuals (Turbo off).
+        // Default omits `LARP_TURBO` so engine profile defaults apply (`xbox-s` = off, `low` = on).
         let child = prepare_command(&config, &root, Kind::Play).unwrap();
         let env: std::collections::HashMap<_, _> = child.get_envs().collect();
-        assert_eq!(
-            env[std::ffi::OsStr::new("LARP_TURBO")],
-            Some(std::ffi::OsStr::new("0"))
-        );
+        assert!(!env.contains_key(std::ffi::OsStr::new("LARP_TURBO")));
 
-        // `low` activates Turbo when enabled.
-        config.launch.console = "low".into();
-        let child = prepare_command(&config, &root, Kind::Play).unwrap();
-        let env: std::collections::HashMap<_, _> = child.get_envs().collect();
-        assert_eq!(
-            env[std::ffi::OsStr::new("LARP_TURBO")],
-            Some(std::ffi::OsStr::new("1"))
-        );
-
-        config.launch.turbo = false;
+        // Explicitly enabling Turbo passes `LARP_TURBO=1` on any profile.
+        config.launch.turbo = true;
         config.launch.vrs = "foveated-aggressive".into();
         let child = prepare_command(&config, &root, Kind::Play).unwrap();
         let env: std::collections::HashMap<_, _> = child.get_envs().collect();
         assert_eq!(
             env[std::ffi::OsStr::new("LARP_TURBO")],
-            Some(std::ffi::OsStr::new("0"))
+            Some(std::ffi::OsStr::new("1"))
         );
         assert_eq!(
             env[std::ffi::OsStr::new("LARP_VRS")],

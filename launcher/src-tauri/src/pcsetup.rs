@@ -67,7 +67,7 @@ impl Check {
 pub fn recommended_preset(vram_gb: f64) -> Option<(&'static str, &'static str)> {
     if vram_gb <= 0.0 {
         None
-    } else if vram_gb < 4.0 {
+    } else if vram_gb <= 4.5 {
         Some(("low", "2 levels down"))
     } else if vram_gb < 11.0 {
         Some(("xbox-s", "default"))

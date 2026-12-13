@@ -52,6 +52,14 @@ export const pathFields: PathFieldMeta[] = [
     advanced: true,
     help: 'Leave blank to use bundled shader-replace/',
   },
+  {
+    key: 'modsDir',
+    label: 'Native Mods Folder (.dll / .asi)',
+    shortLabel: 'Mods',
+    optional: true,
+    advanced: true,
+    help: 'Optional extra folder for native .dll / .asi mods (searched before mods/ beside cekcokgg.exe)',
+  },
 ]
 
 export type LaunchControlType = 'segmented' | 'select' | 'toggle' | 'integer' | 'decimal' | 'dll'
@@ -75,13 +83,49 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'console',
     label: 'Performance Profile',
     description:
-      'Low: lightweight RAGE 9 cuts (50% upscale, 50% crowd/traffic, 0.65x tree imposters, low BVH/RT shadows) for constrained GPUs. Xbox S (Default): 100% original Xbox S defaults with PC engine optimizations. Xbox X: 100% original Xbox X defaults.',
+      'Low: lightweight RAGE 9 cuts for constrained GPUs (Turbo on by default). Xbox S (Default): 100% original Xbox S visual defaults. Xbox X: 100% original Xbox X visual defaults.',
     control: 'select',
     choices: [
       ['low', 'Low'],
-      ['xbox-s', 'Xbox S (Default)'],
+      ['xbox-s', 'Xbox S'],
       ['xbox-x', 'Xbox X'],
     ],
+  },
+  {
+    key: 'rt',
+    label: 'Ray Tracing (DXR)',
+    description:
+      'Auto uses hardware DXR on supported GPUs and falls back cleanly on non-DXR / Pascal 4 GB cards. Off disables TLAS/ray tracing (~1 MiB RT VRAM).',
+    control: 'select',
+    choices: [
+      ['auto', 'Auto'],
+      ['hardware', 'Hardware DXR'],
+      ['off', 'Off (Zero-RT)'],
+    ],
+  },
+  {
+    key: 'drs',
+    label: 'Dynamic Resolution Scaling (DRS)',
+    description:
+      'Automatically adjusts internal render scale to hold a target frame rate (LARP_DRS). Auto enables 30 FPS on Pascal and 35 FPS on Handheld, Off on desktop.',
+    control: 'select',
+    choices: [
+      ['auto', 'Auto'],
+      ['off', 'Off'],
+      ['30', 'Target 30 FPS'],
+      ['40', 'Target 40 FPS'],
+      ['60', 'Target 60 FPS'],
+    ],
+  },
+  {
+    key: 'hdrPaperWhite',
+    label: 'HDR Paper White',
+    description: 'SDR/UI reference brightness in HDR10 mode (LARP_HDR_PAPER_WHITE, 80–500 nits). Leave blank for 150 nits.',
+    control: 'integer',
+    min: 80,
+    max: 500,
+    placeholder: '150',
+    unit: 'nits',
   },
   {
     key: 'vrs',
@@ -112,7 +156,19 @@ export const launchFields: LaunchFieldMeta[] = [
   {
     key: 'turbo',
     label: 'Turbo / Max-FPS Mode',
-    description: 'Imperceptible visual cuts (tree tessellation & grass shadows off, 85% draw scale, low volumetrics/hair/decal) on Low/Balanced while keeping High 1:1.',
+    description: 'Forces Turbo soft defaults (tree tessellation & grass shadows off, 85% draw scale, low volumetrics/hair/decal) on any profile. Enabled automatically on Low.',
+    control: 'toggle',
+  },
+  {
+    key: 'handheldMode',
+    label: 'Handheld Optimization Mode',
+    description: 'Enables handheld-tuned RTGI-only, ChronoRT, aggressive VRS, and 35 FPS DRS defaults (LARP_HANDHELD=1) for Steam Deck / ROG Ally / MSI Claw.',
+    control: 'toggle',
+  },
+  {
+    key: 'pascalMode',
+    label: 'Pascal 4 GB / Zero-DXR Mode',
+    description: 'Forces 4 GB VRAM budget relief and Zero-DXR fallback (LARP_PASCAL_MODE=1). Auto-promoted on Low if your GPU lacks DXR/Mesh Shaders or has ≤4.5 GB VRAM.',
     control: 'toggle',
   },
   {
@@ -124,8 +180,13 @@ export const launchFields: LaunchFieldMeta[] = [
   {
     key: 'perfOverlay',
     label: 'Performance Overlay',
-    description: 'Shows frame time, FPS, and VRAM usage on screen (toggle anytime with F9).',
-    control: 'toggle',
+    description: 'Initial HUD mode on launch (F9 cycles Off → Simple → Full anytime in-game).',
+    control: 'select',
+    choices: [
+      ['off', 'Off'],
+      ['simple', 'Simple (Compact)'],
+      ['full', 'Full (FPS, Frame Time & VRAM)'],
+    ],
   },
   {
     key: 'hidePipelineBanner',
@@ -232,6 +293,44 @@ export const launchFields: LaunchFieldMeta[] = [
     control: 'toggle',
   },
   {
+    key: 'audioLite',
+    label: 'Audio Lite (Bypass Heavy Reverb DSP)',
+    description: 'Bypasses heavy convolution reverb DSP and caps audio workers to save CPU (LARP_AUDIO_LITE). Auto enables on Low / Pascal.',
+    control: 'select',
+    choices: [
+      ['auto', 'Auto'],
+      ['on', 'On'],
+      ['off', 'Off'],
+    ],
+  },
+  {
+    key: 'audioBufferMs',
+    label: 'Audio Buffer Size',
+    description: 'Audio output ring buffer in milliseconds (LARP_AUDIO_BUFFER_MS, 0–500). Raise slightly (e.g. 80–120) if audio crackles under heavy load. Default: 60 ms.',
+    control: 'integer',
+    min: 0,
+    max: 500,
+    placeholder: '60',
+    unit: 'ms',
+  },
+  {
+    key: 'cpuCores',
+    label: 'CPU Core Affinity',
+    description: 'Fast binds the game to P-cores / V-Cache CCD and background tasks to remaining cores (default). Free leaves scheduling to Windows.',
+    control: 'select',
+    choices: [
+      ['fast', 'Fast (P-Cores / V-Cache)'],
+      ['title', 'Title Only'],
+      ['free', 'Free (OS Default)'],
+    ],
+  },
+  {
+    key: 'noMods',
+    label: 'Disable Native Mods',
+    description: 'Skips loading native .dll / .asi mods from mods/ or custom mods folder (LARP_NO_MODS=1).',
+    control: 'toggle',
+  },
+  {
     key: 'asyncCompute',
     label: 'Async Compute Queue',
     description: 'Runs compute workloads on a dedicated D3D12 compute queue for higher 1% lows. Turn Off if you experience GPU device-removed crashes on older drivers.',
@@ -253,9 +352,27 @@ export const launchFields: LaunchFieldMeta[] = [
   {
     key: 'dlssPreset',
     label: 'DLSS Render Preset',
-    description: 'Transformer / CNN render preset for DLSS. Layer defaults to Preset K.',
+    description: 'Transformer / CNN render preset for DLSS (LARP_DLSS_PRESET). Layer defaults to Preset K.',
     control: 'select',
-    choices: [['default', 'Default (K)'], ...pairChoices('M', 'L', 'K', 'J', 'E', 'D', 'C', 'B', 'A')],
+    choices: [['default', 'Default (K)'], ...pairChoices('O', 'N', 'M', 'L', 'K', 'J', 'E', 'D', 'C', 'B', 'A')],
+  },
+  {
+    key: 'rrPreset',
+    label: 'DLSS Ray Reconstruction Preset',
+    description: 'Render preset for DLSS Ray Reconstruction (LARP_RR_PRESET). Layer defaults to Preset F.',
+    control: 'select',
+    choices: [['default', 'Default (F)'], ...pairChoices('M', 'L', 'K', 'J', 'G', 'F', 'E', 'D', 'C', 'B', 'A')],
+  },
+  {
+    key: 'antilag',
+    label: 'AMD Anti-Lag 2',
+    description: 'Low-latency frame pacing for AMD Radeon GPUs (LARP_ANTILAG). Auto probes on AMD cards.',
+    control: 'select',
+    choices: [
+      ['auto', 'Auto (AMD)'],
+      ['on', 'On'],
+      ['off', 'Off'],
+    ],
   },
   {
     key: 'dlssInt8',
@@ -334,6 +451,38 @@ export const launchFields: LaunchFieldMeta[] = [
     control: 'toggle',
   },
 ]
+
+export interface ImpactTag {
+  label: string
+  tone: 'fps' | 'vram' | 'cpu'
+}
+
+export const settingImpactTags: Record<string, ImpactTag[]> = {
+  rt: [
+    { label: '+FPS', tone: 'fps' },
+    { label: '−VRAM', tone: 'vram' },
+  ],
+  drs: [{ label: '+FPS', tone: 'fps' }],
+  vrs: [{ label: '+FPS', tone: 'fps' }],
+  rtLite: [
+    { label: '+FPS', tone: 'fps' },
+    { label: '−VRAM', tone: 'vram' },
+  ],
+  chronoRt: [{ label: '+FPS', tone: 'fps' }],
+  turbo: [{ label: '+FPS', tone: 'fps' }],
+  texture_detail: [{ label: '−VRAM', tone: 'vram' }],
+  upscaler: [{ label: '+FPS', tone: 'fps' }],
+  frame_generation: [{ label: '+FPS', tone: 'fps' }],
+  draw_scale: [{ label: '+CPU', tone: 'cpu' }],
+  crowd_density: [{ label: '+CPU', tone: 'cpu' }],
+  traffic_density: [{ label: '+CPU', tone: 'cpu' }],
+  audioLite: [{ label: '+CPU', tone: 'cpu' }],
+  handheldMode: [
+    { label: '+FPS', tone: 'fps' },
+    { label: '−VRAM', tone: 'vram' },
+  ],
+  pascalMode: [{ label: '−VRAM', tone: 'vram' }],
+}
 
 export const settingsTabs: { id: SettingsTab; label: string }[] = [
   { id: 'graphics', label: 'Graphics' },
@@ -450,12 +599,15 @@ export const graphicsTabFields: string[] = [
   'console',
   'display_mode',
   'hdr',
+  'hdrPaperWhite',
   'resolution',
   'ultrawide',
   'allowTearing',
   'vsync',
   'frame_rate',
   'texture_detail',
+  'rt',
+  'drs',
   'vrs',
   'rtLite',
   'chronoRt',
@@ -478,8 +630,8 @@ export const postfxFields: string[] = [
   'heat_haze',
 ]
 
-/** World detail & population: lower to cut CPU load in the city (applied live). */
-export const worldFields: string[] = ['draw_scale', 'crowd_density', 'traffic_density']
+/** World detail, camera & population: applied live in-game. */
+export const worldFields: string[] = ['first_person', 'draw_scale', 'crowd_density', 'traffic_density']
 
 /** Dedicated Upscaling & Frame Gen tab fields. */
 export const upscalingTabFields: string[] = [
@@ -487,6 +639,7 @@ export const upscalingTabFields: string[] = [
   'upscaler_mode',
   'dlssPreset',
   'ray_reconstruction',
+  'rrPreset',
   'dlssInt8',
   'upscaler_sharpening',
   'upscaler_sharpener',
@@ -494,6 +647,7 @@ export const upscalingTabFields: string[] = [
   'frame_generator',
   'useMfgUnlocker',
   'reflex',
+  'antilag',
 ]
 
 /** Game & everyday paths tab (launch preference + core user directories). */
@@ -502,6 +656,11 @@ export const gameTabPathKeys: (keyof Paths)[] = ['gameDir', 'larpExe', 'dataDir'
 
 /** Advanced tuning fields moved cleanly out of everyday tabs. */
 export const advancedEngineFields: string[] = [
+  'cpuCores',
+  'audioLite',
+  'audioBufferMs',
+  'handheldMode',
+  'pascalMode',
   'asyncCompute',
   'lazyPipelines',
   'subrenderWorkers',
@@ -517,16 +676,17 @@ export const advancedEngineFields: string[] = [
   'sync_interval',
 ]
 
-export const advancedOverrideFields: string[] = ['mfgUnlocker', 'ultimateEdition', 'viceCityPack']
+export const advancedOverrideFields: string[] = ['noMods', 'mfgUnlocker', 'ultimateEdition', 'viceCityPack']
 
 /** Friendly player-facing description overrides for common settings.ini fields. */
 export const friendlyDescriptions: Record<string, string> = {
   display_mode: 'Borderless fills the whole monitor with Direct Flip and instant Alt+Tab (default). Windowed uses a standard movable frame. Alt+Enter toggles anytime.',
   hdr: 'HDR10 output (BT.2020 PQ). Requires Windows HDR enabled on an HDR display; falls back cleanly to SDR otherwise (applies on next launch).',
   resolution: 'Output display resolution. 16:10 sizes (2560×1600, 1920×1200, ...) turn on the bundled any-resolution patches (VI-Ultrawide) automatically; uw-options.ini is not used with them.',
-  frame_rate: 'Target frame-rate cap. Leave Auto or pick 60 for smooth pacing.',
+  frame_rate: 'Target frame-rate cap (Auto, 20–240 FPS). Leave Auto or match your display refresh rate.',
+  first_person: 'Enables first-person camera mode (toggle live anytime in-game with F7).',
   upscaler: 'Render at a lower internal resolution and reconstruct cleanly with DLSS, FSR, or XeSS.',
-  upscaler_mode: 'Higher quality renders more native pixels; Performance gives more FPS. Native / DLAA renders at full resolution for the best image (Series X only, needs the most VRAM).',
+  upscaler_mode: 'Higher quality renders more native pixels; Performance gives more FPS. Native / DLAA renders at full resolution for the best image (Xbox X only, needs the most VRAM).',
   ray_reconstruction: 'Replaces built-in spatial RT denoisers with NVIDIA DLSS Ray Reconstruction (Preset F). Requires nvngx_dlssd.dll in Runtimes.',
   upscaler_sharpening: 'Post-upscale sharpening strength (HDR-safe AMD RCAS/CAS for DLSS, built-in RCAS for FSR).',
   upscaler_sharpener: 'DLSS sharpening filter: RCAS prevents halos and damps RT grain (default); CAS adds extra micro-contrast pop.',
@@ -569,6 +729,12 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
     { value: '30', label: '30' },
     { value: '40', label: '40' },
     { value: '60', label: '60' },
+    { value: '120', label: '120' },
+    { value: '240', label: '240' },
+  ],
+  first_person: [
+    { value: 'default', label: 'Off', matches: ['default', 'off'] },
+    { value: 'on', label: 'On' },
   ],
   upscaler: [
     { value: 'default', label: 'Auto' },

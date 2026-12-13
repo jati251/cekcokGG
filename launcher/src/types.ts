@@ -29,6 +29,7 @@ export interface Paths {
   cacheDir: string
   bindings: string
   shaderReplace: string
+  modsDir: string
 }
 
 export interface LaunchOptions {
@@ -41,16 +42,22 @@ export interface LaunchOptions {
   ultimateEdition: boolean
   viceCityPack: boolean
   dlssPreset: string
+  rrPreset: string
   dlssInt8: string
+  antilag: string
   rt: string
   vrs: string
+  drs: string
+  hdrPaperWhite: number | null
   rtLite: boolean
   chronoRt: boolean
   turbo: boolean
+  handheldMode: boolean
+  pascalMode: boolean
   mipBias: number | null
   subrenderWorkers: number
   lazyPipelines: boolean
-  perfOverlay: boolean
+  perfOverlay: 'off' | 'simple' | 'full'
   hidePipelineBanner: boolean
   autoMinimize: boolean
   gameLanguage: string
@@ -59,6 +66,10 @@ export interface LaunchOptions {
   vsync: boolean
   asyncCompute: boolean
   weatherFix: boolean
+  audioLite: string
+  audioBufferMs: number | null
+  cpuCores: string
+  noMods: boolean
   dsTriggers: boolean
   dsTriggerStrength: string
   dsLightbar: string

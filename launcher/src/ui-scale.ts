@@ -60,14 +60,6 @@ export async function applyUiScale(): Promise<void> {
   }
 }
 
-export function renderUiScaleControl(): string {
-  const current = readUiScale()
-  return `<div class="segmented" role="radiogroup" aria-label="Interface size">${UI_SCALE_CHOICES.map(
-    ([value, label]) =>
-      `<button type="button" class="seg-btn" data-ui-scale="${value}" aria-pressed="${value === current}">${label}</button>`,
-  ).join('')}</div>`
-}
-
 export async function syncWindowMaxState(): Promise<void> {
   try {
     const maximized = await getCurrentWindow().isMaximized()

@@ -122,59 +122,6 @@ impl Canvas {
         }
     }
 
-    /// Strokes an anti-aliased rounded rectangle outline, skipping all interior pixels.
-    fn stroke_rrect(
-        &mut self,
-        x0: u32,
-        y0: u32,
-        x1: u32,
-        y1: u32,
-        radius: f32,
-        thickness: f32,
-        mut color_at: impl FnMut(f32, f32) -> [u8; 3],
-    ) {
-        let (x0, x1) = (x0.min(self.w), x1.min(self.w));
-        let (y0, y1) = (y0.min(self.h), y1.min(self.h));
-        if x1 <= x0 || y1 <= y0 {
-            return;
-        }
-        let fw = (x1 - x0) as f32;
-        let fh = (y1 - y0) as f32;
-        let r = radius.min(fw * 0.5).min(fh * 0.5);
-        let half_t = (thickness * 0.5).max(0.5);
-        let band = (r.ceil() + thickness.ceil() + 2.0) as u32;
-        let (ix0, ix1) = ((x0 + band).min(x1), x1.saturating_sub(band).max(x0));
-        let (iy0, iy1) = ((y0 + band).min(y1), y1.saturating_sub(band).max(y0));
-        let edge_t = (thickness.ceil() as u32 + 2).min((x1 - x0) / 2);
-
-        for py in y0..y1 {
-            let fy = py as f32 + 0.5;
-            let ty = (py - y0) as f32 / fh;
-            let row_off = (py * self.w) as usize;
-            let mid_y = py >= iy0 && py < iy1;
-            let ranges: [(u32, u32); 2] = if mid_y {
-                [(x0, (x0 + edge_t).min(x1)), (x1.saturating_sub(edge_t).max(x0), x1)]
-            } else {
-                [(x0, x1), (0, 0)]
-            };
-            for (rx0, rx1) in ranges {
-                for px in rx0..rx1 {
-                    if mid_y && px >= ix0 && px < ix1 {
-                        continue;
-                    }
-                    let d = sdf_rrect(px as f32 + 0.5, fy, x0 as f32, y0 as f32, x1 as f32, y1 as f32, r);
-                    let ring = (d + half_t).abs() - half_t;
-                    let cov = (0.5 - ring).clamp(0.0, 1.0);
-                    if cov > 0.0 {
-                        let c = color_at((px - x0) as f32 / fw, ty);
-                        let idx = row_off + px as usize;
-                        self.pixels[idx] = blend(self.pixels[idx], c, cov);
-                    }
-                }
-            }
-        }
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn text(&mut self, x: i32, y: i32, max_x: u32, face: Face, h: u32, w: Weight, s: &str, col: [u8; 3]) {
         let _ = truetype::draw(&mut self.pixels, self.w, self.h, x, y, max_x, face, h, w, s, col);
@@ -360,7 +307,6 @@ fn draw_band(
                 }
                 x += 3;
             }
-            c.stroke_rrect(gx0, gy0, gx1, gy1 + one, rad, 1.0, |_, _| blend(p.border, p.fg, 0.16));
         }
         Band::Meter { parts, mark, thick } => {
             // Sleek pink-sunset slider bar with vertical tick mark (like Reference Image 1).
@@ -402,15 +348,7 @@ fn draw_toggle_switch(c: &mut Canvas, x: u32, y0: u32, row_h: u32, on: bool, sel
     } else {
         blend(p.bg, p.fg, 0.14)
     };
-    let border = if on {
-        blend(p.accent, p.fg, 0.35)
-    } else if selected {
-        p.bg
-    } else {
-        blend(p.border, p.fg, 0.35)
-    };
     c.fill_rrect(x, sy0, x + sw, sy0 + sh, rad, |_, _| track);
-    c.stroke_rrect(x, sy0, x + sw, sy0 + sh, rad, 1.0, |_, _| border);
     let pad = look.px(2).max(2);
     let knob = sh.saturating_sub(2 * pad).max(4);
     let kx = if on { x + sw - pad - knob } else { x + pad };
@@ -474,7 +412,7 @@ fn draw_footer(c: &mut Canvas, text: &str, y0: u32, row_h: u32, right_limit: u32
     }
 }
 
-fn mask_rounded_frame(c: &mut Canvas, look: &Look, p: &OverlayPalette) {
+fn mask_rounded_frame(c: &mut Canvas, look: &Look) {
     let rad = (8.0 * look.scale).max(5.0);
     let r_int = (rad.ceil() as u32 + 2).min(c.w / 2).min(c.h / 2);
     let corner_bg = [0, 0, 0];
@@ -496,9 +434,6 @@ fn mask_rounded_frame(c: &mut Canvas, look: &Look, p: &OverlayPalette) {
             }
         }
     }
-    c.stroke_rrect(0, 0, c.w, c.h, rad, 1.0, |tx, ty| {
-        blend(p.border, gradient3(p.accent, p.accent_tertiary, p.accent_secondary, tx), (1.0 - ty) * 0.42)
-    });
 }
 
 /// Rasterizes `panel` with `look` into an RGB [`Picture`].
@@ -582,8 +517,7 @@ pub(super) fn raster(panel: &Panel, look: Look) -> Picture {
                     };
                     let by0 = y0 + row_h.saturating_sub(ph) / 2;
                     let tab_bg = blend(p.surface, p.fg, 0.06);
-                    let tab_bd = blend(p.border, p.fg, 0.16);
-                    c.fill_slanted(bx0, by0, bx0 + pw, by0 + ph, 4.0 * look.scale, tab_bg, Some(tab_bd));
+                    c.fill_slanted(bx0, by0, bx0 + pw, by0 + ph, 4.0 * look.scale, tab_bg, None);
                     c.text((bx0 + pad_x + 1) as i32, (by0 + ph.saturating_sub(th) / 2) as i32, bx0 + pw + 4, Face::Condensed, fh, Weight::Bold, inner, p.fg);
                 } else {
                     let fh = if col <= 12 { head_px } else { small_px };
@@ -603,7 +537,6 @@ pub(super) fn raster(panel: &Panel, look: Look) -> Picture {
                 let rad = (ph as f32 * 0.5).max(3.0);
                 let fill = if is_sel { blend(p.bg, colour, 0.30) } else { blend(p.bg, colour, 0.18) };
                 c.fill_rrect(bx0, by0, bx0 + pw, by0 + ph, rad, |_, _| fill);
-                c.stroke_rrect(bx0, by0, bx0 + pw, by0 + ph, rad, 1.0, |_, _| blend(p.bg, colour, 0.65));
                 c.text((bx0 + pad_x) as i32, (by0 + ph.saturating_sub(th) / 2) as i32, bx0 + pw, Face::Condensed, fh, Weight::Bold, &label, colour);
             }
             TextKind::Footer => draw_footer(&mut c, text, y0, row_h, content_right, &look, p),
@@ -657,7 +590,7 @@ pub(super) fn raster(panel: &Panel, look: Look) -> Picture {
     }
 
     if look.border {
-        mask_rounded_frame(&mut c, &look, p);
+        mask_rounded_frame(&mut c, &look);
     }
 
     Picture { width, height, pixels: c.pixels }
