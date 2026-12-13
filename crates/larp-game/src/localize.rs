@@ -772,4 +772,17 @@ mod tests {
         assert!(!text_dump_enabled(Some("0")));
         assert!(!text_dump_enabled(None));
     }
+
+    #[test]
+    fn repo_id_id_json_parses_cleanly_with_rust_parser() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lang/id-ID.json");
+        if path.is_file() {
+            let text = std::fs::read_to_string(&path).expect("read lang/id-ID.json");
+            let entries = parse_flat_json(&text).expect("parse lang/id-ID.json");
+            assert!(entries.len() >= 2000, "expected >= 2000 entries, got {}", entries.len());
+            let dict = build_dictionary(&[path]);
+            assert_eq!(dict.by_text.get("Stop the vehicle!").unwrap().to_str().unwrap(), "Hentikan mobil!");
+            assert_eq!(dict.by_text.get("SETTINGS").unwrap().to_str().unwrap(), "PENGATURAN");
+        }
+    }
 }
