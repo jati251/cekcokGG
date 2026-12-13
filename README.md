@@ -1,15 +1,17 @@
 ![cekcokGG Banner](assets/banner.png)
 
-# cekcokGG v0.6.0
+# cekcokGG v0.6.1
 
 > [!WARNING]
 > **Experimental Project:** `cekcokGG` is an experimental fork of **VODKA** (`larp`) built around **aggressive PC performance & RAM/VRAM optimizations** (`Low`, `Xbox S`, `Xbox X` profiles, hardware VRS, DXIL shedding, RT/shader optimizations, and Indonesian localization mod). `Xbox S` is the default.
 
-**cekcokGG** (`v0.6.0`) is a high-efficiency Windows x64 Xbox Series compatibility layer (forked from **VODKA** / `larp`) engineered for maximum frame rates, brutal RAM/VRAM efficiency, entry-level RTX & 4 GB non-DXR GPUs, Intel Arc 16 GB UMA handhelds, flicker-free PC gameplay, and built-in Bahasa Indonesia (`id-ID`) localization.
+**cekcokGG** (`v0.6.1`) is a high-efficiency Windows x64 Xbox Series compatibility layer (forked from **VODKA** / `larp`) engineered for maximum frame rates, brutal RAM/VRAM efficiency, entry-level RTX & 4 GB non-DXR GPUs, Intel Arc 16 GB UMA handhelds, flicker-free PC gameplay, and built-in Bahasa Indonesia (`id-ID`) localization.
 
 > **No game files included.** This repository and its release archives contain no original game files, game code, game assets, saves, caches, or proprietary SDK binaries. Supply your own copy of the Xbox Series title. This project is independent of the game's developer and publisher. Replacement HLSL shaders are written by hand or adapted from the layer's own translation output — see [`shaders/replace/README.md`](shaders/replace/README.md).
 
-## What's New in v0.6.0
+## What's New in v0.6.1
+
+- **100% Full Indonesian (`id-ID`) Localization (`220,239` Entries):** Completed Swarm Waves 7–13 across 40 modular files in [`lang/id-ID/`](lang/id-ID), covering multi-page `0DRP` Tips/Help/Phone UI, Phone SMS & Snapmatic/social posts, and all open-world ambient NPC/police dialogue (`0` RAGE token errors).
 
 - **3-Tier Console Profiles (`Low`, `Xbox S` [Default], `Xbox X`) + Core PC Optimizations:** `Xbox S` and `Xbox X` now preserve 100% original console visuals while all proven PC engine/VRAM/RT/DXCache optimizations run across all 3 profiles. `Low` adds lightweight RAGE 9 cuts with live in-game profile switching.
 - **Full Indonesian (`id-ID`) Localization Mod (38,387 Entries):** Runtime `CTextDatabase::Lookup` + Scaleform `string_assign` hooks with case-insensitive ALL-CAPS preservation, 8 modular dictionaries under `lang/id-ID/*.json` (100% HUD/mission objectives, 100% Story subtitles, UI/menus, items, and minigames), auto-packaged in releases, and selectable directly from Launcher Home & First-Time Setup.

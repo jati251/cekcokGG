@@ -1,3 +1,7 @@
+## 0.6.1 — Complete 220,239-Entry Indonesian (`id-ID`) Localization (100% UI, Tips, Phone/Snapmatic & Ambient NPCs)
+
+- **100% Full `0DRP` Coverage (`220,239` Entries across 40 Modular Files):** Completed **Swarm Waves 7–13** (`+181,852` verified entries, `0` RAGE token errors), covering multi-page `0DRP` UI/Tips/Help pools (`Tip: Threat Indicators...`, `Tip: Openly carrying a weapon...`, `View Comments`, `Scroll`), Phone SMS/Snapmatic/social media posts, and all open-world ambient NPC/pedestrian/police chatter.
+
 ## 0.6.0 — 3-Tier Console Profiles (`Low` / `Xbox S` / `Xbox X`), Full Indonesian (`id-ID`) Localization Mod (38,387 Entries), 4-Phase Engine/Shader Surge & Launcher Redesign
 
 ### Profiles & Core PC Optimizations

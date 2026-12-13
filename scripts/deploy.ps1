@@ -47,11 +47,18 @@ try {
         }
 
         $builtLauncher = Join-Path $repo 'launcher\src-tauri\target\release\larp-launcher.exe'
+        $launcherIcon = Join-Path $repo 'launcher\src-tauri\icons\icon.ico'
         if (Test-Path -LiteralPath $shortcutDir) {
             Copy-Item -LiteralPath $builtLauncher -Destination (Join-Path $shortcutDir 'cekcokgg-launcher.exe') -Force
+            if (Test-Path -LiteralPath $launcherIcon) {
+                Copy-Item -LiteralPath $launcherIcon -Destination (Join-Path $shortcutDir 'cekcokgg.ico') -Force
+            }
         }
         if (Test-Path -LiteralPath $portableDir) {
             Copy-Item -LiteralPath $builtLauncher -Destination (Join-Path $portableDir 'cekcokgg-launcher.exe') -Force
+            if (Test-Path -LiteralPath $launcherIcon) {
+                Copy-Item -LiteralPath $launcherIcon -Destination (Join-Path $portableDir 'cekcokgg.ico') -Force
+            }
         }
     }
 
