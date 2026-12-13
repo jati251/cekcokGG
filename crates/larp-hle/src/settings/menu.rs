@@ -558,13 +558,24 @@ fn act_on(s: &mut State, act: u32) {
     } else if act & (RIGHT | NEXT_PAGE) != 0 {
         s.menu.page = (page + 1) % PAGE_COUNT;
     } else if act & CONFIRM != 0 {
-        match s.opts[o].def.env.filter(|_| s.opts[o].env.is_some()) {
-            Some(var) => {
+        let env_locked = s.opts[o].def.target != Target::PerformanceProfile
+            && s.opts[o].def.env.is_some()
+            && s.opts[o].env.is_some();
+        if env_locked {
+            if let Some(var) = s.opts[o].def.env {
                 s.menu.note = Some(format!(
                     "Fixed by {var} in the environment: not changed here."
-                ))
+                ));
             }
-            None => s.menu.edit = Some(index(s.opts[o].wanted)),
+        } else {
+            let current = if s.opts[o].def.target == Target::PerformanceProfile {
+                s.opts[o].running.or(s.opts[o].wanted).or_else(|| {
+                    s.opts[o].env.as_ref().map(|(_, v)| v.round() as usize)
+                })
+            } else {
+                s.opts[o].wanted
+            };
+            s.menu.edit = Some(index(current));
         }
     } else if act & BACK != 0 {
         close(s);
@@ -584,10 +595,11 @@ fn act_on(s: &mut State, act: u32) {
 /// once, and given to the title at once or at the next start.
 fn change(s: &mut State, o: usize, to: Pick) {
     let opt = &mut s.opts[o];
-    if opt.wanted == to {
+    let is_profile = opt.def.target == Target::PerformanceProfile;
+    if !is_profile && opt.wanted == to {
         return;
     }
-    let (was, def) = (opt.text(opt.wanted), opt.def);
+    let (was, def) = (opt.text(opt.running.or(opt.wanted)), opt.def);
     opt.wanted = to;
     let text = to.map_or("default", |i| def.choices[i].text);
     s.file.set(def.key, text, def.page);
@@ -595,26 +607,37 @@ fn change(s: &mut State, o: usize, to: Pick) {
         Ok(()) => format!("written to {}", s.path.display()),
         Err(e) => format!("not written to {} ({e})", s.path.display()),
     };
-    let opt = &mut s.opts[o];
-    let when = match opt.when(s.live) {
-        w @ (When::Now | When::Reset) if !def.target.in_block() => {
-            opt.running = to;
-            super::ours(def.target, to.map(|i| def.choices[i].value));
-            if w == When::Now { "at once, by the layer" } else { "at the title's frame reset, which the layer asks for" }
-                .to_owned()
+    let when = if is_profile {
+        s.opts[o].running = to;
+        let choice = to.unwrap_or(1);
+        let queued = super::apply_profile_live(s, choice);
+        if s.live {
+            format!("at once ({queued} live RAGE settings queued)")
+        } else {
+            "at the next start (no live settings hook)".to_owned()
         }
-        w @ (When::Now | When::Reset) => {
-            opt.queued = Some(to);
-            QUEUED.store(true, std::sync::atomic::Ordering::Release);
-            if w == When::Now { "at once" } else { "at once, by the title's frame reset" }.to_owned()
+    } else {
+        let opt = &mut s.opts[o];
+        match opt.when(s.live) {
+            w @ (When::Now | When::Reset) if !def.target.in_block() => {
+                opt.running = to;
+                super::ours(def.target, to.map(|i| def.choices[i].value));
+                if w == When::Now { "at once, by the layer" } else { "at the title's frame reset, which the layer asks for" }
+                    .to_owned()
+            }
+            w @ (When::Now | When::Reset) => {
+                opt.queued = Some(to);
+                QUEUED.store(true, std::sync::atomic::Ordering::Release);
+                if w == When::Now { "at once" } else { "at once, by the title's frame reset" }.to_owned()
+            }
+            When::Start(why) => format!("at the next start ({why})"),
         }
-        When::Start(why) => format!("at the next start ({why})"),
     };
     println!(
         "settings       menu: {} {} -> {}, {when}; {saved}",
         def.key,
         was,
-        opt.text(to)
+        s.opts[o].text(to)
     );
 }
 

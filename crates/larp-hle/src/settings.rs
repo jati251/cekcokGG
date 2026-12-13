@@ -530,16 +530,14 @@ const PASCAL_4GB_SOFT_DEFAULTS: &[(&str, &str)] = &[
 /// bypass & 100% volumetric compute bypass while keeping hardware VRS++,
 /// Mesh Shaders, Async Compute, and DLSS + MFG 2x-4x enabled on RTX.
 const ULTRA_LIGHT_SOFT_DEFAULTS: &[(&str, &str)] = &[
-    ("upscaler", "dlss"),
     ("upscaler_mode", "performance"),
     ("upscaler_sharpening", "0.3"),
-    ("frame_generator", "dlss"),
     ("async_compute_enabled", "on"),
     ("vrs_enabled", "on"),
-    ("draw_scale", "85%"),
+    ("draw_scale", "70%"),
     ("lod_scale", "0.5"),
     ("grass_lod", "0.25"),
-    ("small_cull_threshold", "2"),
+    ("small_cull_threshold", "4"),
     ("max_tex_upgrades_per_frame", "8"),
     ("crowd_density", "50%"),
     ("traffic_density", "50%"),
@@ -564,10 +562,10 @@ const ULTRA_LIGHT_SOFT_DEFAULTS: &[(&str, &str)] = &[
     ("water_lighting_quality", "low"),
     ("ssro_sample_count", "4"),
     ("map_msaa", "off"),
-    ("deepsurface_quality", "medium"),
+    ("deepsurface_quality", "low"),
     ("imposter_quality", "low"),
     ("decal_quality", "low"),
-    ("particle_quality", "medium"),
+    ("particle_quality", "low"),
     ("directional_shadow_quality", "medium"),
     ("shadow_soft_shadows", "medium"),
     ("shadow_grass_shadows", "low"),
@@ -607,12 +605,10 @@ const ULTRA_LIGHT_SOFT_DEFAULTS: &[(&str, &str)] = &[
 ];
 
 /// Balanced soft defaults (`performance_profile = balanced` -> `Console::PcOptimized`):
-/// smooth 60+ FPS with crisp medium visuals, balanced DLSS, and 75% world density.
+/// smooth 60+ FPS with crisp medium visuals, balanced upscaler, and 75% world density.
 const BALANCED_SOFT_DEFAULTS: &[(&str, &str)] = &[
-    ("upscaler", "dlss"),
     ("upscaler_mode", "balanced"),
     ("upscaler_sharpening", "0.4"),
-    ("frame_generator", "dlss"),
     ("async_compute_enabled", "on"),
     ("vrs_enabled", "on"),
     ("draw_scale", "85%"),
@@ -654,10 +650,8 @@ const BALANCED_SOFT_DEFAULTS: &[(&str, &str)] = &[
 /// High-fidelity soft defaults (`performance_profile = high` / Series X in
 /// `settings.ini` or F10 Picture tab): full Xbox Series X visual fidelity.
 const HIGH_SOFT_DEFAULTS: &[(&str, &str)] = &[
-    ("upscaler", "dlss"),
     ("upscaler_mode", "quality"),
     ("upscaler_sharpening", "0.2"),
-    ("frame_generator", "dlss"),
     ("async_compute_enabled", "on"),
     ("vrs_enabled", "on"),
     ("draw_scale", "100%"),
@@ -717,6 +711,90 @@ fn pc_opt_rage_tuning_enabled(env_val: Option<&str>) -> bool {
     !env_val.is_some_and(|v| {
         matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")
     })
+}
+
+/// Re-applies the 3-tier profile soft defaults live while the game is running.
+///
+/// Updates `soft_default` for every field touched by any profile preset, then
+/// queues every un-overridden block field (`env.is_none() && wanted.is_none()`)
+/// so the title's settings manager receives the new profile on the next frame
+/// via [`asking`]. Returns the number of live fields queued.
+fn apply_profile_live(s: &mut State, profile_choice: usize) -> usize {
+    let profile_name = match profile_choice {
+        0 => "low",
+        2 => "high",
+        _ => "balanced",
+    };
+    let mut touched = std::collections::HashSet::new();
+    for &(key, _) in PC_OPT_SOFT_DEFAULTS
+        .iter()
+        .chain(ULTRA_LIGHT_SOFT_DEFAULTS.iter())
+        .chain(BALANCED_SOFT_DEFAULTS.iter())
+        .chain(HIGH_SOFT_DEFAULTS.iter())
+    {
+        touched.insert(key);
+    }
+    for o in &mut s.opts {
+        if touched.contains(o.def.key) {
+            o.soft_default = None;
+        }
+    }
+    let mut apply_table = |entries: &[(&'static str, &'static str)]| {
+        for &(key, value) in entries {
+            let Some(opt) = s.opts.iter_mut().find(|o| o.def.key == key) else {
+                continue;
+            };
+            if let Some(Some(choice_idx)) = parse(opt.def, value) {
+                opt.soft_default = Some(choice_idx);
+            }
+        }
+    };
+    match profile_choice {
+        0 => {
+            apply_table(PC_OPT_SOFT_DEFAULTS);
+            apply_table(ULTRA_LIGHT_SOFT_DEFAULTS);
+        }
+        2 => {
+            apply_table(HIGH_SOFT_DEFAULTS);
+        }
+        _ => {
+            apply_table(PC_OPT_SOFT_DEFAULTS);
+            apply_table(BALANCED_SOFT_DEFAULTS);
+        }
+    }
+    let mut queued = 0usize;
+    let mut layer_updated = 0usize;
+    for o in &mut s.opts {
+        if !touched.contains(o.def.key) || o.env.is_some() || o.wanted.is_some() {
+            continue;
+        }
+        if o.def.target.in_block() {
+            o.queued = Some(None);
+            queued += 1;
+        } else if matches!(
+            o.def.target,
+            Target::UpscalerScale
+                | Target::Sharpening
+                | Target::CrowdDensity
+                | Target::TrafficDensity
+        ) {
+            // Apply live layer options immediately (DLSS/FSR/XeSS render scale,
+            // sharpening, crowd/traffic density) so switching Low/Balanced/High
+            // changes GPU resolution scale and world density without restarting.
+            ours(o.def.target, o.written());
+            layer_updated += 1;
+        }
+    }
+    if queued > 0 {
+        QUEUED.store(true, Ordering::Release);
+    }
+    tracing::info!(
+        profile = profile_name,
+        queued,
+        layer_updated,
+        "settings: switched profile live; applied layer options & queued RAGE settings for next frame"
+    );
+    queued + layer_updated
 }
 
 /// Applies Layer 1 (`pc-optimized`), Layer 2 (Hybrid `RT Lite`), Layer 3
@@ -2593,8 +2671,10 @@ shadow_long_shadows = on
         );
         assert_eq!(applied.ultra_light.len(), ULTRA_LIGHT_SOFT_DEFAULTS.len());
         assert!(applied.pascal_4gb.is_empty());
-        assert_eq!(opt_by_key(&opts, "upscaler").written(), Some(1.0)); // dlss
-        assert_eq!(opt_by_key(&opts, "frame_generator").written(), Some(1.0)); // dlss (MFG)
+        // Upscaler & frame_generator stay auto (None) so NVIDIA gets DLSS, AMD gets FSR, Intel gets XeSS.
+        assert_eq!(opt_by_key(&opts, "upscaler").written(), None);
+        assert_eq!(opt_by_key(&opts, "frame_generator").written(), None);
+        assert_eq!(opt_by_key(&opts, "upscaler_mode").written(), Some(0.5)); // performance
         assert_eq!(opt_by_key(&opts, "vrs_enabled").written(), Some(1.0)); // Native RAGE VRS ON
         assert_eq!(opt_by_key(&opts, "async_compute_enabled").written(), Some(1.0)); // Async Compute ON
         assert_eq!(opt_by_key(&opts, "motion_blur").written(), Some(0.0));
@@ -2612,7 +2692,8 @@ shadow_long_shadows = on
         for low_ini in ["performance_profile = low\n", "performance_profile = low-end\n"] {
             let low = file::File::parse(low_ini);
             let (opts_low, _) = build_opts_full(&low, Path::new("settings.ini"), |_| None, true, true, true, true, false, true, false);
-            assert_eq!(opt_by_key(&opts_low, "draw_scale").written(), Some(0.85));
+            assert_eq!(opt_by_key(&opts_low, "draw_scale").written(), Some(0.7));
+            assert_eq!(opt_by_key(&opts_low, "small_cull_threshold").written(), Some(4.0));
             assert_eq!(opt_by_key(&opts_low, "crowd_density").written(), Some(0.5));
             assert_eq!(opt_by_key(&opts_low, "vrs_enabled").written(), Some(1.0));
             assert_eq!(opt_by_key(&opts_low, "global_illumination_quality").written(), Some(1.0));
@@ -2648,6 +2729,41 @@ shadow_long_shadows = on
         assert_eq!(opt_by_key(&opts_high, "damage_models_enabled").written(), Some(1.0));
         assert_eq!(opt_by_key(&opts_high, "decoration_resolution_shift").written(), Some(0.0));
         assert_eq!(opt_by_key(&opts_high, "vehicle_lod_bias").written(), Some(0.0));
+    }
+
+    #[test]
+    fn live_profile_switch_queues_block_fields_and_respects_overrides() {
+        let ini = file::File::parse("local_shadow_quality = ultra\n");
+        let (opts, _) = build_opts(&ini, Path::new("settings.ini"), |_| None, true, false, false, false, false);
+        let mut st = State {
+            path: PathBuf::from("settings.ini"),
+            file: ini,
+            opts,
+            menu: menu::Menu::default(),
+            manager: None,
+            live: true,
+            applied: true,
+        };
+        QUEUED.store(false, Ordering::Release);
+
+        // Switch live to Low (0): queues un-overridden profile fields, leaves explicit user override alone.
+        let n_low = apply_profile_live(&mut st, 0);
+        assert!(n_low > 0);
+        assert!(QUEUED.load(Ordering::Acquire));
+        assert!(opt_by_key(&st.opts, "local_shadow_quality").queued.is_none());
+        let gi_low = opt_by_key(&st.opts, "global_illumination_quality");
+        assert_eq!(gi_low.queued, Some(None));
+        assert_eq!(gi_low.soft_default.map(|i| gi_low.def.choices[i].text), Some("medium"));
+
+        // Switch live to High (2): restores high soft defaults cleanly.
+        QUEUED.store(false, Ordering::Release);
+        let n_high = apply_profile_live(&mut st, 2);
+        assert!(n_high > 0);
+        assert!(QUEUED.load(Ordering::Acquire));
+        let gi_high = opt_by_key(&st.opts, "global_illumination_quality");
+        assert_eq!(gi_high.queued, Some(None));
+        assert_eq!(gi_high.soft_default.map(|i| gi_high.def.choices[i].text), Some("high"));
+        QUEUED.store(false, Ordering::Release);
     }
 
     #[test]
