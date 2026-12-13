@@ -20,28 +20,50 @@ See [`CHANGELOG.md`](CHANGELOG.md) for the full version history.
 
 ## Console Profiles
 
-cekcokGG offers a unified 3-tier selector (**Low-End [Default]**, **Balanced**, **High**) in the F10 menu and GUI Launcher, plus full CLI profiles via `--console <profile>`:
+cekcokGG offers a unified **4-tier selector** in the F10 menu, GUI Launcher, `settings.ini` (`performance_profile`), `LARP_PROFILE`, or `--console <profile>`. With `upscaler_mode = default`, each tier also picks its own render scale:
 
-| Profile | CLI Flag | Guest Base | Best For |
+| Tier | CLI Flag | Default Upscale | What It Does |
 | --- | --- | --- | --- |
-| **Low-End / Ultra-Light** *(Default)* | `--console ultra-light` | Series S (`0x60`) | Best FPS & lowest RAM/VRAM on RTX 20/30/40 (flicker-free RTGI-Only + ChronoRT + RAGE 9 Diet) |
-| **Pascal 4 GB / Zero-DXR** | `--console pascal-4gb` | Series S (`0x60`) | 4 GB VRAM & non-DXR GPUs (PascalForge Zero-DXR stack) |
-| **Handheld 720p (Intel Arc UMA)** | `--console handheld` | Series S (`0x60`) | Intel Arc Xe-LPG / 16 GB UMA handhelds (auto XeSS, VRS-off, bounded 15s PSO wait) |
-| **Balanced / PC-Optimized** | `--console pc-optimized` | Series S (`0x60`) | Balanced visuals + adaptive PC tuning (Turbo, VelocityVRS, Hybrid RT Lite) |
-| **Series S** | `--console series-s` | Series S (`0x60`) | Stock Series S console profile without adaptive diet |
-| **High / Series X** | `--console series-x` | Series X | 12+ GB VRAM GPUs wanting higher console presets and Native/DLAA (`upscaler_mode = native`) |
+| **Super Low** *(Experimental)* | `--console super-low` | Ultra Performance (33%) | Brutal FPS: `50%` draw scale, `25%` crowd/traffic, textures 2 levels down, Foveated VRS+, plus live RAGE 9 manipulations (see below) |
+| **Low** *(Default)* | `--console low` (alias `low-end`, `ultra-light`) | Performance (50%) | Clean lightweight preset: native RAGE VRS, `85%` draw scale, `50%` density, safe `medium` denoiser floor (no shadow boiling) |
+| **Balanced** | `--console balanced` (alias `pc-optimized`) | Balanced (58%) | PC sweet spot: `medium` RTGI/lighting/shadows/water, `75%` density |
+| **High** | `--console high` (alias `series-x`) | Quality (67%) | 1:1 Xbox Series X console visuals (`100%` draw/density, `high` RT/GI/volumetrics) |
+
+Special-purpose profiles: `--console handheld` (Intel Arc / 16 GB UMA, auto XeSS, 720p), `--console pascal-4gb` (4 GB VRAM / non-DXR GPUs), and `--console series-s` (stock Series S, no diet). An explicit `upscaler_mode` (or any explicit setting in F10 / `settings.ini`) always wins over the tier default.
+
+### Super Low Live Engine Manipulations
+
+All hooked into the retail binary, all toggleable by environment variable:
+
+| Manipulation | Where | Override |
+| --- | --- | --- |
+| RenderPhase pruner + 4-frame stagger: mirror/trail/ped-damage/hair phases skipped, far CSM & daytime envmap at 15 Hz, mid CSM at 30 Hz (night reflections stay full-rate) | `apps/larp/src/hooks.rs` | `LARP_INTERLEAVED_PHASES=off` |
+| Tree imposter thresholds scaled `0.45x` (`imposter.trees.qualityThresholds`) | `apps/larp/src/hooks.rs` | `LARP_IMPOSTER_SCALE=1` |
+| Non-opaque RT BVH micro-prop filter (`< 64` tris; opaque indoor geometry always kept) | `apps/larp/src/pieces.rs` | `LARP_BVH_MICRO_FILTER=0` |
+| Tighter behind-camera TLAS prop pruning (`28 / 22 / 18 m`) | `crates/larp-gpu/src/rt.rs` | `LARP_RT_BEHIND_CULL=0` |
+| 17 native DXIL graphics shaders (NVIDIA `USER_ZERO`-safe) | `crates/larp-gpu/src/shader_replace.rs` | `LARP_ENABLE_NATIVE_GFX=0` |
+
+> [!NOTE]
+> Known traps (settings that cause shadow boiling, flicker, or stutter) are tracked in [`docs/THINGS_THAT_DONT_WORK.md`](docs/THINGS_THAT_DONT_WORK.md).
 
 ## Key Environment Controls
 
 | Variable | Values | Purpose |
 | --- | --- | --- |
-| `LARP_HOT_PIPELINES` | `1` / `0` | Smart Hot-Set startup precompile (default `1` in `ultra-light` / `pascal-4gb`) |
+| `LARP_PROFILE` | `super-low` / `low` / `balanced` / `high` | Pick the performance tier without touching `settings.ini` |
+| `LARP_DRS` | unset / `<fps>` / `off` | Closed-loop HyperDRS (default OFF on desktop; `30`/`35` FPS on `pascal-4gb`/`handheld`) |
+| `LARP_INTERLEAVED_PHASES` | `off` / `smart` / `safe` / `all` / `super-low` | Off-screen RenderPhase cadence (auto `super-low` on the Super Low tier) |
+| `LARP_IMPOSTER_SCALE` | `0.35`–`2.0` | Tree imposter switch distance scale |
+| `LARP_BVH_MICRO_FILTER` | `0`–`256` | Min triangles for non-opaque RT BVH geometry |
+| `LARP_ENABLE_NATIVE_GFX` | `1` / `0` | Native DXIL graphics shader replacements |
+| `LARP_TUNABLE_OVERRIDES` / `LARP_TUNABLE_LOG` | `hash=value,...` / `1` | RAGE 9 float tunable overrides & logging |
+| `LARP_HOT_PIPELINES` | `1` / `0` | Smart Hot-Set startup precompile (default `1` in `low` / `pascal-4gb`) |
 | `LARP_AUDIO_LITE` | `1` / `0` | Acoustic convolution DSP bypass & audio worker thread caps |
 | `LARP_RESIDENCY_PRIORITY` | `1` / `0` | DX12 `SetResidencyPriority` & D3D12MA pool residency diet |
 | `LARP_RAM_TRIM` | `1` / `0` | Gentle background process working-set & DirectStorage scratch trim |
-| `LARP_ROOT_ARG_SKIP` | `auto` / `1` / `0` | Redundant `SetGraphicsRoot*` COM call elimination |
-| `LARP_VRS` | `auto` / `foveated-aggressive` / `foveated` / `on` / `off` | VelocityVRS / Tier-2 Foveated VRS (auto-disabled on Intel Arc) |
-| `LARP_RT_LITE` / `LARP_CHRONO_RT` | `1` / `0` | Hybrid RT Lite & ChronoRT `120 m` RTGI clamp |
+| `LARP_ROOT_ARG_SKIP` | `1` / `0` | Redundant `SetGraphicsRoot*` elimination (opt-in; default OFF, see known traps) |
+| `LARP_VRS` | `auto` / `foveated-aggressive` / `foveated` / `on` / `off` | Auto: native VRS on Low/Balanced/High, Foveated VRS+ on Super Low, off on Intel Arc / Pascal |
+| `LARP_RT_LITE` / `LARP_CHRONO_RT` | `1` / `0` | Hybrid RT Lite & ChronoRT (ChronoRT default ON only on `handheld`) |
 | `LARP_NO_RT_LIGHTWEIGHT` | `1` / `0` | Zero-RT Lightweight mode (24 zero-ray shaders + BVH skip) |
 | `LARP_PIPELINE_WAIT_TIMEOUT_SECS` | `15` (Intel) / `0` (off) | Per-pipeline wait cap to prevent Intel `igc-default64.dll` compile deadlocks |
 | `LARP_WAIT_PIPELINES` | `1` / `0` | Force wait vs non-blocking pipeline fallback on draw/dispatch |
@@ -65,7 +87,7 @@ cekcokGG offers a unified 3-tier selector (**Low-End [Default]**, **Balanced**, 
 1. Download `cekcokgg-win64.zip` and `SHA256SUMS.txt` from the release (or build from source below), verify with `Get-FileHash -Algorithm SHA256 .\cekcokgg-win64.zip`, and extract outside your game directory.
 2. Open `cekcokgg-launcher.exe` (requires Microsoft Edge WebView2) and point it to your game folder.
 3. Run **PC Setup** to check pagefile/driver/GPU settings and install verified runtimes (D3D12, DLSS, Streamline, MFG-Unlocker, XeSS, FSR, SDL3).
-4. Pick your profile (**Low-End [Default]**, **Balanced**, or **High**), optionally click **Prepare Shaders**, and click **Play**.
+4. Pick your profile (**Super Low**, **Low [Default]**, **Balanced**, or **High**), optionally click **Prepare Shaders**, and click **Play**. Saves and settings live in `%LOCALAPPDATA%\cekcokgg\data` (shared by the launcher and `cekcokgg.exe`); existing LarpCity saves can be imported from the Setup tab.
 
 > **Mods:** Place trusted `.dll` / `.asi` mods in a `mods\` folder beside `cekcokgg.exe` (or set `LARP_MODS_DIR`; set `LARP_NO_MODS=1` to disable). `.asi` files beside `vicehook.dll` are left to ViceHook.
 
@@ -76,7 +98,8 @@ cekcokGG offers a unified 3-tier selector (**Low-End [Default]**, **Balanced**, 
 .\cekcokgg.exe run 'C:\Games\Grand Theft Auto VI\game\game_scarlett_master.exe' --execute
 ```
 
-- **Default profile:** `--console ultra-light` (omit `--console` to use default).
+- **Default profile:** `--console low` (omit `--console` to use default; follows `LARP_PROFILE` / `performance_profile` when set).
+- **Experimental Super Low:** `--console super-low`.
 - **Handheld (Intel Arc 16 GB UMA):**
   ```powershell
   .\cekcokgg.exe run 'C:\Games\Grand Theft Auto VI\game\game_scarlett_master.exe' --execute --console handheld --card-budget 4096
@@ -86,7 +109,7 @@ cekcokGG offers a unified 3-tier selector (**Low-End [Default]**, **Balanced**, 
   .\cekcokgg.exe run 'C:\Games\Grand Theft Auto VI\game\game_scarlett_master.exe' --execute --console pascal-4gb --card-budget 3532
   ```
 - **Offline shader prewarm:** `.\cekcokgg.exe prepare-shaders 'C:\Games\Grand Theft Auto VI\game' --pipelines`
-- **Inspect active paths:** `.\cekcokgg.exe config` (defaults to `%LOCALAPPDATA%\larp\data` and `%LOCALAPPDATA%\larp\cache`; override with `LARP_DATA_DIR` / `LARP_CACHE_DIR`).
+- **Inspect active paths:** `.\cekcokgg.exe config` (defaults to `%LOCALAPPDATA%\cekcokgg\data` and `%LOCALAPPDATA%\cekcokgg\cache`; override with `LARP_DATA_DIR` / `LARP_CACHE_DIR`).
 
 ### Americas Launcher / Shortcut Deploy
 
@@ -131,7 +154,7 @@ cekcokGG includes native 1:1 raw mouse aiming, context-aware per-seat driving/bo
 | Key | Action |
 | --- | --- |
 | **`F9`** | Cycle performance HUD: **Off → Simple** (FPS, FG rate, frametime, 1% low) **→ Full** (frametime graph, GPU/CPU/busiest thread, RAM/VRAM pools, pipelines) **→ Off** |
-| **`F10`** | Open in-game **cekcokGG v0.4** settings & live **Controls** rebind editor (resolution, profiles, upscaler/sharpener, HDR, post-processing, keybinds) |
+| **`F10`** | Open in-game **cekcokGG v0.5** settings & live **Controls** rebind editor (resolution, profiles, upscaler/sharpener, HDR, post-processing, keybinds) |
 | **`F5`** | Force On-Foot control context toggle |
 | **`F6`** | Cursor lock / unlock |
 | **`F7`** | First-Person View toggle |
@@ -141,14 +164,25 @@ cekcokGG includes native 1:1 raw mouse aiming, context-aware per-seat driving/bo
 
 ## Workspace Architecture
 
-- `apps/larp/` — Main CLI/runtime entrypoint (`cekcokgg.exe`) and pre-flight runtime auto-downloader.
-- `crates/larp-gpu/` — D3D12 translation layer, pipeline compiler/cache, VRS, DRS, RT/ChronoRT, XeSS/DLSS/FSR integration, and F9/F10 overlay renderer.
-- `crates/larp-hle/` — Xbox Series HLE kernel/DirectStorage/Audio/GameInput/Settings & F10 menu.
-- `crates/larp-shader/` — Xbox DXIL shader translation & rewriting.
-- `crates/rage-diet/` — Multi-tier RAGE 9 pass pruner & surgery policies.
-- `crates/pascal-{vram,mesh,gi,vrs-sw,scheduler,fg-offload}/` — Modular PascalForge 4 GB & Zero-DXR subsystems.
+```mermaid
+flowchart LR
+    L["launcher (Tauri)"] -->|"--console tier"| A["apps/larp (cekcokgg.exe)"]
+    A -->|"profile + Super Low flag"| C["larp-gpu console"]
+    A --> H["hooks: RenderPhase, Tunables, Imposter, BVH"]
+    A --> S["larp-hle settings: 4-tier soft defaults"]
+    S --> G["RAGE 9 settings block"]
+    C --> V["VRS / HyperDRS / RT TLAS / native DXIL"]
+```
+
+- `apps/larp/` — CLI/runtime entrypoint (`cekcokgg.exe`): profile resolution (`run.rs`), retail-binary hooks (`hooks.rs`: RenderPhase pruner, RAGE 9 tunables, tree imposters; `pieces.rs`: BVH geometry filter), weather/time-of-day, runtime auto-downloader.
+- `crates/larp-gpu/` — D3D12 translation layer: console/tier state (`console.rs`), pipelines & cache, VRS, HyperDRS, RT/TLAS culling, DXGI VRAM budget events (`cardmem.rs`, `mips.rs`), vendor-aware queues, DLSS/FSR/XeSS, native shader replacement, F9/F10 overlay.
+- `crates/larp-hle/` — Xbox Series HLE: kernel, DirectStorage (+ anti-pollution inflate cache), audio, GameInput, and the 4-tier settings engine (`settings.rs`) with F10 menu.
+- `crates/larp-game/` — Title-specific tables: hook offsets, settings catalog (RAGE 9 field offsets & valid choices).
+- `crates/larp-shader/` — Xbox shader translation to DXIL & bitcode optimizer.
+- `crates/larp-core/` — Shared config (data/cache paths), logging, policies.
 - `launcher/` — Tauri 2 + TypeScript + Vite GUI launcher (`cekcokgg-launcher.exe`).
-- `docs/` — Deep-dive architecture guides ([Pascal 4 GB / Zero-DXR Architecture](docs/PASCAL_1050TI_ARCHITECTURE.md), [`PC_OPTIMIZED_ROADMAP.md`](docs/PC_OPTIMIZED_ROADMAP.md)).
+- `shaders/replace/` — Hand-written replacement HLSL (compiled to `shader-replace\*.dxil`).
+- `docs/` — Guides & audits: [`THINGS_THAT_DONT_WORK.md`](docs/THINGS_THAT_DONT_WORK.md), [`SERIES_S_CALLERS_AUDIT.md`](docs/SERIES_S_CALLERS_AUDIT.md), [`PC_OPTIMIZED_ROADMAP.md`](docs/PC_OPTIMIZED_ROADMAP.md).
 - `scripts/` — Release packaging (`build-release.ps1`), Americas Launcher deployment (`deploy-americas.ps1`), and runtime fetcher (`get-runtimes.ps1`).
 
 ## License & Upstream Credits
