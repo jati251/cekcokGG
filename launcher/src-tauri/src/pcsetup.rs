@@ -68,19 +68,19 @@ pub fn recommended_preset(vram_gb: f64) -> Option<(&'static str, &'static str)> 
     if vram_gb <= 0.0 {
         None
     } else if vram_gb < 4.0 {
-        Some(("handheld", "2 levels down"))
+        Some(("low", "2 levels down"))
     } else if vram_gb < 11.0 {
-        Some(("pc-optimized", "default"))
+        Some(("balanced", "default"))
     } else {
         None
     }
 }
 
 /// Like [`recommended_preset`], but also treats any UMA iGPU (Intel Arc / MSI Claw:
-/// DXGI reports only a tiny dedicated carveout) as a Handheld 1080p candidate.
+/// DXGI reports only a tiny dedicated carveout) as a Low 1080p candidate.
 fn recommended_preset_for_facts(facts: &Facts) -> Option<(&'static str, &'static str)> {
     if facts.is_uma() {
-        Some(("handheld", "2 levels down"))
+        Some(("low", "2 levels down"))
     } else {
         recommended_preset(facts.vram_gb)
     }
@@ -436,18 +436,18 @@ fn check_preset(facts: &Facts, console: &str, texture: &str) -> Option<Check> {
     } else {
         format!("{:.0} GB", facts.vram_gb)
     };
-    let wanted = if want_console == "handheld" {
-        "Handheld 1080p (MSI Claw / Intel Arc UMA) and Texture Detail −2 levels (1080p output + Intel XeSS Performance + XeSS-FG 2× + 16 GB UMA memory diet + ChronoRT)".to_owned()
-    } else if want_console == "pc-optimized" {
+    let wanted = if want_console == "low" {
+        "Low (1080p + Texture Detail −2 levels for < 4 GB VRAM / UMA)".to_owned()
+    } else if want_console == "balanced" {
         if facts.vram_gb < 7.0 {
-            "PC-Optimized (Series S base + adaptive CPU/VRAM shield + automatic texture relief under pressure, keeping original textures sharp). Tip: on 6 GB GPUs (RTX 2060 / 3050 6 GB), enabling Hybrid RT Lite in Graphics settings saves an extra 300–600 MB VRAM and +15–35% FPS while keeping authentic RTGI".to_owned()
+            "Balanced (1080p + adaptive CPU/VRAM shield + automatic texture relief under pressure, keeping original textures sharp). Tip: on 6 GB GPUs (RTX 2060 / 3050 6 GB), enabling Hybrid RT Lite in Graphics settings saves an extra 300–600 MB VRAM and +15–35% FPS while keeping authentic RTGI".to_owned()
         } else {
-            "PC-Optimized (Series S base + adaptive CPU/VRAM shield + automatic texture relief under pressure, keeping original textures sharp)".to_owned()
+            "Balanced (1080p + adaptive CPU/VRAM shield + automatic texture relief under pressure, keeping original textures sharp)".to_owned()
         }
     } else if want_texture == "default" {
-        "Series S".to_owned()
+        "Balanced".to_owned()
     } else {
-        "Series S and Texture Detail −2 levels (fixes textures staying black or blurry on 6 GB cards)".to_owned()
+        "Balanced and Texture Detail −2 levels (fixes textures staying black or blurry on 6 GB cards)".to_owned()
     };
     Some(if ok {
         Check::new("preset", title, Status::Ok, format!("Matches the recommendation for {mem_label}: {wanted}."))
@@ -929,24 +929,24 @@ mod tests {
 
     #[test]
     fn presets_follow_vram() {
-        assert_eq!(recommended_preset(0.125), Some(("handheld", "2 levels down")));
-        assert_eq!(recommended_preset(5.9), Some(("pc-optimized", "default")));
-        assert_eq!(recommended_preset(8.0), Some(("pc-optimized", "default")));
-        assert_eq!(recommended_preset(10.0), Some(("pc-optimized", "default")));
+        assert_eq!(recommended_preset(0.125), Some(("low", "2 levels down")));
+        assert_eq!(recommended_preset(5.9), Some(("balanced", "default")));
+        assert_eq!(recommended_preset(8.0), Some(("balanced", "default")));
+        assert_eq!(recommended_preset(10.0), Some(("balanced", "default")));
         assert_eq!(recommended_preset(12.0), None);
         assert_eq!(recommended_preset(0.0), None);
 
         let facts_8gb = Facts { vram_gb: 8.0, ..Default::default() };
-        let ok = check_preset(&facts_8gb, "pc-optimized", "default").unwrap();
+        let ok = check_preset(&facts_8gb, "balanced", "default").unwrap();
         assert_eq!(ok.status, Status::Ok);
-        assert!(ok.detail.contains("PC-Optimized"));
+        assert!(ok.detail.contains("Balanced"));
         assert!(!ok.detail.contains("RT Lite"));
-        let warn = check_preset(&facts_8gb, "series-x", "default").unwrap();
+        let warn = check_preset(&facts_8gb, "high", "default").unwrap();
         assert_eq!(warn.status, Status::Warn);
         assert_eq!(warn.fix, Some("Apply recommended"));
 
         let facts_6gb = Facts { vram_gb: 6.0, ..Default::default() };
-        let check_6gb = check_preset(&facts_6gb, "pc-optimized", "default").unwrap();
+        let check_6gb = check_preset(&facts_6gb, "balanced", "default").unwrap();
         assert_eq!(check_6gb.status, Status::Ok);
         assert!(check_6gb.detail.contains("RT Lite"));
         assert!(check_6gb.detail.contains("300–600 MB VRAM"));
@@ -971,13 +971,13 @@ mod tests {
         assert!(gpu_check.detail.contains("XeSS-FG 2×"), "{}", gpu_check.detail);
         assert!(gpu_check.detail.contains("XeLL"), "{}", gpu_check.detail);
 
-        let warn = check_preset(&claw, "pc-optimized", "default").unwrap();
+        let warn = check_preset(&claw, "balanced", "default").unwrap();
         assert_eq!(warn.status, Status::Warn);
         assert_eq!(warn.fix, Some("Apply recommended"));
         assert!(warn.detail.contains("16 GB UMA"), "{}", warn.detail);
-        assert!(warn.detail.contains("Handheld 1080p"), "{}", warn.detail);
+        assert!(warn.detail.contains("Low"), "{}", warn.detail);
 
-        let ok = check_preset(&claw, "handheld", "2 levels down").unwrap();
+        let ok = check_preset(&claw, "low", "2 levels down").unwrap();
         assert_eq!(ok.status, Status::Ok);
         assert!(ok.fix.is_none());
     }

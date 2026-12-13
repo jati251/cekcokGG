@@ -470,7 +470,9 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     if launch.chrono_rt {
         child.env("LARP_CHRONO_RT", "1");
     }
-    child.env("LARP_TURBO", if launch.turbo { "1" } else { "0" });
+    // High profile preserves 1:1 console visuals, so never force Turbo on High.
+    let turbo_active = launch.turbo && launch.console != "high" && launch.console != "series-x";
+    child.env("LARP_TURBO", if turbo_active { "1" } else { "0" });
     if launch.subrender_workers > 0 {
         child.env(
             "LARP_SUBRENDER_WORKERS",

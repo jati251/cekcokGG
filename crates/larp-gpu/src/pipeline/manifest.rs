@@ -52,18 +52,10 @@ const RECORD: usize = 32;
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, UI/presentation toggles, stall and crash
 /// diagnostics, and this switch itself.
-const RUNTIME_ONLY: [&str; 30] = [
+const RUNTIME_ONLY: [&str; 38] = [
     "LARP_PRELOAD",
-    "LARP_KEEP_GRAPHICS_PIPELINES",
-    "LARP_KEEP_DRAWN_PIPELINES",
-    "LARP_KEEP_WORLD_LOAD",
     "LARP_KEPT_MIPS_MB",
-    "LARP_QUAD_PREWARM",
     "LARP_QUAD_VARIANT_WAIT",
-    "LARP_PIPELINE_WAIT_MS",
-    "LARP_PIPELINE_HOLD_PRIORITY",
-    "LARP_PIPELINE_BLOBS_MEMORY_MB",
-    "LARP_WORKER_STACK_MB",
     "LARP_LOG",
     "LARP_CARD_TIMES",
     "LARP_TRACY_FINE",
@@ -71,21 +63,37 @@ const RUNTIME_ONLY: [&str; 30] = [
     "LARP_WARM_MANIFEST",
     "LARP_STALL_S",
     "LARP_STACKS",
-    "LARP_STACKS_AT_KILL",
-    "LARP_TITLE_WATCHDOG",
     "LARP_HIDE_PIPELINE_BANNER",
     "LARP_GAME_LANGUAGE",
     "LARP_WEATHER_FIX",
     "LARP_VSYNC",
     "LARP_TEARING",
+    "LARP_NO_TEARING",
     "LARP_MOUSE_RAW_THREAD",
     "LARP_SHED_DXIL",
     "LARP_BARRIER_MERGE",
     "LARP_DLSS_KEEP_SR",
     "LARP_SUBMIT_AHEAD",
+    "LARP_LAZY_PIPELINES",
+    "LARP_HOT_PIPELINES",
+    "LARP_PIPELINE_WORKERS",
+    "LARP_IN_WORLD_PIPELINE_WORKERS",
+    "LARP_PIPELINE_WAIT_TIMEOUT_SECS",
+    "LARP_WAIT_PIPELINES",
+    "LARP_THROTTLE_NV_COMPILER",
+    "LARP_NV_COMPILER_PRIO",
+    "LARP_PERF_OVERLAY",
+    "LARP_TURBO",
+    "LARP_SUBRENDER_WORKERS",
+    "LARP_ASYNC_COMPUTE",
+    "LARP_MIP_BIAS",
+    "LARP_DSTORAGE_CACHE_GB",
+    "LARP_OWNED",
+    "LARP_HANDHELD",
+    "LARP_ULTRAWIDE",
 ];
 /// Nor do those with these prefixes.
-const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["LARP_PRELOAD_", "LARP_LOG_"];
+const RUNTIME_ONLY_PREFIXES: [&str; 3] = ["LARP_PRELOAD_", "LARP_LOG_", "LARP_DS_"];
 
 /// `LARP_WARM_MANIFEST`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -629,11 +637,12 @@ mod tests {
     #[test]
     fn the_environment_leaves_out_runtime_knobs() {
         let vars = [
-            "LARP_PRELOAD", "LARP_PRELOAD_FLUSH_S", "LARP_KEEP_GRAPHICS_PIPELINES", "LARP_KEEP_DRAWN_PIPELINES",
-            "LARP_KEEP_WORLD_LOAD", "LARP_QUAD_PREWARM", "LARP_QUAD_VARIANT_WAIT", "LARP_PIPELINE_BLOBS_MEMORY_MB",
-            "LARP_PIPELINE_WAIT_MS", "LARP_PIPELINE_HOLD_PRIORITY", "LARP_WORKER_STACK_MB", "LARP_LOG",
+            "LARP_PRELOAD", "LARP_PRELOAD_FLUSH_S", "LARP_PRELOAD_NO_DEPTH", "LARP_QUAD_VARIANT_WAIT",
+            "LARP_LAZY_PIPELINES", "LARP_HOT_PIPELINES", "LARP_PIPELINE_WORKERS", "LARP_IN_WORLD_PIPELINE_WORKERS",
+            "LARP_TURBO", "LARP_PERF_OVERLAY", "LARP_SUBRENDER_WORKERS", "LARP_DS_WORKERS", "LARP_LOG",
             "LARP_LOG_FILE", "LARP_CARD_TIMES", "LARP_WARM_MANIFEST", "LARP_HIDE_PIPELINE_BANNER",
-            "LARP_GAME_LANGUAGE", "LARP_WEATHER_FIX", "LARP_VSYNC", "LARP_TEARING", "larp_log", "PATH", "LARPX",
+            "LARP_GAME_LANGUAGE", "LARP_WEATHER_FIX", "LARP_VSYNC", "LARP_TEARING", "LARP_NO_TEARING",
+            "LARP_SUBMIT_AHEAD", "larp_log", "PATH", "LARPX",
             "LARP_SHADER_REPLACE", "VKD3D_CONFIG", "LARP_PRELOADX", "Larp_Pipeline_Blobs",
         ];
         let env = blob_env(vars.iter().rev().map(|k| (OsString::from(k), OsString::from("v"))));

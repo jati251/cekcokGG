@@ -1307,26 +1307,34 @@ fn resolve_hot_pipelines_only_for(raw: Option<&str>, default_on: bool) -> bool {
     parse_hot_pipelines_env(raw).unwrap_or(default_on)
 }
 
+/// Minimum recorded gameplay pipelines in `hot-pipelines.txt` before warm runs
+/// automatically switch to selective hot-set precompilation (~6k-8k PSOs instead
+/// of re-queuing ~100k cold permutations on every startup).
+const SMART_HOT_MIN_HISTORY: usize = 100;
+
 fn hot_pipelines_only() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         let raw = std::env::var("LARP_HOT_PIPELINES").ok();
-        // Default OFF across desktop profiles so full startup precompilation
-        // prevents mid-game 100-1000 ms PSO compilation stutters (opt-in via
-        // `LARP_HOT_PIPELINES=1`).
-        resolve_hot_pipelines_only_for(raw.as_deref(), false)
+        let has_history = hot_at_start().len() >= SMART_HOT_MIN_HISTORY;
+        let on = resolve_hot_pipelines_only_for(raw.as_deref(), has_history);
+        if on {
+            tracing::info!(
+                hot_pipelines = hot_at_start().len(),
+                auto = raw.is_none(),
+                "pipelines: Smart Hot-Set precompile active (all compute + previously drawn graphics + exact quads)"
+            );
+        }
+        on
     })
 }
 
-/// Snapshot of `hot-pipelines.txt` loaded once at startup when Hot-Set mode is active.
+/// Snapshot of `hot-pipelines.txt` loaded once at startup.
 fn hot_at_start() -> &'static HashSet<String> {
     static HOT: OnceLock<HashSet<String>> = OnceLock::new();
     HOT.get_or_init(|| {
         let set = super::created::hot();
-        tracing::info!(
-            hot_pipelines = set.len(),
-            "pipelines: Smart Hot-Set precompile active (all compute + previously drawn graphics)"
-        );
+        tracing::debug!(drawn_history = set.len(), "pipelines: loaded prior draw history");
         set
     })
 }
@@ -1416,14 +1424,6 @@ fn listed() {
         let hot_only = hot_pipelines_only();
         let drawn_keys = hot_at_start();
         let hot_set = if hot_only { Some(drawn_keys) } else { None };
-        let target_sets: HashSet<String> = if hot_only {
-            HashSet::new()
-        } else {
-            list.iter()
-                .filter(|listed| with_variant.contains(&listed.key()))
-                .filter_map(|listed| Some(listed.graphics()?.target_set()))
-                .collect()
-        };
         let skip_mesh_on_pascal = crate::pascal::software_mesh_emulation();
         let [mut queued, mut variants, mut without_shader, mut skipped_cold, mut drawn_marked] = [0u64; 5];
         for listed in &list {
@@ -1458,16 +1458,16 @@ fn listed() {
                 continue;
             };
             let graphics = listed.graphics();
-            let variant = if hot_only {
-                listed_key.as_deref().is_some_and(|key| with_variant.contains(key))
-            } else {
-                graphics.as_ref().is_some_and(|g| target_sets.contains(&g.target_set()))
-            };
             let p = shared(Pending::new(shaders, graphics));
             if drawn_keys.contains(p.key()) {
                 p.mark_preload_drawn();
                 drawn_marked += 1;
             }
+            // Queue only exact quad-mask variants seen in `quad-pipelines.txt`
+            // (instead of multiplying across all pipelines sharing a target_set):
+            // non-lasting unseen quad variants already fall back seamlessly to
+            // the base PSO while compiling in the background (#1640).
+            let variant = !is_compute && with_variant.contains(p.key());
             queue(&p);
             queued += 1;
             if variant {
@@ -1487,7 +1487,6 @@ fn listed() {
             hot_only,
             drawn_preloads = drawn_marked,
             quad_mask_variants = variants,
-            their_target_sets = target_sets.len(),
             without_a_stored_shader = without_shader,
             ms = began.elapsed().as_millis() as u64,
             "pipelines: those of the title's creations in earlier runs are queued"
@@ -1871,11 +1870,11 @@ fn start(p: &Arc<Pending>, priority: u8) {
             PEAK.fetch_max(WAITING.fetch_add(1, Ordering::Relaxed) + 1, Ordering::Relaxed);
         }
         // Wake all waiting workers when a draw/dispatch actively requests a
-        // pipeline: during gameplay (`!bulk_building()`), workers with
-        // `worker >= req_cap` immediately go back to sleep on wake, so
-        // `notify_one()` can wake an ineligible worker and strand a REQUESTED
-        // pipeline until timeout!
-        if priority == REQUESTED {
+        // pipeline OR during gameplay (`!bulk_building()`): when in-world
+        // concurrency is capped (`worker >= in_world_worker_cap()`), sleeping
+        // workers above the cap immediately go back to sleep on wake, so
+        // `notify_one()` can wake an ineligible worker and strand a pipeline.
+        if priority == REQUESTED || !bulk_building() {
             AVAILABLE.notify_all();
         } else {
             AVAILABLE.notify_one();

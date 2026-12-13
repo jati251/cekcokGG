@@ -786,15 +786,15 @@ function renderSegmentedHtml(
 }
 
 function defaultResolutionLabel(): string {
-  if (config.launch.console === 'pc-optimized') {
-    return t('Default ({0} · {1})', '1920×1080', 'PC-Optimized')
+  if (config.launch.console === 'low') {
+    return t('Default ({0} · {1})', '1920×1080', 'Low')
   }
-  if (config.launch.console === 'handheld') {
-    return t('Default ({0} · {1})', '1920×1080', 'Handheld')
+  if (config.launch.console === 'balanced') {
+    return t('Default ({0} · {1})', '1920×1080', 'Balanced')
   }
   return isSeriesS()
-    ? t('Default ({0} · {1})', '1920×1080', 'Series S')
-    : t('Default ({0} · {1})', '3840×2160', 'Series X')
+    ? t('Default ({0} · {1})', '1920×1080', 'Balanced')
+    : t('Default ({0} · {1})', '3840×2160', 'High')
 }
 
 function renderResolutionSelectHtml(id: string): string {
@@ -814,13 +814,9 @@ function renderResolutionSelectHtml(id: string): string {
     </div>`
 }
 
-/** The game asserts at a native render size on Series S (and PC-Optimized / Handheld, which run on Series S guest 0x60), so Native / DLAA is Series X only. */
+/** The game asserts at a native render size on Series S guest 0x60 (Low / Balanced), so Native / DLAA is High (Series X) only. */
 function isSeriesS(): boolean {
-  return (
-    config.launch.console === 'series-s' ||
-    config.launch.console === 'pc-optimized' ||
-    config.launch.console === 'handheld'
-  )
+  return config.launch.console !== 'high' && config.launch.console !== 'series-x'
 }
 
 /** A setting's choices as this console can take them. */
@@ -2546,7 +2542,7 @@ async function applySetupFix(id: string): Promise<boolean> {
         if (config.launch.console !== preset.console) {
           config.launch.console = preset.console
           const profileLabel =
-            preset.console === 'handheld' ? 'Handheld 1080p' : preset.console === 'pc-optimized' ? 'PC-Optimized' : 'Series S'
+            preset.console === 'low' ? 'Low' : preset.console === 'high' ? 'High' : 'Balanced'
           await saveConfig(`Console: ${profileLabel}`)
         }
         dropNativeOnSeriesS()

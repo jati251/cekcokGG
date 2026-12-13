@@ -735,11 +735,10 @@ fn apply_soft_defaults(
     ultra_light: bool,
     pascal_4gb: bool,
 ) -> SoftDefaultsApplied {
-    let profile_choice = opts
+    let profile_choice: Option<usize> = opts
         .iter()
         .find(|o| o.def.target == Target::PerformanceProfile)
-        .and_then(|o| o.env.as_ref().map(|e| e.1 as usize).or(o.wanted))
-        .unwrap_or(0);
+        .and_then(|o| o.env.as_ref().map(|e| e.1 as usize).or(o.wanted));
     let mut pc_opt_applied = Vec::new();
     let mut rt_lite_applied = Vec::new();
     let mut turbo_applied = Vec::new();
@@ -762,23 +761,23 @@ fn apply_soft_defaults(
             }
         }
     };
-    if profile_choice != 2
+    if profile_choice != Some(2)
         && (pc_optimized || turbo || handheld || ultra_light || pascal_4gb)
         && rage_tuning
     {
         apply_layer(PC_OPT_SOFT_DEFAULTS, &mut pc_opt_applied);
     }
     match profile_choice {
-        1 => {
+        Some(1) => {
             // Balanced (default): proven smooth 50-60+ FPS with crisp medium visuals.
             apply_layer(BALANCED_SOFT_DEFAULTS, &mut ultra_light_applied);
         }
-        2 => {
+        Some(2) => {
             // High: 1:1 Xbox Series X visual fidelity.
             apply_layer(HIGH_SOFT_DEFAULTS, &mut ultra_light_applied);
         }
         _ => {
-            // Low (Experimental, 0): clean lightweight preset on PcOptimized's healthy foundation.
+            // Low (Experimental, Some(0)) or explicit console layer flags (None):
             if rt_lite {
                 apply_layer(RT_LITE_SOFT_DEFAULTS, &mut rt_lite_applied);
             }
@@ -1012,36 +1011,37 @@ pub fn load(path: PathBuf) {
             "settings: pc-optimized visual-safe RAGE soft defaults active"
         );
     }
-    if rt_lite {
+    if rt_lite && !applied.rt_lite.is_empty() {
         tracing::info!(
             count = applied.rt_lite.len(),
             keys = %applied.rt_lite.join(", "),
             "settings: Hybrid RT Lite soft defaults active (RTGI kept on at low; secondary RT tuned)"
         );
     }
-    if turbo {
+    if turbo && !applied.turbo.is_empty() {
         tracing::info!(
             count = applied.turbo.len(),
             keys = %applied.turbo.join(", "),
             "settings: Turbo / Max-FPS soft defaults active (imperceptible RAGE visual cuts; RTGI & post-FX preserved)"
         );
-    } else if pc_opt {
+    } else if !turbo && pc_opt {
         tracing::info!(
             "settings: Turbo / Max-FPS soft defaults disabled by LARP_TURBO (keeping Layer 1 pc-optimized)"
         );
     }
-    if handheld {
+    if handheld && !applied.handheld.is_empty() {
         tracing::info!(
             count = applied.handheld.len(),
             keys = %applied.handheld.join(", "),
             "settings: Handheld 720p UMA soft defaults active (1280x720 + XeSS Performance + 2 levels down + RAGE handheld cuts; RTGI low preserved)"
         );
     }
-    if ultra_light {
+    if !applied.ultra_light.is_empty() {
         tracing::info!(
             count = applied.ultra_light.len(),
+            profile = larp_gpu::console::current().name(),
             keys = %applied.ultra_light.join(", "),
-            "settings: Ultra-Light RAGE 9 Diet soft defaults active (RTX 20/30/40: stripped volumetrics/hair/tessellation/post-FX, RT shadows/reflections off, ChronoRTGI 90m, VRS++, DLSS + Async Compute)"
+            "settings: profile RAGE soft defaults active"
         );
     }
     if pascal_4gb {
