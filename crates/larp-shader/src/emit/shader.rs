@@ -1932,4 +1932,48 @@ mod tests {
         assert_eq!(s.add_cull_primitive(), None);
         assert!(s.prims.is_empty());
     }
+
+    #[test]
+    fn guarded_table_shift_load_validates_with_dxil() {
+        use crate::emit::bitcode::pred;
+        let mut s = Shader::new(false);
+        s.threads = Some([64, 1, 1]);
+        let b = s.entry;
+        let t252 = s.root_srv_handle(SLOT_TABLES);
+        let t253 = s.root_srv_handle(SLOT_SHIFTS);
+        let u0 = s.root_uav_handle(0);
+        let z = s.m.i32(0);
+        let iu = s.m.undef(s.t.i32);
+        let m1 = s.m.i8(1);
+        let al4 = s.m.i32(4);
+        let res_i32 = s.m.named_struct("dx.types.ResRet.i32", vec![s.t.i32; 5]);
+
+        let tid = s.op(b, "threadId.i32", Attr::ReadNone, s.t.i32, 93, &[z]);
+        let k2 = s.m.i32(2);
+        let tbyte = s.m.bin(b, Bin::Shl, tid, k2);
+        let r_entry = s.op(b, "rawBufferLoad.i32", Attr::ReadOnly, res_i32, 139, &[t252, tbyte, iu, m1, al4]);
+        let entry_w = s.m.extract(b, r_entry, 0);
+        let in_heap = s.m.cmp(b, pred::SLT, entry_w, z);
+        let k4 = s.m.i32(4);
+        let heap_off = s.m.bin(b, Bin::Shl, entry_w, k4);
+        let last = s.m.i32(SLOT_STRIDES_COUNT - 1);
+        let slot = s.op(b, "binary.i32", Attr::ReadNone, s.t.i32, 40, &[entry_w, last]);
+        let sbyte = s.m.bin(b, Bin::Shl, slot, k2);
+        let r_shift = s.op(b, "rawBufferLoad.i32", Attr::ReadOnly, res_i32, 139, &[t253, sbyte, iu, m1, al4]);
+        let shift_w = s.m.extract(b, r_shift, 0);
+        let chosen = s.m.select(b, in_heap, heap_off, shift_w);
+        let void = s.t.void;
+        s.op(
+            b,
+            "rawBufferStore.i32",
+            Attr::NoUnwind,
+            void,
+            140,
+            &[u0, tbyte, iu, chosen, iu, iu, iu, m1, al4],
+        );
+        s.m.terminate(b, Term::Ret);
+        s.m.optimise(super::super::bitcode::opt::ALL);
+        let dxbc = s.finish();
+        validate_if_available(&dxbc);
+    }
 }

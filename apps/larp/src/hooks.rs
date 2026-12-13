@@ -964,9 +964,15 @@ fn parse_interleaved_phases_env(raw: Option<&str>) -> Option<InterleavedPhasesMo
     }
 }
 
-fn resolve_interleaved_phases(raw: Option<&str>, _pc_optimized: bool, _handheld: bool) -> InterleavedPhasesMode {
-    // Default OFF: interleaving off-screen phases stays opt-in via LARP_INTERLEAVED_PHASES.
-    parse_interleaved_phases_env(raw).unwrap_or(InterleavedPhasesMode::Off)
+fn resolve_interleaved_phases(raw: Option<&str>, ultra_light: bool, handheld: bool) -> InterleavedPhasesMode {
+    // Low (UltraLight) and Handheld default to `Smart` (zero-flicker persistent off-screen
+    // interleaving, keeping night reflections & all CSM/hair shadows at full cadence).
+    // Balanced and High stay Off unless opted in via `LARP_INTERLEAVED_PHASES=smart`.
+    parse_interleaved_phases_env(raw).unwrap_or(if ultra_light || handheld {
+        InterleavedPhasesMode::Smart
+    } else {
+        InterleavedPhasesMode::Off
+    })
 }
 
 fn interleaved_phases_mode() -> InterleavedPhasesMode {
@@ -975,7 +981,7 @@ fn interleaved_phases_mode() -> InterleavedPhasesMode {
         let raw = std::env::var("LARP_INTERLEAVED_PHASES").ok();
         let mode = resolve_interleaved_phases(
             raw.as_deref(),
-            larp_gpu::console::is_pc_optimized(),
+            larp_gpu::console::is_ultra_light(),
             larp_gpu::console::is_handheld(),
         );
         if mode != InterleavedPhasesMode::Off {
@@ -1005,21 +1011,22 @@ fn should_skip_interleaved_phase(mode: InterleavedPhasesMode, id: u32, frame: u6
     is_odd != run_on_odd
 }
 
-/// Time-of-day & HyperDRS-aware interleaved phase decision.
-/// Under `Smart` mode (when `HyperGear >= Relief` past warmup):
+/// Time-of-day-aware interleaved phase decision.
+/// Under `Smart` mode (decoupled from HyperDRS so desktop runs benefit cleanly past warmup):
 /// - `PHASE_REFLECTION_MAP` (`18`): interleaved 30 Hz ONLY during daytime (`!is_night`)
 ///   so night-time car headlights/taillights never flicker.
 /// - `PHASE_MIRROR_REFLECTION` (`43`): runs on even frames (safe day & night).
 /// - `PHASE_TRAIL_MAP` (`44`) & `PHASE_PED_DAMAGE` (`38`): run on odd frames (safe day & night).
+/// - CSM (`25`/`26`) and Hair (`48`) are NEVER skipped.
 fn should_skip_interleaved_phase_smart(
     mode: InterleavedPhasesMode,
     id: u32,
     frame: u64,
     is_night: bool,
-    gear: larp_gpu::drs::HyperGear,
+    _gear: larp_gpu::drs::HyperGear,
 ) -> bool {
     if mode == InterleavedPhasesMode::Smart {
-        if frame < INTERLEAVED_WARMUP_FRAMES || gear < larp_gpu::drs::HyperGear::Relief {
+        if frame < INTERLEAVED_WARMUP_FRAMES {
             return false;
         }
         let run_on_odd = match id {
@@ -3246,12 +3253,12 @@ mod backbuffer_budget_tests {
             PHASE_HAIR_CASCADE, PHASE_REFLECTION_MAP, resolve_interleaved_phases, should_skip_interleaved_phase,
         };
 
-        // Auto / unset: default Off across all profiles.
+        // Auto / unset: Low (ultra_light) and Handheld default to Smart; Balanced/High stay Off.
         for auto in [None, Some(""), Some("auto"), Some("AUTO"), Some("invalid")] {
             assert_eq!(resolve_interleaved_phases(auto, false, false), InterleavedPhasesMode::Off);
-            assert_eq!(resolve_interleaved_phases(auto, true, false), InterleavedPhasesMode::Off);
-            assert_eq!(resolve_interleaved_phases(auto, false, true), InterleavedPhasesMode::Off);
-            assert_eq!(resolve_interleaved_phases(auto, true, true), InterleavedPhasesMode::Off);
+            assert_eq!(resolve_interleaved_phases(auto, true, false), InterleavedPhasesMode::Smart);
+            assert_eq!(resolve_interleaved_phases(auto, false, true), InterleavedPhasesMode::Smart);
+            assert_eq!(resolve_interleaved_phases(auto, true, true), InterleavedPhasesMode::Smart);
         }
         // Explicit opt-out disables everywhere.
         for off in ["0", "off", "OFF", "false", "no"] {
@@ -3281,7 +3288,9 @@ mod backbuffer_budget_tests {
             true,
             larp_gpu::drs::HyperGear::Overdrive,
         ));
-        assert!(!super::should_skip_interleaved_phase_smart(
+        // Smart mode works regardless of HyperGear (desktop without HyperDRS) and only skips
+        // PHASE_REFLECTION_MAP during daytime (never at night).
+        assert!(super::should_skip_interleaved_phase_smart(
             InterleavedPhasesMode::Smart,
             PHASE_REFLECTION_MAP,
             odd_post_warmup,
@@ -3302,35 +3311,35 @@ mod backbuffer_budget_tests {
             false,
             larp_gpu::drs::HyperGear::Overdrive,
         ));
-        // Secondary phases 43 (mirror), 44 (trail map), 38 (ped damage) stagger cleanly day & night under Relief/Overdrive.
+        // Secondary phases 43 (mirror), 44 (trail map), 38 (ped damage) stagger cleanly day & night.
         let even_post_warmup = INTERLEAVED_WARMUP_FRAMES;
         assert!(!super::should_skip_interleaved_phase_smart(
             InterleavedPhasesMode::Smart,
             super::PHASE_MIRROR_REFLECTION,
             even_post_warmup,
             true,
-            larp_gpu::drs::HyperGear::Relief,
+            larp_gpu::drs::HyperGear::Cruise,
         ));
         assert!(super::should_skip_interleaved_phase_smart(
             InterleavedPhasesMode::Smart,
             super::PHASE_MIRROR_REFLECTION,
             odd_post_warmup,
             true,
-            larp_gpu::drs::HyperGear::Relief,
+            larp_gpu::drs::HyperGear::Cruise,
         ));
         assert!(super::should_skip_interleaved_phase_smart(
             InterleavedPhasesMode::Smart,
             super::PHASE_TRAIL_MAP,
             even_post_warmup,
             true,
-            larp_gpu::drs::HyperGear::Relief,
+            larp_gpu::drs::HyperGear::Cruise,
         ));
         assert!(!super::should_skip_interleaved_phase_smart(
             InterleavedPhasesMode::Smart,
             super::PHASE_TRAIL_MAP,
             odd_post_warmup,
             true,
-            larp_gpu::drs::HyperGear::Relief,
+            larp_gpu::drs::HyperGear::Cruise,
         ));
         assert!(super::should_skip_interleaved_phase_smart(
             InterleavedPhasesMode::Smart,
@@ -3339,7 +3348,7 @@ mod backbuffer_budget_tests {
             false,
             larp_gpu::drs::HyperGear::Overdrive,
         ));
-        assert!(!super::should_skip_interleaved_phase_smart(
+        assert!(super::should_skip_interleaved_phase_smart(
             InterleavedPhasesMode::Smart,
             super::PHASE_PED_DAMAGE,
             even_post_warmup,
