@@ -9,7 +9,7 @@
 - **Loose Lane-Pair Shadow Borrowing (`LARP_HALF_RATE_RT=1` / `LARP_HALF_RATE_RT_SHADOWS`):**
   - *Symptom:* Temporal shadow boiling / blotchy shifting patches on asphalt, jittering shadow edges on static objects (EV charger, character shirt/pants terminator), weak/fluctuating contact shadows on trash bins, and leaf-edge alpha-test shadow crawling on trees — even with a completely static camera.
   - *Root cause:* Borrowing neighbor lane shadow hits across 25 cm (`dot(dOrg, dOrg) < 0.0625f`) flips frame-to-frame under RAGE's blue-noise ray jitter, and `LARP_RT_SHADOW_CAP 8u` terminates foliage alpha-test rays too early.
-  - *Status:* **`LARP_HALF_RATE_RT` stays OFF by default** (`crates/larp-gpu/src/console.rs:is_half_rate_rt()`); `half_rate_rt.hlsli` was tightened to 5 cm (`0.0025f`), `dot > 0.9985f`, and `LARP_RT_SHADOW_CAP 16u`. Note: `LARP_CHRONO_RT` is a separate mode (lean 120 m RTGI + 0-ray collision, default ON only for `handheld`).
+  - *Status:* **`LARP_HALF_RATE_RT` stays OFF by default** (`crates/larp-gpu/src/console.rs:is_half_rate_rt()`); `half_rate_rt.hlsli` was tightened to 5 cm (`0.0025f`), `dot > 0.9985f`, `LARP_RT_SHADOW_CAP 16u`, plus near-field `rq_tmin >= 0.02f`, partner `rq_tmin` parity (`<= 15%`), and ray-axis co-planarity (`< 0.015f`) guards for opt-in A/B testing. Note: `LARP_CHRONO_RT` is a separate mode (lean 120 m RTGI + 0-ray collision, default ON only for `handheld`).
 - **`rt_dynamic_shadows = off` on Desktop Presets:**
   - *Symptom:* Player character fails to cast a clear, grounded shadow onto the asphalt.
   - *Status:* Kept **`on`** on desktop `Low` / `Xbox S` / `Xbox X` (`crates/larp-hle/src/settings.rs`).
@@ -17,30 +17,30 @@
   - *Symptom:* Stale graphics root constants and world flicker on NVIDIA mesh pipelines.
   - *Status:* **Fixed to default OFF** for graphics in `crates/larp-gpu/src/draw.rs` (`root_arg_skip()` matches `root_arg_skip_for()`; opt-in via `LARP_ROOT_ARG_SKIP=1`, while compute root-arg skipping remains ON).
 - **Default `LARP_GPU_UPLOAD=auto` (`D3D12_HEAP_TYPE_GPU_UPLOAD` / ReBAR on `Pool::FedHeap` & `Pool::Upload`):**
-  - *Symptom:* World shadows, grass/foliage lighting, and shaders flicker/disco violently at night or while driving.
-  - *Status:* **Reverted to `ForceOff` by default** in `crates/larp-gpu/src/host.rs` (`LARP_GPU_UPLOAD=auto|1` remains opt-in for testing only).
+  - *Symptom:* World shadows, grass/foliage lighting, and shaders flicker/disco violently at night or while driving when `Pool::FedHeap` uses `GPU_UPLOAD`.
+  - *Status:* **`Pool::FedHeap` stays strictly on `Standard` upload.** Added scoped **`LARP_GPU_UPLOAD=upload-only`** (+ `_mm_sfence()`), which restricts ReBAR strictly to `Pool::Upload` staging buffers on `>= 10 GiB` VRAM GPUs (enabled under `LARP_SWEET_SPOT`, opt-out via `LARP_GPU_UPLOAD=0` or `LARP_SWEET_SPOT=0`).
 - **Default `LARP_DYNAMIC_CULL=1` (Live `frame_settings_mgr_apply` commits during gameplay):**
-  - *Symptom:* Modifying `small_cull_threshold` live via `frame_settings_mgr_apply` while the world is rendering can disturb active shadow/lighting state.
-  - *Status:* **Reverted to `OFF` by default** in `crates/larp-hle/src/settings.rs` (`LARP_DYNAMIC_CULL=1` is opt-in only).
+  - *Symptom:* Modifying `small_cull_threshold` frequently (3s cooldown, out-of-range `5.0`/`6.0` clamps) via `frame_settings_mgr_apply` while the world is rendering can disturb active shadow/lighting state.
+  - *Status:* **Kept `OFF` by default** in `crates/larp-hle/src/settings.rs` (`LARP_DYNAMIC_CULL=1` is opt-in only, hardened in `v0.6.10` with a 10s cooldown, valid `0.0..=4.0` clamp, `mouselook::in_world()` gate, and value deduplication).
 - **Starving RAGE 9's Temporal Denoiser (`global_illumination_quality = low` + `ssro_sample_count < 4` on Desktop):**
   - *Symptom:* Dropping RTGI below `medium` or `ssro_sample_count` below `4` causes temporal shadow boiling on asphalt, foliage crawling, and contact-shadow jitter on static objects even with `LARP_CHRONO_RT=0`.
   - *Status:* Desktop `Low` (`ULTRA_LIGHT_SOFT_DEFAULTS` in `crates/larp-hle/src/settings.rs`) keeps `global_illumination_quality = medium` and `ssro_sample_count = 4` as the denoiser floor while using `rt_directional_shadows = low`, `rt_local_shadows = low`, `bvh_quality = low`, `deepsurface_quality = low`, and `draw_scale = 70%`.
 - **Auto-Enabling `HyperDRS` + `max_tex_upgrades_per_frame = 1..2` on Desktop `UltraLight`:**
   - *Symptom:* Confirmed in F9 telemetry: caused `1% low` to collapse from `38 fps` (Balanced) down to `7-9 fps` with `1013-1035 ms` hitches.
-  - *Status:* `HyperDRS` now defaults OFF on desktop (`Low`/`Xbox S`/`Xbox X`, opt-in via `LARP_DRS=<fps>`), and `max_tex_upgrades_per_frame` raised to `8`.
+  - *Status:* `HyperDRS` stays **OFF by default on desktop** (`Low`/`Xbox S`/`Xbox X`, opt-in via `LARP_DRS=<fps>`), hardened in `v0.6.10` with `reset_after_transition()` + 8-frame settle window (`drs.rs`) so post-transition reset spikes never poison `p99`/EMA, and `max_tex_upgrades_per_frame` stays at `8`.
 - **Disabling Hardware VRS (`Mode::Off`) vs `LARP_ENABLE_NATIVE_GFX=1` & CSM Stagger (`25`/`26`):**
   - *Symptom 1:* Disabling hardware VRS completely (`Mode::Off`) loses ~15–20% GPU pixel-shading throughput.
   - *Symptom 2:* Enabling `LARP_ENABLE_NATIVE_GFX=1` or CSM RenderPhase Stagger (`25`/`26`, `LARP_INTERLEAVED_PHASES=all`) produced a giant pixelated black box around the player character in live testing.
-  - *Status:* `LARP_ENABLE_NATIVE_GFX=1` and CSM stagger (`25`/`26`) stay **disabled**. `crates/larp-gpu/src/vrs.rs` defaults desktop to clean native RAGE VRS (`Mode::On`), while Tier-2 Foveated VRS (`Mode::Foveated` / `Mode::FoveatedAggressive`, default on `handheld` 720p) works independently and is safe opt-in on desktop via `LARP_VRS=foveated` (note: avoid pairing coarse `2x2` VRS with aggressive sub-native `draw_scale` on moving asphalt).
+  - *Status:* `LARP_ENABLE_NATIVE_GFX=1` and CSM stagger (`25`/`26`) stay **disabled** (audit confirmed CSM `25`/`26` share phase `22`'s per-frame cleared depth target array, so skipping them leaves empty depth slices). `crates/larp-gpu/src/vrs.rs` enables Tier-2 VelocityVRS (`Mode::Foveated` / `VRS+`) under `LARP_SWEET_SPOT` (default ON on `Xbox S`/`Xbox X`; opt-out via `LARP_VRS=on` or `LARP_SWEET_SPOT=0`), while `Low` / Intel Arc stay on native RAGE VRS (`Mode::On`) so coarse `2x2` VRS is never paired with aggressive sub-native `draw_scale`.
 - **Auto-Enabling `LARP_RAM_TRIM` (`SetProcessWorkingSetSizeEx(-1, -1, 0)`) on Desktop Profiles (`drivercache.rs`):**
   - *Symptom:* Confirmed in F9 live A/B testing: evicted ~8 GB of live game RAM (`9.9 GB -> 1.2-2.0 GB`), triggering continuous CPU page-fault storms that starved the GPU (`99% -> 86%`) and **cost -14 to -19 FPS** (`53 fps -> 34 fps`).
-  - *Status:* **Disabled by default on all desktop profiles** (`Low`, `Xbox S`, `Xbox X`); kept auto-ON only for constrained `pascal-4gb` / `handheld` (opt-in on desktop via `LARP_RAM_TRIM=1`).
+  - *Status:* **Global `SetProcessWorkingSetSizeEx` stays disabled by default on all desktop profiles** (`Low`, `Xbox S`, `Xbox X`; kept auto-ON only for constrained `pascal-4gb` / `handheld`). Added opt-in **`LARP_RAM_TRIM=targeted`** (`v0.6.10`) to evict only cold file-backed NVIDIA/AMD/Intel/`D3DSCache` mappings via `VirtualUnlock` without touching active `MEM_PRIVATE` game RAM.
 - **Auto-Enabling `LARP_RTGI_ONLY` (`console.rs`) & `LARP_RT_LITE` (`rt.rs`) on Desktop `Low`:**
   - *Symptom:* Caused shadow/shader disco flicker and inflated RT VRAM (`186 MB -> 327 MB`) compared to `Balanced`.
   - *Status:* **Disabled by default on desktop `Low`** (kept for `handheld` / `pascal-4gb`, opt-in via `LARP_RTGI_ONLY=1` / `LARP_RT_LITE=1`).
 - **Interleaving `PHASE_REFLECTION_MAP` (`18`) at 30 Hz at Night:**
   - *Symptom:* Car headlights and taillights disco-flicker at night (`apps/larp/src/hooks.rs`).
-  - *Status:* `Xbox S` / `Xbox X` stay `Off` by default; `Low` / `Handheld` default to `LARP_INTERLEAVED_PHASES=smart`, which strictly keeps phase `18` full-rate at night (`is_night() == true`) and never skips CSM `25`/`26` or hair `48`.
+  - *Status:* `Low`, `Handheld`, and `LARP_SWEET_SPOT` (default ON on `Xbox S`/`Xbox X`, opt-out via `LARP_SWEET_SPOT=0` or `LARP_INTERLEAVED_PHASES=0`) use `LARP_INTERLEAVED_PHASES=smart`, which strictly keeps phase `18` full-rate at night (`is_night() == true`) **and** during fast driving/camera motion (`v0.6.10` velocity gate), and never skips CSM `25`/`26` or hair `48`.
 
 ---
 
