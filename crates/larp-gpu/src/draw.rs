@@ -41,7 +41,7 @@ enum Root {
     None,
     /// A descriptor table's first descriptor (an address in a heap).
     Table(u64),
-    Constants(Vec<u32>),
+    Constants(smallvec::SmallVec<[u32; 8]>),
     /// A root view's GPU address, and the size the engine's setter stored
     /// for it right before the bind (`crate::rootsize`; 0: none).
     View(u64, u64),
@@ -4276,7 +4276,7 @@ impl State {
         let roots = self.roots(compute);
         let s = slot as usize;
         if !matches!(roots.get(s), Some(Root::Constants(_))) {
-            set(roots, slot, Root::Constants(Vec::new()));
+            set(roots, slot, Root::Constants(smallvec::SmallVec::new()));
         }
         if let Root::Constants(c) = &mut roots[s] {
             let end = offset as usize + values.len();
