@@ -25,7 +25,6 @@
 //!      evenly across phases `0..=3`.
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Sorted 16-hex compute shader hashes for RAGE9's volumetric local-light
 /// raymarching (`GatherRaymarchedLocalLightsClassified0..31`), extracted from
@@ -99,9 +98,6 @@ enum StaggerMode {
     /// Custom sorted 16-hex hashes, assigned deterministically to phases `idx & 3`.
     Custom(Vec<String>),
 }
-
-static SKIPPED_TOTAL: AtomicU64 = AtomicU64::new(0);
-static STAGGER_SKIPPED_TOTAL: AtomicU64 = AtomicU64::new(0);
 
 fn parse_custom_hashes(lower: &str) -> Vec<String> {
     let mut hashes: Vec<String> = lower
@@ -181,7 +177,8 @@ fn mode() -> &'static Mode {
         // (opt-in on desktop RTX via LARP_COMPUTE_THROTTLE=1) so nighttime streetlights
         // never strobe on desktop GPUs.
         let default_on = crate::console::is_handheld() || crate::console::is_pascal_4gb();
-        let m = parse_mode_with_bypass(raw.as_deref(), default_on, false);
+        let default_bypass = crate::console::is_pascal_4gb();
+        let m = parse_mode_with_bypass(raw.as_deref(), default_on, default_bypass);
         match &m {
             Mode::BypassVolumetrics => tracing::info!(
                 shaders = VOLUMETRIC_LOCAL_LIGHT_HASHES.len(),
@@ -290,28 +287,8 @@ pub(crate) fn is_always_bypassed(hash: &str) -> bool {
 #[inline]
 pub(crate) fn should_skip(hash: &str) -> bool {
     let frame = crate::frame::current();
-    if should_skip_volumetric_on_frame(mode(), hash, frame) {
-        SKIPPED_TOTAL.fetch_add(1, Ordering::Relaxed);
-        return true;
-    }
-    if should_skip_stagger_on_frame(stagger_mode(), hash, frame) {
-        SKIPPED_TOTAL.fetch_add(1, Ordering::Relaxed);
-        STAGGER_SKIPPED_TOTAL.fetch_add(1, Ordering::Relaxed);
-        return true;
-    }
-    false
-}
-
-/// Total throttled or staggered compute dispatches skipped since process start.
-#[allow(dead_code)]
-pub(crate) fn skipped_total() -> u64 {
-    SKIPPED_TOTAL.load(Ordering::Relaxed)
-}
-
-/// Total 4-frame staggered compute dispatches skipped since process start.
-#[allow(dead_code)]
-pub(crate) fn stagger_skipped_total() -> u64 {
-    STAGGER_SKIPPED_TOTAL.load(Ordering::Relaxed)
+    should_skip_volumetric_on_frame(mode(), hash, frame)
+        || should_skip_stagger_on_frame(stagger_mode(), hash, frame)
 }
 
 #[cfg(test)]

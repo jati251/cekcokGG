@@ -335,7 +335,7 @@ $stage = Join-Path $dist ('.release-' + [guid]::NewGuid().ToString('N') + '.part
 $payload = Join-Path $stage $package
 $backup = Join-Path $stage 'previous'
 
-$rootFiles = @('cekcokgg.exe', 'cekcokgg-launcher.exe', 'LICENSE', 'README.md', 'CHANGELOG.md')
+$rootFiles = @('cekcokgg.exe', 'cekcokgg-launcher.exe', 'QUICKSTART.txt', 'LICENSE', 'README.md', 'CHANGELOG.md')
 $subfolders = @{
     'scripts' = '^get-runtimes\.ps1$'
     'licenses' = '^(D3D12MA-(LICENSE|NOTICES)|VI-Ultrawide-CREDITS)\.txt$'
@@ -395,6 +395,33 @@ try {
     }
     Copy-Item -LiteralPath $exe -Destination (Join-Path $payload 'cekcokgg.exe')
     Copy-Item -LiteralPath $launcherExe -Destination (Join-Path $payload 'cekcokgg-launcher.exe')
+    $quickStart = @"
+cekcokGG v$version - Quick Start
+================================
+
+1. Keep this entire folder OUTSIDE your game directory (e.g. C:\Games\cekcokGG\).
+   Never overwrite original game files.
+
+2. Run cekcokgg-launcher.exe.
+   - Select your game folder containing game_scarlett_master.exe.
+   - Open Setup (PC Setup) to check your drivers/pagefile and install runtimes
+     (D3D12 Agility SDK, SDL3, DLSS/FSR/XeSS).
+
+3. Pick your Profile (Low / Xbox S / Xbox X) and Language (English / Bahasa Indonesia),
+   optionally click "Prepare Shaders", then click Play.
+
+Controls:
+  F9        Cycle performance HUD (Off / Simple / Full)
+  F10       Open in-game settings & live Controls editor
+  Alt+Enter Toggle Borderless Fullscreen / Windowed
+
+Logs & Saves:
+  Saves/Settings: %LOCALAPPDATA%\cekcokgg\data
+  Shader Cache:   %LOCALAPPDATA%\cekcokgg\cache
+
+Full guide & troubleshooting: README.md
+"@
+    Set-Content -LiteralPath (Join-Path $payload 'QUICKSTART.txt') -Value $quickStart -Encoding utf8
     foreach ($name in $copies.Keys) {
         Copy-Item -LiteralPath (Join-Path $repo $copies[$name]) -Destination (Join-Path $payload $name)
     }
@@ -405,7 +432,7 @@ try {
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = Join-Path $stage $zipName
-    $entryNames = @('cekcokgg.exe', 'cekcokgg-launcher.exe') + @($copies.Keys) +
+    $entryNames = @('cekcokgg.exe', 'cekcokgg-launcher.exe', 'QUICKSTART.txt') + @($copies.Keys) +
         @($shaderFiles | ForEach-Object { "shader-replace/$($_.Name)" })
     $archive = [IO.Compression.ZipFile]::Open($zip, [IO.Compression.ZipArchiveMode]::Create)
     try {
@@ -459,4 +486,6 @@ try {
     }
 }
 
-Write-Host "Wrote $(Join-Path $dist $zipName) and SHA256SUMS.txt: v$version, build $buildId ($(@($shaderFiles).Count) shader files)."
+$zipSizeMb = [Math]::Round((Get-Item -LiteralPath (Join-Path $dist $zipName)).Length / 1MB, 1)
+Write-Host "Wrote $(Join-Path $dist $zipName) ($zipSizeMb MB) and SHA256SUMS.txt: v$version, build $buildId ($(@($shaderFiles).Count) shader files)."
+Write-Host "Extract dist\$zipName outside your game folder and run cekcokgg-launcher.exe (see QUICKSTART.txt)."

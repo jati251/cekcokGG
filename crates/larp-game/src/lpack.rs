@@ -104,13 +104,14 @@ fn decompress_zlib(input: &[u8]) -> Result<Vec<u8>, &'static str> {
         let status = state
             .decompress(&input[in_pos..], &mut buf, zlib_rs::InflateFlush::NoFlush)
             .map_err(|_| "zlib inflate error")?;
-        in_pos += (state.total_in() - before_in) as usize;
+        let consumed = (state.total_in() - before_in) as usize;
+        in_pos += consumed;
         let wrote = (state.total_out() - before_out) as usize;
         out.extend_from_slice(&buf[..wrote]);
 
         match status {
             zlib_rs::Status::StreamEnd => return Ok(out),
-            zlib_rs::Status::Ok | zlib_rs::Status::BufError if wrote > 0 || in_pos < input.len() => {
+            zlib_rs::Status::Ok | zlib_rs::Status::BufError if wrote > 0 || consumed > 0 => {
                 continue;
             }
             _ => return Err("zlib truncated stream"),

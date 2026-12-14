@@ -316,34 +316,23 @@ uint shadow_rays_body_at(ShadowRaysCandidate c, ShadowRaysPass p, SamplerState s
                     _12102 = asuint(_12098);
                     _12103 = asuint(_12100);
                 }
-                float _12110 = p.zero_term.y;
-                precise float _12111 = _12110 * _12110;
                 precise float _12113 = c.i * asfloat(_12052);
                 precise float _12115 = c.i * asfloat(_12053);
-                float _12116 = p.zero_term.x;
-                precise float _12117 = _12116 * _12116;
-                precise float _12118 = _12117 + _12111;
                 precise float _12120 = _11829 * asfloat(_12001);
                 precise float _12121 = _12120 + _12113;
                 precise float _12123 = _11829 * asfloat(_12002);
                 precise float _12124 = _12123 + _12115;
-                float _12125 = p.zero_term.z;
-                precise float _12126 = _12125 * _12125;
-                precise float _12127 = _12126 + _12118;
                 precise float _12129 = c.j * asfloat(_12102);
                 precise float _12130 = _12129 + _12121;
                 precise float _12132 = c.j * asfloat(_12103);
                 precise float _12133 = _12132 + _12124;
                 uint _12134 = asuint(_12133);
-                precise float _12135 = 0.0f + p.lod_scale;
                 uint _12140 = min((_11682 + 68u), 2147483584u) >> 2u;
                 float4 _12153 = asfloat(records.Load4(shadow_rays_shift_off(records_shift, _12140 * 4)));
                 float _12157 = _12153.w;
                 uint _12165 = records.Load<uint>(shadow_rays_shift_off(records_shift, (min((_11682 + 52u), 2147483584u) >> 2u) * 4));
-                precise float _12172 = sqrt(_12127) * 0.0f;
-                precise float _12173 = _12172 + 0.0f;
-                precise float _12174 = _12135 * c.t;
-                precise float _12175 = _12174 + _12173;
+                // Eliminated dead `precise sqrt(dot(zero_term, zero_term)) * 0.0f` that DXC could not DCE.
+                precise float _12175 = p.lod_scale * c.t;
                 precise float _12176 = _12153.x * _12130;
                 precise float _12177 = _12176 + _12153.z;
                 uint _12178 = _12165 << 5u;
@@ -630,11 +619,7 @@ ShadowRaysHit shadow_rays_miss(float tmax)
 // capping the walk (exact console cap semantics: treated as shadowed in all five callers). Prevents
 // worst-case RT warp divergence on dense overlapping palm fronds, bushes, and fences while remaining
 // visually identical (back-face culling is enabled, so 16 rejections = 16 distinct transparent layers).
-#ifdef LARP_HALF_RATE_SHADOW_RAYS
-static const uint SHADOW_RAY_CANDIDATE_CAP = 8u;
-#else
 static const uint SHADOW_RAY_CANDIDATE_CAP = 16u;
-#endif
 
 ShadowRaysHit shadow_rays_trace_at(RaytracingAccelerationStructure scene, float3 origin, float tmin, float3 direction,
                                    float tmax, ShadowRaysPass p, SamplerState s0, uint kind, float bound)
@@ -646,10 +631,10 @@ ShadowRaysHit shadow_rays_trace_at(RaytracingAccelerationStructure scene, float3
     float t0 = max(tmin, 0.0f);
     bool validRay = (t0 < tmax) && !isnan(tmin) && !any(isnan(origin)) && !any(isnan(direction));
 #ifdef LARP_HALF_RATE_SHADOW_RAYS
-    // Wave-coherent half-rate tracing: odd lanes on the same surface & light direction
-    // (within 25 cm world space and <7 deg ray angle) skip TraceRayInline and copy
+    // Wave-coherent half-rate tracing: odd lanes on the same surface, owner & light direction
+    // (within 5 cm world space and <3 deg ray angle) skip TraceRayInline and copy
     // their active even partner's exact hit via WaveReadLaneAt. Silhouette/edge odd
-    // lanes trace normally, preserving sharp shadow edges with ~45-50% fewer GPU rays.
+    // lanes trace normally, preserving sharp shadow edges without temporal boiling.
     uint hrLane = WaveGetLaneIndex();
     uint hrPartner = hrLane ^ 1u;
     uint4 hrActive = WaveActiveBallot(true);
@@ -659,11 +644,14 @@ ShadowRaysHit shadow_rays_trace_at(RaytracingAccelerationStructure scene, float3
     float3 hrPDir = WaveReadLaneAt(direction, hrSafePartner);
     float hrPTmax = WaveReadLaneAt(tmax, hrSafePartner);
     bool hrPValid = WaveReadLaneAt(validRay, hrSafePartner);
+    uint hrPKey52 = WaveReadLaneAt(p.key52, hrSafePartner);
+    uint hrPKey53 = WaveReadLaneAt(p.key53, hrSafePartner);
     float3 hrDOrg = origin - hrPOrigin;
     bool hrSkip = ((hrLane & 1u) != 0u) && hrPartnerActive && hrPValid && validRay
-        && (dot(hrDOrg, hrDOrg) < 0.0625f)
-        && (dot(direction, hrPDir) > 0.992f)
-        && (abs(tmax - hrPTmax) < 0.5f);
+        && (p.key52 == hrPKey52) && (p.key53 == hrPKey53)
+        && (dot(hrDOrg, hrDOrg) < 0.0025f)
+        && (dot(direction, hrPDir) > 0.9985f)
+        && (abs(tmax - hrPTmax) < 0.25f);
     if (validRay && !hrSkip)
 #else
     if (!validRay)

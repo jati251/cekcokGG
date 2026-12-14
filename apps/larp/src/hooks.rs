@@ -2333,7 +2333,7 @@ static IMPOSTER_SCALE_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::At
 fn parse_tunable_overrides(raw: Option<&str>) -> Vec<(u32, f32)> {
     let Some(s) = raw else { return Vec::new() };
     let mut out = Vec::new();
-    for entry in s.split(|c: char| c == ',' || c == ';') {
+    for entry in s.split([',', ';']) {
         let entry = entry.trim();
         let Some((k, v)) = entry.split_once('=') else { continue };
         let k = k.trim();

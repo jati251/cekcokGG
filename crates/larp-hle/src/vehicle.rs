@@ -704,10 +704,32 @@ unsafe fn veh_has_tag(base: usize, veh_handle: u32, tag_hash: u32) -> bool {
             return false;
         }
         let max_bits = (limit as u32).min(4096);
-        let Some(bit) = (0..count).find(|&i| {
-            ((hashes + u64::from(i) * 4) as *const u32).read_unaligned() == tag_hash
-        }) else {
-            return false;
+        // Fast O(1) cache for the tag hash bit index (keyed by table, hashes, count, tag_hash).
+        static TAG_BIT_CACHE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        static TAG_KEY_TABLE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        static TAG_KEY_HASHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let key_meta = (u64::from(count) << 32) | u64::from(tag_hash);
+        let cached = TAG_BIT_CACHE.load(Ordering::Acquire);
+        let bit = if cached != 0
+            && (cached >> 32) == (key_meta & 0xFFFF_FFFF)
+            && TAG_KEY_TABLE.load(Ordering::Relaxed) == table
+            && TAG_KEY_HASHES.load(Ordering::Relaxed) == hashes
+            && ((cached & 0xFFFF) as u32) < count
+            && ((hashes + u64::from((cached & 0xFFFF) as u32) * 4) as *const u32).read_unaligned() == tag_hash
+        {
+            (cached & 0xFFFF) as u32
+        } else {
+            let Some(found) = (0..count).find(|&i| {
+                ((hashes + u64::from(i) * 4) as *const u32).read_unaligned() == tag_hash
+            }) else {
+                return false;
+            };
+            if found < 0xFFFF {
+                TAG_KEY_TABLE.store(table, Ordering::Relaxed);
+                TAG_KEY_HASHES.store(hashes, Ordering::Relaxed);
+                TAG_BIT_CACHE.store((u64::from(tag_hash) << 32) | u64::from(found) | 0x1_0000, Ordering::Release);
+            }
+            found
         };
         if bit >= max_bits {
             return false;

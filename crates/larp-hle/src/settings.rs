@@ -776,8 +776,18 @@ fn apply_soft_defaults(
     }
     match profile_choice {
         Some(0) => {
-            // Low (Xbox S): clean self-contained lightweight preset matching `apply_profile_live(s, 0)` 1:1.
-            apply_layer(ULTRA_LIGHT_SOFT_DEFAULTS, &mut ultra_light_applied);
+            // Low (Xbox S): self-contained desktop lightweight preset (preserving the
+            // desktop denoiser floor), while Handheld and Pascal 4GB still override it
+            // when active.
+            if !pascal_4gb {
+                apply_layer(ULTRA_LIGHT_SOFT_DEFAULTS, &mut ultra_light_applied);
+            }
+            if handheld {
+                apply_layer(HANDHELD_SOFT_DEFAULTS, &mut handheld_applied);
+            }
+            if pascal_4gb {
+                apply_layer(PASCAL_4GB_SOFT_DEFAULTS, &mut pascal_4gb_applied);
+            }
         }
         Some(1) => {
             // Xbox Series S (default): 100% original Xbox Series S RAGE 9 defaults.
@@ -789,17 +799,19 @@ fn apply_soft_defaults(
         }
         _ => {
             // Legacy console layer flags (when no explicit `performance_profile` is set):
+            // `ULTRA_LIGHT` enforces desktop Low's denoiser floor above RT Lite/Turbo,
+            // while `HANDHELD` and `PASCAL_4GB` always take precedence on constrained hardware.
             if rt_lite {
                 apply_layer(RT_LITE_SOFT_DEFAULTS, &mut rt_lite_applied);
             }
             if turbo {
                 apply_layer(TURBO_SOFT_DEFAULTS, &mut turbo_applied);
             }
-            if handheld {
-                apply_layer(HANDHELD_SOFT_DEFAULTS, &mut handheld_applied);
-            }
             if ultra_light && !pascal_4gb {
                 apply_layer(ULTRA_LIGHT_SOFT_DEFAULTS, &mut ultra_light_applied);
+            }
+            if handheld {
+                apply_layer(HANDHELD_SOFT_DEFAULTS, &mut handheld_applied);
             }
             if pascal_4gb {
                 apply_layer(PASCAL_4GB_SOFT_DEFAULTS, &mut pascal_4gb_applied);
@@ -1035,7 +1047,7 @@ pub fn load(path: PathBuf) {
             keys = %applied.turbo.join(", "),
             "settings: Turbo / Max-FPS soft defaults active (imperceptible RAGE visual cuts; RTGI & post-FX preserved)"
         );
-    } else if !turbo && pc_opt {
+    } else if explicit_turbo == Some(false) && pc_opt {
         tracing::info!(
             "settings: Turbo / Max-FPS soft defaults disabled by LARP_TURBO (keeping Layer 1 pc-optimized)"
         );
@@ -1055,7 +1067,7 @@ pub fn load(path: PathBuf) {
             "settings: profile RAGE soft defaults active"
         );
     }
-    if pascal_4gb {
+    if pascal_4gb && !applied.pascal_4gb.is_empty() {
         tracing::info!(
             count = applied.pascal_4gb.len(),
             zero_dxr_gi = larp_gpu::console::is_zero_dxr_gi_fallback(),

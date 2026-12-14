@@ -163,11 +163,12 @@ pub(crate) fn resolve_one_queue_for_vendor(
     if pascal_4gb {
         return true;
     }
-    if matches!(
-        raw_async_compute.map(str::trim),
-        Some("1" | "on" | "true" | "yes" | "ON" | "TRUE" | "YES")
-    ) {
-        return false;
+    if let Some(v) = raw_async_compute.map(str::trim).filter(|s| !s.is_empty()) {
+        match v.to_ascii_lowercase().as_str() {
+            "1" | "on" | "true" | "yes" => return false,
+            "0" | "off" | "false" | "no" => return true,
+            _ => {}
+        }
     }
     if is_intel || handheld {
         return true;
@@ -227,10 +228,11 @@ fn one() -> bool {
         let ultra_light = crate::console::is_ultra_light() && !pascal_4gb;
         let is_amd = crate::host::is_amd_gpu();
         let is_intel = crate::host::is_intel_gpu();
+        let pc_optimized = crate::console::is_ultra_light() || crate::console::is_handheld();
         let on = resolve_one_queue_for_vendor(
             one_env.as_deref(),
             async_env.as_deref(),
-            true,
+            pc_optimized,
             crate::console::is_handheld(),
             pascal_4gb,
             ultra_light,

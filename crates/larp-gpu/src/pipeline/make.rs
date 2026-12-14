@@ -2567,6 +2567,7 @@ fn workers() -> bool {
             let spawned = std::thread::Builder::new()
                 .name(format!("larp-pipelines-{i}"))
                 .spawn(move || {
+                    crate::host::background_thread();
                     disable_worker_power_throttling();
                     // Its blobs wait for room in the writers' queue; a
                     // title thread's do not (`super::blobs::queue`).

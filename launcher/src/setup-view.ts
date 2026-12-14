@@ -7,8 +7,7 @@ export function recommendedPreset(hardware: Hardware | undefined): { console: st
   if (!hardware) return null
   const vramGb = (hardware.vramBytes ?? 0) / 2 ** 30
   const sharedGb = (hardware.sharedVramBytes ?? 0) / 2 ** 30
-  const isIntel = hardware.vendorId === 0x8086
-  const isUma = Boolean(hardware.isUma) || (vramGb < 2 && sharedGb >= 2) || (vramGb > 0 && vramGb < 4 && isIntel)
+  const isUma = Boolean(hardware.isUma) || (vramGb < 2 && sharedGb >= 2)
   if (isUma || (vramGb > 0 && vramGb <= 4.5)) return { console: 'low', texture: '2 levels down' }
   if (vramGb <= 0) return null
   if (vramGb < 11) return { console: 'xbox-s', texture: 'default' }

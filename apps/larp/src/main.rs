@@ -211,8 +211,12 @@ enum Unimplemented {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum Console {
-    #[value(name = "low", alias = "low-end", alias = "ultra-light", alias = "potato", alias = "handheld", alias = "pascal-4gb")]
+    #[value(name = "low", alias = "low-end", alias = "ultra-light", alias = "potato")]
     Low,
+    #[value(name = "handheld")]
+    Handheld,
+    #[value(name = "pascal-4gb")]
+    Pascal4Gb,
     #[value(name = "xbox-s", alias = "series-s", alias = "pc-optimized", alias = "balanced")]
     XboxS,
     #[value(name = "xbox-x", alias = "series-x", alias = "high")]
@@ -280,8 +284,10 @@ fn main() -> Result<()> {
             title_args,
         } => {
             // Mods load before the title is mapped and started, as LarpCity's do.
+            // Built-in VI-Ultrawide starts inside `run::run()` after `settings::load()`
+            // and core hooks finish so `settings.ini` 16:10 resolutions are visible
+            // and `ultrawide-patcher` never races with core detours/capacities.
             if execute {
-                mods::start_ultrawide(exe.parent());
                 mods::load_mods();
             }
             run::run(run::RunOptions {
@@ -345,8 +351,8 @@ mod tests {
             ("low", Console::Low),
             ("low-end", Console::Low),
             ("ultra-light", Console::Low),
-            ("handheld", Console::Low),
-            ("pascal-4gb", Console::Low),
+            ("handheld", Console::Handheld),
+            ("pascal-4gb", Console::Pascal4Gb),
             ("xbox-s", Console::XboxS),
             ("series-s", Console::XboxS),
             ("pc-optimized", Console::XboxS),

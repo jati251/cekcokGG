@@ -261,10 +261,13 @@ fn auto_texture_drop_enabled() -> bool {
 
 fn refresh_look(l: &mut Look) -> bool {
     let frame = crate::frame::current();
-    let budget_changed = crate::host::host().is_some_and(crate::host::Host::budget_change_signaled);
-    if !budget_changed && l.at.is_some_and(|at| l.frame == frame && at.elapsed() < HELD) {
+    // Fast-path: within the same frame and hold window, skip the Win32
+    // `WaitForSingleObject` kernel transition. The budget-change event is
+    // still polled on every new frame or when the hold window expires.
+    if l.at.is_some_and(|at| l.frame == frame && at.elapsed() < HELD) {
         return false;
     }
+    let budget_changed = crate::host::host().is_some_and(crate::host::Host::budget_change_signaled);
     let prev_budget = l.figures.map_or(0, |f| f.budget);
     let new_frame = l.at.is_none() || l.frame != frame;
     let asked = ASKED.load(Relaxed);
@@ -569,14 +572,23 @@ pub(crate) fn may_grow(bytes: u64) -> bool {
 /// With no figures, it may. What was allowed since the frame's look is
 /// counted with the use: a load makes many copies between two looks.
 pub(crate) fn may_place(bytes: u64) -> bool {
-    let mut look = LOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    refresh_look(&mut look);
-    let Some(f) = look.figures else { return true };
-    if bytes > placement_room_since(f, look.placed, upscaler_on()) {
-        return false;
+    let (ok, trim_now) = {
+        let mut look = LOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let trim_now = refresh_look(&mut look);
+        let ok = match look.figures {
+            None => true,
+            Some(f) if bytes > placement_room_since(f, look.placed, upscaler_on()) => false,
+            Some(_) => {
+                look.placed += bytes;
+                true
+            }
+        };
+        (ok, trim_now)
+    };
+    if trim_now {
+        crate::mips::force_trim();
     }
-    look.placed += bytes;
-    true
+    ok
 }
 
 fn placement_room_since(f: Figures, placed: u64, upscaler: bool) -> u64 {
@@ -624,9 +636,16 @@ fn upscaler_on() -> bool {
 }
 
 fn placement_room() -> u64 {
-    let mut look = LOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    refresh_look(&mut look);
-    look.figures.map_or(0, |f| placement_room_since(f, look.placed, upscaler_on()))
+    let (room, trim_now) = {
+        let mut look = LOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let trim_now = refresh_look(&mut look);
+        let room = look.figures.map_or(0, |f| placement_room_since(f, look.placed, upscaler_on()));
+        (room, trim_now)
+    };
+    if trim_now {
+        crate::mips::force_trim();
+    }
+    room
 }
 
 /// Whether the host copies of the title's alias pool share memory as the

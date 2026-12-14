@@ -713,6 +713,7 @@ fn start() {
     let n = threads();
     for i in 0..n {
         let worker = move || {
+            crate::host::frame_thread();
             TRANSLATOR.set(true);
             SHARD.set(i.min(MOST_THREADS - 1));
             loop {

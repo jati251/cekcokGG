@@ -680,15 +680,16 @@ pub fn required_component_ids(
     let fg_backend = setting_value(settings_values, "frame_generator").map(str::to_ascii_lowercase);
     let needs_mfg = launch.use_mfg_unlocker && launch.mfg_unlocker.as_os_str().is_empty();
     match fg_backend.as_deref() {
-        Some("dlss" | "1") => {
+        Some("dlss" | "1") if fg_active => {
             mark("dlss");
             mark("streamline");
             if needs_mfg {
                 mark("mfg");
             }
         }
-        Some("fsr" | "2") => mark("fsr"),
-        Some("xess" | "3") => mark("xess"),
+        Some("fsr" | "2") if fg_active => mark("fsr"),
+        Some("xess" | "3") if fg_active => mark("xess"),
+        Some("dlss" | "1" | "fsr" | "2" | "xess" | "3") => {}
         _ if is_handheld => {
             if explicit_dlss_upscaler {
                 if fg_active {

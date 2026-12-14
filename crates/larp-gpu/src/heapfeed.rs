@@ -658,18 +658,26 @@ fn feed() -> std::sync::MutexGuard<'static, Feed> {
 
 /// Releases idle upload arenas of the feed and of its shards ([`shards`]).
 pub(crate) fn trim_uploads(finished: u64, now: u64) {
-    let mut released = match FEED.try_lock() {
-        Ok(mut feed) => feed.staging.trim(finished, now).len(),
+    // Collect released COM upload buffers and drop them OUTSIDE all locks
+    // (per `Staging::trim`'s contract) so 16 MiB COM Release() calls never stall writers.
+    let mut dropped = match FEED.try_lock() {
+        Ok(mut feed) => feed.staging.trim(finished, now),
         Err(_) => return,
     };
     for shard in shards() {
-        if let Ok(mut shard) = shard.try_lock() {
-            released += shard.staging.trim(finished, now).len();
-        }
+        let shard_dropped = match shard.try_lock() {
+            Ok(mut shard) => shard.staging.trim(finished, now),
+            Err(_) => continue,
+        };
+        dropped.extend(shard_dropped);
     }
-    if let Ok(mut sc) = SUBMIT_COALESCE.try_lock() {
-        released += sc.staging.trim(finished, now).len();
-    }
+    let sc_dropped = match SUBMIT_COALESCE.try_lock() {
+        Ok(mut sc) => sc.staging.trim(finished, now),
+        Err(_) => Vec::new(),
+    };
+    dropped.extend(sc_dropped);
+    let released = dropped.len();
+    drop(dropped);
     if released != 0 {
         tracing::debug!(arenas = released, "fed graphics heap: released idle upload arenas");
     }

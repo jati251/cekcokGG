@@ -136,7 +136,7 @@ fn count(hit: bool, size: usize, memory: bool) {
         MEMORY.fetch_add(1, Relaxed);
     }
     let requests = REQUESTS.fetch_add(1, Relaxed) + 1;
-    if requests % 1024 == 0 {
+    if requests.is_multiple_of(1024) {
         tracing::info!(
             requests,
             memory = MEMORY.load(Relaxed),
@@ -202,6 +202,9 @@ fn serve_with_limit(request: &Request, limit: usize) -> Option<Result<Arc<Vec<u8
             super::inflate(compressed, &mut data).map_err(|hr| super::fail(request, hr, "zlib"))
         })?;
         data.truncate(n);
+        if data.capacity() > data.len().saturating_add(65_536) {
+            data.shrink_to_fit();
+        }
 
         let decoded = Arc::new(data);
         bucket

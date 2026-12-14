@@ -187,7 +187,6 @@ fn allowed_update_url(url: &str) -> bool {
             | "objects.githubusercontent.com"
             | "release-assets.githubusercontent.com"
             | "uploads.github.com"
-            | "git.gtahub.st"
     )
 }
 
@@ -221,14 +220,10 @@ fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(os)
 }
 
-/// The latest release, from GitHub or, when GitHub fails, from the mirror.
+/// The latest release from GitHub Releases.
 pub fn check() -> Result<UpdateInfo> {
-    match check_source(Source::GitHub) {
-        Ok(info) => Ok(info),
-        Err(github) => check_source(Source::Mirror).map_err(|mirror| {
-            anyhow!("Could not check for updates. GitHub: {github:#}. git.gtahub.st: {mirror:#}")
-        }),
-    }
+    check_source(Source::GitHub)
+        .map_err(|github| anyhow!("Could not check for updates from GitHub: {github:#}"))
 }
 
 fn check_source(source: Source) -> Result<UpdateInfo> {
@@ -782,9 +777,7 @@ mod tests {
             "https://objects.githubusercontent.com/abc/vodka-win64.zip"
         ));
         assert!(!allowed_update_url("http://github.com/skuza-oss/vodka"));
-        assert!(allowed_update_url(
-            "https://git.gtahub.st/attachments/0b5a598c-ceb8-453a-b96b-795148bcf850"
-        ));
+        assert!(!allowed_update_url("https://git.gtahub.st/attachments/0b5a598c-ceb8-453a-b96b-795148bcf850"));
         assert!(!allowed_update_url("https://git.gtahub.st.evil.example/x.zip"));
         assert!(!allowed_update_url("https://evil.example.com/vodka-win64.zip"));
     }

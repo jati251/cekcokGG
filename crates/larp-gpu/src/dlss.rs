@@ -377,11 +377,12 @@ pub(crate) fn on() -> bool {
     upscaler() != OWN
 }
 
-/// The DLSS render-to-output width ratio. Before the title sizes its targets,
-/// use the selected scale for samplers created during startup.
-pub(crate) fn render_ratio() -> Option<f32> {
+/// The active upscaler's render-to-output width ratio for any non-native upscaler
+/// (DLSS, FSR, or XeSS), used by HyperDRS (`drs.rs`) so dynamic resolution scaling
+/// works across NVIDIA, AMD, Intel Arc, Handheld, and Pascal 4 GB.
+pub(crate) fn upscaler_render_ratio() -> Option<f32> {
     let selected = selection();
-    if upscaler_of(selected) != DLSS {
+    if upscaler_of(selected) == OWN {
         return None;
     }
     let measured = RENDER_RATIO.load(Relaxed);

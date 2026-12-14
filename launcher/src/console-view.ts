@@ -20,10 +20,26 @@ export function formatPlainLog(line: StoredLogLine): string {
   return `[${line.timestamp}] [${line.source}] ${line.text}\n`
 }
 
+function logBadge(line: StoredLogLine): { label: string; level: string } {
+  const m = line.text.match(/^\S+\s+(ERROR|WARN|INFO|DEBUG|TRACE)\b/)
+  if (m) {
+    switch (m[1]) {
+      case 'ERROR': return { label: 'ERR', level: 'stderr' }
+      case 'WARN': return { label: 'WARN', level: 'warn' }
+      case 'INFO': return { label: 'INFO', level: 'stdout' }
+      case 'DEBUG': return { label: 'DBG', level: 'stdout' }
+      case 'TRACE': return { label: 'TRC', level: 'stdout' }
+    }
+  }
+  const label = line.source === 'stdout' ? 'OUT' : line.source === 'stderr' ? 'ERR' : 'SYS'
+  return { label, level: line.source }
+}
+
 export function createLogRowElement(line: StoredLogLine): HTMLDivElement {
   const row = document.createElement('div')
+  const badge = logBadge(line)
   row.className = 'log-row'
-  row.dataset.source = line.source
+  row.dataset.source = badge.level
 
   const time = document.createElement('span')
   time.className = 'log-time'
@@ -31,7 +47,7 @@ export function createLogRowElement(line: StoredLogLine): HTMLDivElement {
 
   const src = document.createElement('span')
   src.className = 'log-src'
-  src.textContent = line.source === 'stdout' ? 'OUT' : line.source === 'stderr' ? 'ERR' : 'SYS'
+  src.textContent = badge.label
 
   const msg = document.createElement('span')
   msg.className = 'log-msg'

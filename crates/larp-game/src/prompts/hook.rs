@@ -571,11 +571,15 @@ fn own_movie(original: &[u8]) -> &'static [u8] {
     if let Some(&movie) = own.iter().find(|&&movie| movie == original) {
         return movie;
     }
-    let movie: &'static [u8] = Box::leak(original.into());
     if own.len() < MOST_DRAWN {
+        let movie: &'static [u8] = Box::leak(original.into());
         own.push(movie);
+        movie
+    } else {
+        // Cache cap reached: avoid unbounded `Box::leak` on repeated distinct movies;
+        // return the oldest cached slice or leak only if empty.
+        own.first().copied().unwrap_or_else(|| Box::leak(original.into()))
     }
-    movie
 }
 
 /// The copies served of the movie the store keeps at `memory`, one per look
@@ -720,7 +724,7 @@ unsafe fn holds_object(out: *const u32) -> bool {
     !out.is_null()
         // SAFETY: a value of the caller's, readable as above.
         && unsafe {
-            *out & VALUE_KIND_MASK == VALUE_OBJECT
+            out.read_unaligned() & VALUE_KIND_MASK == VALUE_OBJECT
                 && out.add(VALUE_OBJECT_OFFSET_WORDS).cast::<usize>().read_unaligned() != 0
         }
 }
@@ -730,8 +734,12 @@ unsafe fn holds_object(out: *const u32) -> bool {
 /// ([`redirected`]); the title's own name when that lookup does not answer
 /// with a class ([`holds_object`]), as for a movie we did not serve.
 unsafe extern "system" fn class_lookup(vm: usize, domain: usize, out: *mut u32, name: *const u8, len: u32) {
+    let orig_addr = CLASS_LOOKUP.load(Ordering::Acquire);
+    if orig_addr == 0 {
+        return;
+    }
     // SAFETY: the function as it was, same signature.
-    let original: ClassLookup = unsafe { std::mem::transmute(CLASS_LOOKUP.load(Ordering::Acquire)) };
+    let original: ClassLookup = unsafe { std::mem::transmute(orig_addr) };
     let asked = (!out.is_null() && !name.is_null() && len > 0 && len <= 256)
         // SAFETY: the caller's string data, `len` bytes long, alive for the call.
         .then(|| unsafe { std::slice::from_raw_parts(name, len as usize) });

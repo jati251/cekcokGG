@@ -109,7 +109,9 @@ fn lock() -> std::sync::MutexGuard<'static, Line> {
 
 /// Whether any queued calls have not yet finished running. False when off.
 pub(crate) fn busy() -> bool {
-    on() && PUSHED.load(SeqCst) != DONE.load(SeqCst)
+    // Load DONE before PUSHED: both are monotonic and DONE <= PUSHED, so
+    // seeing DONE(t1) == PUSHED(t2) (t1 <= t2) guarantees the queue was empty at t2.
+    on() && DONE.load(SeqCst) != PUSHED.load(SeqCst)
 }
 
 /// Reason the title thread drained the worker ([`drain`]).

@@ -71,6 +71,14 @@ pub const AT_STRING_LOOKUP_RVA: u32 = 0x022d_b6c0;
 /// `push rsi; push rdi; push rbp; push rbx; sub rsp, 0x38` (zero RIP-relative ops).
 pub const AT_STRING_LOOKUP_ENTRY: &[u8] = &[0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x38];
 
+/// RVA of `CTextEntry::GetString(CTextEntry* entry) -> const char*` in Scarlett 1.0.2.1
+/// (61 callers across prologue/cutscene subtitles, scripts, and HUD text).
+/// Replaced in full by `text_entry_get_string_hook` (dispatches `[vtable + 0x18](entry, 1)` directly).
+pub const TEXT_ENTRY_GET_RVA: u32 = 0x0100_b8b0;
+
+/// Verified 5-byte entry at `0x0100B8B0`: `test rcx, rcx; je +0x0c`.
+pub const TEXT_ENTRY_GET_ENTRY: &[u8] = &[0x48, 0x85, 0xC9, 0x74, 0x0C];
+
 /// Maximum string byte length considered for translation or capture.
 const MAX_TEXT_BYTES: usize = 2048;
 
@@ -130,10 +138,6 @@ pub const BUILTIN_ID_ID: &[(&str, &str)] = &[
     ("Goodbye", "Sampai Jumpa"),
     ("My Bad", "Maaf"),
     ("Civil?", "Baik-baik?"),
-    ("Go with the ~o~prison guard~s~", "Ikuti ~o~sipir penjara~s~"),
-    ("Go with the ~p~prison guard~s~", "Ikuti ~p~sipir penjara~s~"),
-    ("Go with the ~q~prison guard~s~", "Ikuti ~q~sipir penjara~s~"),
-    ("Go with the prison guard", "Ikuti sipir penjara"),
     ("Workers", "Pekerja"),
     ("Worker", "Pekerja"),
     ("RESUME", "LANJUTKAN"),
@@ -277,15 +281,21 @@ pub const BUILTIN_ID_ID: &[(&str, &str)] = &[
     ("Zoom Out", "Perkecil"),
 ];
 
+/// Maximum byte length of keys indexed in the case-insensitive `by_lower` table.
+/// UI labels, menus, and HUD action prompts (e.g. `"GREET"`, `"TAUNT"`, `"PHOTO STUDIO"`)
+/// are short; skipping long dialogue sentences saves >1M heap allocations and ~150 MB RAM.
+const MAX_CASEFOLD_LEN: usize = 64;
+
 /// Immutable lock-free translation tables loaded once at startup:
 /// - `by_hash`: O(1) lookup by 32-bit RAGE text hash (`"0xDEADBEEF"` keys)
 /// - `by_text`: exact English string match (works for both CText & Scaleform)
 /// - `by_lower`: case-insensitive fallback (`lowercase(en)` -> `(normal_id, UPPER_ID)`)
-///   preserving ALL-CAPS styling for HUD/action prompts like `"GREET"` / `"TAUNT"` / `"HELP"`.
+///   for short UI/HUD/prompt strings (`<= MAX_CASEFOLD_LEN` bytes), preserving
+///   ALL-CAPS styling for HUD/action prompts like `"GREET"` / `"TAUNT"` / `"HELP"`.
 pub struct Dictionary {
-    pub by_hash: HashMap<u32, CString>,
-    pub by_text: HashMap<String, CString>,
-    pub by_lower: HashMap<String, (CString, CString)>,
+    pub by_hash: HashMap<u32, Box<CStr>>,
+    pub by_text: HashMap<Box<str>, Box<CStr>>,
+    pub by_lower: HashMap<Box<str>, (Box<CStr>, Box<CStr>)>,
 }
 
 impl Dictionary {
@@ -297,21 +307,24 @@ impl Dictionary {
         self.by_hash.is_empty() && self.by_text.is_empty()
     }
 
-    /// Look up by exact English text first, then trimmed / `~z~`-stripped, then
-    /// case-insensitive fallback preserving ALL-CAPS when the input is uppercase.
+    /// Look up by exact English text first, then trimmed, then
+    /// case-insensitive fallback (for short UI/prompt keys) preserving ALL-CAPS.
+    /// Outer RAGE `~...~` tags are preserved by callers via `split_outer_rage_tags`.
     pub fn lookup_str(&self, text: &str) -> Option<&CStr> {
         if let Some(exact) = self.by_text.get(text) {
-            return Some(exact.as_c_str());
+            return Some(exact);
         }
-        let trimmed = text.trim();
-        let core = trimmed.strip_prefix("~z~").unwrap_or(trimmed).trim();
+        let core = text.trim();
         if core != text
             && let Some(exact) = self.by_text.get(core)
         {
-            return Some(exact.as_c_str());
+            return Some(exact);
         }
-        let mut stack = [0u8; 256];
-        let (normal, upper) = if core.is_ascii() && core.len() <= stack.len() {
+        if core.len() > MAX_CASEFOLD_LEN {
+            return None;
+        }
+        let mut stack = [0u8; MAX_CASEFOLD_LEN];
+        let (normal, upper) = if core.is_ascii() {
             for (dst, &src) in stack.iter_mut().zip(core.as_bytes()) {
                 *dst = src.to_ascii_lowercase();
             }
@@ -320,12 +333,12 @@ impl Dictionary {
             self.by_lower.get(lower)?
         } else {
             let lower = core.to_lowercase();
-            self.by_lower.get(&lower)?
+            self.by_lower.get(lower.as_str())?
         };
         if is_all_caps(core) {
-            Some(upper.as_c_str())
+            Some(upper)
         } else {
-            Some(normal.as_c_str())
+            Some(normal)
         }
     }
 }
@@ -373,19 +386,23 @@ fn uppercase_preserving_tokens(s: &str) -> String {
 }
 
 fn insert_lower_fallback(
-    by_lower: &mut HashMap<String, (CString, CString)>,
+    by_lower: &mut HashMap<Box<str>, (Box<CStr>, Box<CStr>)>,
     en: &str,
     id: &str,
-    normal: &CString,
+    normal: &CStr,
 ) {
+    if en.len() > MAX_CASEFOLD_LEN {
+        return;
+    }
     let lower = en.to_lowercase();
     // Prefer mixed/normal-case entries over ALL-CAPS entries when both exist.
-    if is_all_caps(en) && by_lower.contains_key(&lower) {
+    if is_all_caps(en) && by_lower.contains_key(lower.as_str()) {
         return;
     }
     let upper = CString::new(uppercase_preserving_tokens(id))
-        .unwrap_or_else(|_| normal.clone());
-    by_lower.insert(lower, (normal.clone(), upper));
+        .map(CString::into_boxed_c_str)
+        .unwrap_or_else(|_| normal.into());
+    by_lower.insert(lower.into_boxed_str(), (normal.into(), upper));
 }
 
 static DICT: OnceLock<Dictionary> = OnceLock::new();
@@ -441,6 +458,15 @@ type AtStringLookupFn = unsafe extern "system" fn(*mut c_void, u32) -> u8;
 #[cfg(windows)]
 static AT_STRING_LOOKUP_ORIG: AtomicUsize = AtomicUsize::new(0);
 
+#[cfg(windows)]
+type TextEntryGetFn = unsafe extern "system" fn(*mut c_void) -> *const c_char;
+
+#[cfg(windows)]
+type TextEntryVtableGetFn = unsafe extern "system" fn(*mut c_void, u8) -> *const c_char;
+
+#[cfg(windows)]
+static TEXT_ENTRY_GET_ORIG: AtomicUsize = AtomicUsize::new(0);
+
 /// Returns `true` if `raw` requests the Indonesian (`id-ID`) translation mod.
 pub fn is_indonesian_locale(raw: Option<&str>) -> bool {
     let Some(tag) = raw.map(str::trim) else {
@@ -473,16 +499,16 @@ pub fn parse_hash_key(key: &str) -> Option<u32> {
 }
 
 fn insert_dictionary_entry(
-    by_text: &mut HashMap<String, CString>,
-    by_lower: &mut HashMap<String, (CString, CString)>,
-    by_hash: &mut HashMap<u32, CString>,
+    by_text: &mut HashMap<Box<str>, Box<CStr>>,
+    by_lower: &mut HashMap<Box<str>, (Box<CStr>, Box<CStr>)>,
+    by_hash: &mut HashMap<u32, Box<CStr>>,
     k: String,
     v: String,
 ) -> bool {
     if k.is_empty() || v.is_empty() {
         return false;
     }
-    let Ok(c) = CString::new(v.as_str()) else {
+    let Ok(c) = CString::new(v.as_str()).map(CString::into_boxed_c_str) else {
         return false;
     };
     if let Some(hash) = parse_hash_key(&k) {
@@ -495,19 +521,19 @@ fn insert_dictionary_entry(
                 .strip_prefix("~b~Tips:~b~ ")
                 .or_else(|| v.strip_prefix("~b~Tip:~b~ "))
                 .unwrap_or(&v);
-            if let Ok(c_body) = CString::new(rest_id) {
+            if let Ok(c_body) = CString::new(rest_id).map(CString::into_boxed_c_str) {
                 insert_lower_fallback(by_lower, rest_en, rest_id, &c_body);
-                by_text.entry(rest_en.to_owned()).or_insert(c_body);
+                by_text.entry(rest_en.into()).or_insert(c_body);
             }
             let plain_en = format!("Tip: {rest_en}");
             let plain_id = format!("Tips: {rest_id}");
-            if let Ok(c_plain) = CString::new(plain_id.as_str()) {
+            if let Ok(c_plain) = CString::new(plain_id.as_str()).map(CString::into_boxed_c_str) {
                 insert_lower_fallback(by_lower, &plain_en, &plain_id, &c_plain);
-                by_text.entry(plain_en).or_insert(c_plain);
+                by_text.entry(plain_en.into_boxed_str()).or_insert(c_plain);
             }
         }
         insert_lower_fallback(by_lower, &k, &v, &c);
-        by_text.insert(k, c);
+        by_text.insert(k.into_boxed_str(), c);
     }
     true
 }
@@ -547,14 +573,16 @@ pub fn build_dictionary(extra_files: &[PathBuf]) -> Dictionary {
     let mut by_lower = HashMap::with_capacity(BUILTIN_ID_ID.len() + 256);
     let mut by_hash = HashMap::new();
     for &(en, id) in BUILTIN_ID_ID {
-        if let Ok(c) = CString::new(id) {
+        if let Ok(c) = CString::new(id).map(CString::into_boxed_c_str) {
             insert_lower_fallback(&mut by_lower, en, id, &c);
-            by_text.insert(en.to_owned(), c);
+            by_text.insert(en.into(), c);
         }
     }
     if !crate::lpack::EMBEDDED_ID_ID.is_empty() {
         match crate::lpack::unpack_tsv(crate::lpack::EMBEDDED_ID_ID) {
             Ok(tsv) => {
+                let est = memchr::memchr_iter(b'\n', tsv.as_bytes()).count();
+                by_text.reserve(est);
                 let mut loaded = 0usize;
                 for line in tsv.lines() {
                     if let Some((k, v)) = line.split_once('\t') {
@@ -572,6 +600,7 @@ pub fn build_dictionary(extra_files: &[PathBuf]) -> Dictionary {
                 tracing::info!(
                     loaded,
                     total_text = by_text.len(),
+                    total_lower = by_lower.len(),
                     total_hash = by_hash.len(),
                     "localize: loaded embedded encrypted id-ID pack"
                 );
@@ -628,11 +657,13 @@ pub fn is_internal_string(s: &str) -> bool {
         || trimmed.starts_with("platform_")
         || trimmed.starts_with("rockstar.")
         || trimmed.starts_with("flash.")
+        || trimmed.starts_with('$')
         || trimmed.starts_with("http://")
         || trimmed.starts_with("https://")
         || trimmed.ends_with(".gfx")
         || trimmed.ends_with(".swf")
         || trimmed.ends_with(".ytd")
+        || trimmed.ends_with(".dds")
         || trimmed.ends_with(".png")
     {
         return true;
@@ -655,7 +686,7 @@ fn lookup_text(text: &str) -> Option<&'static CStr> {
 fn lookup_hash_or_text(hash: u32, text: &str) -> Option<&'static CStr> {
     let dict = DICT.get()?;
     if let Some(hit) = dict.by_hash.get(&hash) {
-        return Some(hit.as_c_str());
+        return Some(hit);
     }
     if is_internal_string(text) {
         return None;
@@ -763,6 +794,11 @@ unsafe extern "system" fn string_assign_hook(dst: *mut c_void, src: *const c_cha
             unsafe { orig(dst, translated.as_ptr()) };
             return;
         }
+        if let Some(wrapped) = lookup_text_preserving_outer_tags(text) {
+            // SAFETY: `orig` copies the string before returning, so stack `CString` is valid for the call.
+            unsafe { orig(dst, wrapped.as_ptr()) };
+            return;
+        }
         if CAPTURE.get().is_some() {
             record_capture(text);
         }
@@ -788,6 +824,9 @@ unsafe extern "system" fn text_resolve_hook(obj: *mut c_void, text_ptr: *const c
         if let Some(translated) = lookup_text(text) {
             return unsafe { orig(obj, translated.as_ptr()) };
         }
+        if let Some(wrapped) = lookup_text_preserving_outer_tags(text) {
+            return unsafe { orig(obj, wrapped.as_ptr()) };
+        }
         if CAPTURE.get().is_some() {
             record_capture(text);
         }
@@ -795,20 +834,39 @@ unsafe extern "system" fn text_resolve_hook(obj: *mut c_void, text_ptr: *const c
     unsafe { orig(obj, text_ptr) }
 }
 
-/// Splits any leading RAGE `~...~` tokens (e.g. `~z~`, `~sl:0.0:1.5~`, `~rp~`)
-/// from the text body so subtitle lookups match both tagged and untagged entries
-/// while preserving timing/speaker tokens on output.
-fn split_leading_rage_tags(text: &str) -> (&str, &str) {
-    let mut pos = 0usize;
+/// Splits leading and trailing RAGE `~...~` tokens (e.g. `~c~DEFUSE~s~`,
+/// `~sl:0.0:1.5~Hello`, `~z~...`) from the inner text body so lookups match
+/// untagged dictionary entries while preserving all outer formatting tags.
+fn split_outer_rage_tags(text: &str) -> (&str, &str, &str) {
     let bytes = text.as_bytes();
-    while pos < bytes.len() && bytes[pos] == b'~' {
-        if let Some(rel_end) = text[pos + 1..].find('~') {
-            pos = pos + 1 + rel_end + 1;
+    let mut start = 0usize;
+    while start < bytes.len() && bytes[start] == b'~' {
+        if let Some(rel_end) = text[start + 1..].find('~') {
+            start = start + 1 + rel_end + 1;
         } else {
             break;
         }
     }
-    (&text[..pos], &text[pos..])
+    let mut end = bytes.len();
+    while end > start && bytes[end - 1] == b'~' {
+        if let Some(open) = text[start..end - 1].rfind('~') {
+            end = start + open;
+        } else {
+            break;
+        }
+    }
+    (&text[..start], &text[start..end], &text[end..])
+}
+
+/// Looks up `text` after stripping outer RAGE `~...~` tokens, re-attaching
+/// those exact outer tokens around the Indonesian translation.
+fn lookup_text_preserving_outer_tags(text: &str) -> Option<CString> {
+    let (prefix, body, suffix) = split_outer_rage_tags(text);
+    if (prefix.is_empty() && suffix.is_empty()) || body.is_empty() {
+        return None;
+    }
+    let hit = lookup_text(body)?.to_str().ok()?;
+    CString::new(format!("{prefix}{hit}{suffix}")).ok()
 }
 
 #[cfg(windows)]
@@ -842,23 +900,25 @@ unsafe fn rewrite_at_string(hash: u32, out_str: *mut c_void) {
     let replacement: Option<std::borrow::Cow<'_, str>> = if let Some(hit) = lookup_hash_or_text(hash, text) {
         hit.to_str().ok().map(std::borrow::Cow::Borrowed)
     } else {
-        let (prefix, body) = split_leading_rage_tags(text);
-        if !prefix.is_empty() && !body.is_empty() {
+        let (prefix, body, suffix) = split_outer_rage_tags(text);
+        if (!prefix.is_empty() || !suffix.is_empty()) && !body.is_empty() {
             lookup_text(body)
                 .and_then(|hit| hit.to_str().ok())
-                .map(|tr| std::borrow::Cow::Owned(format!("{prefix}{tr}")))
+                .map(|tr| std::borrow::Cow::Owned(format!("{prefix}{tr}{suffix}")))
         } else {
             None
         }
     };
 
     if let Some(translated) = replacement {
-        let reset: AtStringResetFn = unsafe { std::mem::transmute(reset_addr) };
-        let append: AtStringAppendFn = unsafe { std::mem::transmute(append_addr) };
-        let bytes = translated.as_bytes();
-        unsafe {
-            reset(out_str);
-            append(out_str, bytes.as_ptr(), bytes.len() as u32);
+        if translated.as_ref() != text {
+            let reset: AtStringResetFn = unsafe { std::mem::transmute(reset_addr) };
+            let append: AtStringAppendFn = unsafe { std::mem::transmute(append_addr) };
+            let bytes = translated.as_bytes();
+            unsafe {
+                reset(out_str);
+                append(out_str, bytes.as_ptr(), bytes.len() as u32);
+            }
         }
     } else if CAPTURE.get().is_some() {
         record_capture_hash(hash, text);
@@ -878,6 +938,38 @@ unsafe extern "system" fn subtitle_resolve_hook(
     let orig: SubtitleResolveFn = unsafe { std::mem::transmute(orig_addr) };
     unsafe { orig(slot, hash, out_str) };
     unsafe { rewrite_at_string(hash, out_str) };
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn text_entry_get_string_hook(entry: *mut c_void) -> *const c_char {
+    if entry.is_null() {
+        return std::ptr::null();
+    }
+    // Reproduces `0x0100B8B0` directly: `return (*entry)->vtable[3](entry, 1)`
+    // so we never jump back into the overwritten 5-byte `je` prologue.
+    let vtable = unsafe { *(entry.cast::<*const usize>()) };
+    if vtable.is_null() {
+        return std::ptr::null();
+    }
+    let vfn_addr = unsafe { *vtable.add(3) };
+    if vfn_addr == 0 {
+        return std::ptr::null();
+    }
+    let vfn: TextEntryVtableGetFn = unsafe { std::mem::transmute(vfn_addr) };
+    let result = unsafe { vfn(entry, 1) };
+    if result.is_null() {
+        return result;
+    }
+    let cstr = unsafe { CStr::from_ptr(result) };
+    if let Ok(text) = cstr.to_str() {
+        if let Some(translated) = lookup_text(text) {
+            return translated.as_ptr();
+        }
+        if CAPTURE.get().is_some() {
+            record_capture(text);
+        }
+    }
+    result
 }
 
 #[cfg(windows)]
@@ -1034,6 +1126,23 @@ pub unsafe fn install(
         )
     }
     .map_err(|e| format!("LookupTextToAtString detour failed: {e}"))?;
+
+    // 6. Master `CTextEntry::GetString` (61 callers: prologue/cutscene subtitles & scripts).
+    let entry_get_at = image
+        .code_address(TEXT_ENTRY_GET_RVA)
+        .map_err(|e| e.to_string())?;
+    let entry_get_replacement = text_entry_get_string_hook as TextEntryGetFn as usize;
+    // SAFETY: verified 5-byte entry at `0x0100B8B0`; hook replaces the leaf function in full.
+    unsafe {
+        larp_loader::detour(
+            entry_get_at,
+            TEXT_ENTRY_GET_ENTRY,
+            &[],
+            entry_get_replacement,
+            &TEXT_ENTRY_GET_ORIG,
+        )
+    }
+    .map_err(|e| format!("CTextEntry::GetString detour failed: {e}"))?;
     Ok(dict_len)
 }
 
@@ -1291,5 +1400,8 @@ mod tests {
             uppercase_preserving_tokens("Tekan ~INPUT_ACCEPT~ ~g~untuk~s~ lanjut"),
             "TEKAN ~INPUT_ACCEPT~ ~g~UNTUK~s~ LANJUT"
         );
+        assert_eq!(split_outer_rage_tags("~c~DEFUSE~s~"), ("~c~", "DEFUSE", "~s~"));
+        assert_eq!(split_outer_rage_tags("~sl:0.0:1.5~Hello"), ("~sl:0.0:1.5~", "Hello", ""));
+        assert_eq!(split_outer_rage_tags("Plain"), ("", "Plain", ""));
     }
 }

@@ -343,9 +343,17 @@ fn mode() -> Mode {
 pub fn start() {
     if bound_to().is_some() {
         larp_gpu::on_frame_thread(frame_thread);
+        larp_gpu::on_background_thread(background_thread);
         #[cfg(feature = "diagnostics")]
         larp_gpu::on_report(report);
     }
+}
+
+/// Number of logical CPUs in the background affinity mask (e.g. E-cores on Intel
+/// hybrid CPUs or non-V-Cache CCD on Ryzen X3D), or `0` when no separate
+/// background pool exists.
+pub(crate) fn background_core_count() -> usize {
+    background_bound_to().map_or(0, |mask| mask.count_ones() as usize)
 }
 
 /// Selects the complement mask (`allowed & !better`) for background workers

@@ -1,6 +1,6 @@
 use serde::Serialize;
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Hardware {
     pub gpu: Option<String>,
@@ -15,6 +15,12 @@ pub struct Hardware {
 
 #[cfg(windows)]
 pub fn detect() -> Hardware {
+    static CACHED: std::sync::OnceLock<Hardware> = std::sync::OnceLock::new();
+    CACHED.get_or_init(detect_uncached).clone()
+}
+
+#[cfg(windows)]
+fn detect_uncached() -> Hardware {
     use windows::{
         Wdk::System::SystemServices::RtlGetVersion,
         Win32::{

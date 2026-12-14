@@ -185,12 +185,23 @@ impl<'a> Lower<'a> {
         };
         bits.push(tmin_bits);
         let x: Vec<V> = bits.iter().map(|&b| self.as_float(b)).collect();
+        // Console BVH walks accept negative tmin, but D3D12 TraceRayInline requires
+        // TMin >= 0.0f (negative TMin is UB / device removal). Clamp negative tmin to
+        // +0.0f while preserving NaN so `ray_valid` still rejects NaN rays.
+        let tmin = match site.tmin {
+            Tmin::Const(f) if f >= 0.0 => x[7],
+            _ => {
+                let zero = self.s.m.f32(0);
+                let neg = self.s.m.cmp(self.cur, pred::OLT, x[7], zero);
+                self.s.m.select(self.cur, neg, zero, x[7])
+            }
+        };
         Ok(Ray {
             handle,
             tmax: x[0],
             origin: [x[1], x[2], x[3]],
             direction: [x[4], x[5], x[6]],
-            tmin: x[7],
+            tmin,
             // (as samples keep it: origin, direction, t min, t max)
             ray: [bits[1], bits[2], bits[3], bits[4], bits[5], bits[6], bits[7], bits[0]],
         })

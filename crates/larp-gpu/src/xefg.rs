@@ -141,39 +141,18 @@ struct Api {
 static API: OnceLock<Result<Api, String>> = OnceLock::new();
 static VERSION: OnceLock<String> = OnceLock::new();
 
-fn env_explicitly_disabled(raw: Option<&str>) -> bool {
-    raw.is_some_and(|v| {
-        matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "0" | "off" | "false" | "no"
-        )
-    })
-}
-
-fn env_selects_other_generator(raw: Option<&str>) -> bool {
-    raw.is_some_and(|v| {
-        matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "1" | "dlss" | "2" | "fsr"
-        )
-    })
-}
-
 /// Resolves the XeSS-FG multiplier (`0` = off, `2..=4` = 2x..4x):
 /// 1. Explicit non-empty `LARP_XESS_FG` always wins (including `"0"`/`"off"` to disable).
 /// 2. Explicit `settings.ini` `frame_generator = xess` + `frame_generation = 2x..4x` wins next.
-/// 3. Explicit disable via `LARP_FRAME_GENERATION=0|off`, `LARP_FRAME_GENERATOR=dlss|fsr`,
-///    or `settings.ini` `settings_generator != 0` (explicitly configured generator with FG off)
-///    keeps XeSS-FG off.
-/// 4. Otherwise keeps XeSS-FG off unless explicitly requested (prevents 30s+ cold
+/// 3. Otherwise keeps XeSS-FG off unless explicitly requested (prevents 30s+ cold
 ///    `igxess_fg.dll` shader-compile watchdog stalls on Intel Arc Alchemist iGPUs).
 #[allow(clippy::too_many_arguments)]
 fn resolve_asked_multiplier(
     xess_fg_env: Option<&str>,
-    frame_gen_env: Option<&str>,
-    frame_gen_backend_env: Option<&str>,
+    _frame_gen_env: Option<&str>,
+    _frame_gen_backend_env: Option<&str>,
     settings_xess_mult: u32,
-    settings_generator: u32,
+    _settings_generator: u32,
     _intel_gpu: bool,
     _handheld: bool,
     _xess_fg_dlls_present: bool,
@@ -189,49 +168,25 @@ fn resolve_asked_multiplier(
     if (2..=4).contains(&settings_xess_mult) {
         return settings_xess_mult;
     }
-    if settings_generator != 0
-        || env_explicitly_disabled(frame_gen_env)
-        || env_selects_other_generator(frame_gen_backend_env)
-    {
-        return 0;
-    }
     0
 }
 
-fn xess_fg_dlls_present() -> bool {
-    resolve_xess_dir().is_ok_and(|dir| {
-        dir.join("libxess_fg.dll").is_file() && dir.join("libxell.dll").is_file()
-    })
-}
-
-/// The multiplier asked for (`LARP_XESS_FG`, `settings.ini` `frame_generator = xess`,
-/// or `2` by default on Intel Arc + `Console::Handheld` when `libxess_fg.dll` and
-/// `libxell.dll` are present and not explicitly disabled).
+/// The multiplier asked for (`LARP_XESS_FG`, or `settings.ini` `frame_generator = xess`).
 fn asked() -> u32 {
     static ASKED: OnceLock<u32> = OnceLock::new();
     *ASKED.get_or_init(|| {
         let xess_fg_env = std::env::var("LARP_XESS_FG").ok();
-        let frame_gen_env = std::env::var("LARP_FRAME_GENERATION").ok();
-        let frame_gen_backend_env = std::env::var("LARP_FRAME_GENERATOR").ok();
         let settings_mult = crate::dlssfg::asked_xess_multiplier();
-        let settings_gen = crate::dlssfg::asked_generator();
-        let intel = crate::host::is_intel_gpu();
-        let handheld = crate::console::is_handheld();
-        let dlls_present = intel && handheld && settings_mult == 0 && settings_gen == 0 && xess_fg_dlls_present();
-        let mult = resolve_asked_multiplier(
+        resolve_asked_multiplier(
             xess_fg_env.as_deref(),
-            frame_gen_env.as_deref(),
-            frame_gen_backend_env.as_deref(),
+            None,
+            None,
             settings_mult,
-            settings_gen,
-            intel,
-            handheld,
-            dlls_present,
-        );
-        if mult == 2 && xess_fg_env.as_deref().is_none_or(|v| v.trim().is_empty()) && settings_mult == 0 {
-            tracing::info!("XeSS frame generation: auto-selected 2x + XeLL for Intel Arc Handheld");
-        }
-        mult
+            0,
+            false,
+            false,
+            false,
+        )
     })
 }
 

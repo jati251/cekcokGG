@@ -2,12 +2,12 @@
 param(
     [switch]$Launcher,
     [switch]$SkipExe,
-    [switch]$NativeCpu
+    [switch]$NativeCpu,
+    [string]$PortableDir = 'C:\Games\Grand Theft Auto VI\cekcokGG-v0.3.0'
 )
 
 $ErrorActionPreference = 'Stop'
 $repo = (Get-Item -LiteralPath (Join-Path $PSScriptRoot '..')).FullName
-$portableDir = 'C:\Games\Grand Theft Auto VI\cekcokGG-v0.3.0'
 $shortcutDir = Join-Path $env:LOCALAPPDATA 'AmericasLauncher\sources\custom\target\release'
 
 Push-Location -LiteralPath $repo
@@ -19,16 +19,16 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "deploy-americas.ps1 failed ($LASTEXITCODE)" }
 
         $builtExe = Join-Path $repo 'target\release\cekcokgg.exe'
-        if (Test-Path -LiteralPath $portableDir) {
-            Copy-Item -LiteralPath $builtExe -Destination (Join-Path $portableDir 'cekcokgg.exe') -Force
+        if ($PortableDir -and (Test-Path -LiteralPath $PortableDir)) {
+            Copy-Item -LiteralPath $builtExe -Destination (Join-Path $PortableDir 'cekcokgg.exe') -Force
         }
     }
 
     foreach ($docFile in @('README.md', 'CHANGELOG.md', 'LICENSE')) {
         $srcDoc = Join-Path $repo $docFile
         if (Test-Path -LiteralPath $srcDoc -PathType Leaf) {
-            foreach ($docBase in @($portableDir, $shortcutDir)) {
-                if (Test-Path -LiteralPath $docBase -PathType Container) {
+            foreach ($docBase in @($PortableDir, $shortcutDir)) {
+                if ($docBase -and (Test-Path -LiteralPath $docBase -PathType Container)) {
                     Copy-Item -LiteralPath $srcDoc -Destination (Join-Path $docBase $docFile) -Force
                 }
             }
@@ -54,21 +54,24 @@ try {
                 Copy-Item -LiteralPath $launcherIcon -Destination (Join-Path $shortcutDir 'cekcokgg.ico') -Force
             }
         }
-        if (Test-Path -LiteralPath $portableDir) {
-            Copy-Item -LiteralPath $builtLauncher -Destination (Join-Path $portableDir 'cekcokgg-launcher.exe') -Force
+        if ($PortableDir -and (Test-Path -LiteralPath $PortableDir)) {
+            Copy-Item -LiteralPath $builtLauncher -Destination (Join-Path $PortableDir 'cekcokgg-launcher.exe') -Force
             if (Test-Path -LiteralPath $launcherIcon) {
-                Copy-Item -LiteralPath $launcherIcon -Destination (Join-Path $portableDir 'cekcokgg.ico') -Force
+                Copy-Item -LiteralPath $launcherIcon -Destination (Join-Path $PortableDir 'cekcokgg.ico') -Force
             }
         }
     }
 
     Write-Host "`nDeployed:" -ForegroundColor Green
-    Get-Item @(
+    $deployedPaths = @(
         (Join-Path $shortcutDir 'cekcokgg.exe'),
-        (Join-Path $shortcutDir 'cekcokgg-launcher.exe'),
-        (Join-Path $portableDir 'cekcokgg.exe'),
-        (Join-Path $portableDir 'cekcokgg-launcher.exe')
-    ) -ErrorAction SilentlyContinue | Select-Object FullName, Length, LastWriteTime | Format-Table -AutoSize
+        (Join-Path $shortcutDir 'cekcokgg-launcher.exe')
+    )
+    if ($PortableDir) {
+        $deployedPaths += (Join-Path $PortableDir 'cekcokgg.exe')
+        $deployedPaths += (Join-Path $PortableDir 'cekcokgg-launcher.exe')
+    }
+    Get-Item $deployedPaths -ErrorAction SilentlyContinue | Select-Object FullName, Length, LastWriteTime | Format-Table -AutoSize
 } finally {
     Pop-Location
 }

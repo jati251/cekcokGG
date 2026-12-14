@@ -1569,19 +1569,32 @@ pub fn on_every_report(report: fn()) {
 /// title's threads calls first (`larp-hle`'s placement: binds it where
 /// the title's threads run).
 static ON_FRAME_THREAD: OnceLock<fn()> = OnceLock::new();
+static ON_BACKGROUND_THREAD: OnceLock<fn()> = OnceLock::new();
 
 /// Sets what each of the layer's frame threads calls first.
 pub fn on_frame_thread(start: fn()) {
     let _ = ON_FRAME_THREAD.set(start);
 }
 
+/// Sets what each of the layer's background threads (shader/PSO compilation,
+/// cache writers, etc.) calls first (`larp-hle`'s placement: binds it to E-cores
+/// or the non-V-Cache frequency CCD so it does not contend with title threads).
+pub fn on_background_thread(start: fn()) {
+    let _ = ON_BACKGROUND_THREAD.set(start);
+}
+
 /// Called first by each of the layer's frame threads: the relay, its
 /// helper and the lander, the memory value watcher, the shadow refresh
-/// workers, the texture thread, the frame pacer. The layer's other
-/// threads (pipeline compiles, writers, watchers, the window) do not call
-/// it.
+/// workers, the texture thread, the frame pacer, and deferred list translators.
 pub(crate) fn frame_thread() {
     if let Some(start) = ON_FRAME_THREAD.get() {
+        start();
+    }
+}
+
+/// Called first by each of the layer's background threads (e.g. `larp-pipelines-*`).
+pub(crate) fn background_thread() {
+    if let Some(start) = ON_BACKGROUND_THREAD.get() {
         start();
     }
 }
@@ -15589,9 +15602,9 @@ impl Host {
             adapter
                 .QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut own)
                 .ok()?;
-            adapter
-                .QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &mut shared)
-                .ok()?;
+            // UMA / Wine / vkd3d-proton adapters may not expose a NON_LOCAL segment;
+            // tolerate failure by leaving `shared` zeroed so LOCAL budgeting stays active.
+            let _ = adapter.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &mut shared);
         }
         // The card's budget moved by 256 MB or more since the last look:
         // said at once, with what was in use at the last look, so the log
@@ -15660,9 +15673,9 @@ impl Host {
             adapter
                 .QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut own)
                 .ok()?;
-            adapter
-                .QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &mut shared)
-                .ok()?;
+            // UMA / Wine / vkd3d-proton adapters may not expose a NON_LOCAL segment;
+            // tolerate failure by leaving `shared` zeroed so LOCAL budgeting stays active.
+            let _ = adapter.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &mut shared);
         }
         let all = |m: &DXGI_QUERY_VIDEO_MEMORY_INFO| {
             [m.Budget, m.CurrentUsage, m.AvailableForReservation, m.CurrentReservation]

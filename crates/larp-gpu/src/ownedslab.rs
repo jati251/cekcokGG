@@ -143,6 +143,7 @@ impl<H: Clone> Slabs<H> {
     /// A heap and an offset in it, never placed before, for a buffer of
     /// `size` bytes, made by `make` if the last does not hold it; `None`
     /// for a copy to commit on its own.
+    #[cfg(test)]
     fn place_with_limits(
         &mut self,
         size: u64,
@@ -214,7 +215,7 @@ fn enabled() -> bool {
 /// `size` bytes, and the place to keep with the copy; `None` for a copy to
 /// commit on its own.
 pub(crate) fn place(size: u64) -> Option<(ID3D12Heap, u64, Placed)> {
-    if !enabled() {
+    if !enabled() || size == 0 || size > LARGEST {
         return None;
     }
     let (heap_size, slack) = slab_limits(
@@ -222,10 +223,54 @@ pub(crate) fn place(size: u64) -> Option<(ID3D12Heap, u64, Placed)> {
         true,
         crate::console::is_handheld(),
     );
-    SLABS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .place_with_limits(size, heap_size, slack, make)
+    let bytes = size.next_multiple_of(ALIGN);
+    // Fast path under lock: place into the current slab if it fits; otherwise check
+    // `may_grow` and release the lock before calling D3D12 `CreateHeap` (1-3 ms kernel call).
+    {
+        let mut slabs = SLABS.lock().unwrap_or_else(|e| e.into_inner());
+        let counts = slabs.counts;
+        if let Some(n) = slabs.now.as_mut()
+            && let Some((at, end)) = fit_in(n.next, bytes, n.size)
+        {
+            n.next = end;
+            counts.live.fetch_add(bytes, Relaxed);
+            return Some((n.heap.clone(), at, Placed { book: n.book.clone(), bytes }));
+        }
+        slabs.now = None;
+        if !may_grow(counts.live.load(Relaxed), counts.kept.load(Relaxed), bytes, heap_size, slack) {
+            return None;
+        }
+    }
+    // Create the new heap with NO lock held so concurrent threads are never stalled.
+    let heap = make(heap_size)?;
+    let (result, unused_heap) = {
+        let mut slabs = SLABS.lock().unwrap_or_else(|e| e.into_inner());
+        let counts = slabs.counts;
+        if let Some(n) = slabs.now.as_mut()
+            && let Some((at, end)) = fit_in(n.next, bytes, n.size)
+        {
+            // Another thread created a new slab while we were in `CreateHeap`; use theirs
+            // and drop our spare heap outside the lock.
+            n.next = end;
+            counts.live.fetch_add(bytes, Relaxed);
+            (Some((n.heap.clone(), at, Placed { book: n.book.clone(), bytes })), Some(heap))
+        } else {
+            let (at, end) = fit_in(0, bytes, heap_size)?;
+            counts.kept.fetch_add(heap_size, Relaxed);
+            counts.live.fetch_add(bytes, Relaxed);
+            let book = Arc::new(Book { counts, heap_bytes: heap_size });
+            let placed = Placed { book: book.clone(), bytes };
+            slabs.now = Some(Now {
+                heap: heap.clone(),
+                size: heap_size,
+                next: end,
+                book,
+            });
+            (Some((heap, at, placed)), None)
+        }
+    };
+    drop(unused_heap);
+    result
 }
 
 fn make(heap_size: u64) -> Option<ID3D12Heap> {

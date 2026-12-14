@@ -684,6 +684,12 @@ void march_segment(
         float s0_len = mad(sqrt(saturate(mul_legacy(asfloat(0x3e4ccccdu), proj_t0))), -20.0f, 32.0f);
         float s1_len = ceil(mul_legacy(100.0f, proj_dt));
         float target_steps = max(4.0f, min(s1_len, s0_len));
+        // Distance-based step ceiling: distant fog is low-frequency so capping
+        // march steps beyond 40 m / 80 m trims volumetric ALU with negligible visual loss.
+        if (proj_t0 > 80.0f)
+            target_steps = min(target_steps, 4.0f);
+        else if (proj_t0 > 40.0f)
+            target_steps = min(target_steps, 8.0f);
 
         float luma = mad(asfloat(0x3d93a92au), lh.color_w.z,
                          mad(asfloat(0x3e59999au), lh.color_w.x, asfloat(0x3f372474u) * lh.color_w.y));
@@ -1342,21 +1348,36 @@ void march_segment(
                             float3 lp1 = lh.pos_yxz.yxz - next_p;
                             float3 lp_d = lp1 - lp0;
                             Texture2D<float4> c0 = ResourceDescriptorHeap[cookie0_idx];
-                            float3 acc_c0 = 0.0f;
-                            [unroll]
-                            for (uint ti = 0u; ti < 4u; ++ti)
+                            if (cur_t > 35.0f)
                             {
-                                float jt = mul_legacy(0.25f, (float)ti + g.step_jitter_t);
-                                float3 lp = mad(jt, lp_d, lp0);
+                                // Single midpoint tap for distant spotlight cookies (> 35 m).
+                                float3 lp = mad(0.5f, lp_d, lp0);
                                 float lz = mad(ldir_w.z, lp.z, mad(ldir_w.y, lp.y, ldir_w.x * lp.x));
                                 float lx = mad(up_u_w.z, lp.z, mad(up_u_w.y, lp.y, up_u_w.x * lp.x));
                                 float ly = mad(side_u.z, lp.z, mad(side_u.y, lp.y, side_u.x * lp.x));
                                 float inv_z = rcp(lz * c0_s.y);
                                 float2 uv0 = float2(mad(qh.x, mul_legacy(ly * c0_s.x, inv_z), 0.5f),
                                                     mad(qh.y, mul_legacy(-lx * c0_s.x, inv_z), 0.5f));
-                                acc_c0 += c0.SampleLevel(s3, uv0, 0.0f).xyz;
+                                c0_rgb = c0.SampleLevel(s3, uv0, 0.0f).xyz;
                             }
-                            c0_rgb = float3(mul_legacy(0.25f, acc_c0.x), mul_legacy(0.25f, acc_c0.y), mul_legacy(0.25f, acc_c0.z));
+                            else
+                            {
+                                float3 acc_c0 = 0.0f;
+                                [unroll]
+                                for (uint ti = 0u; ti < 4u; ++ti)
+                                {
+                                    float jt = mul_legacy(0.25f, (float)ti + g.step_jitter_t);
+                                    float3 lp = mad(jt, lp_d, lp0);
+                                    float lz = mad(ldir_w.z, lp.z, mad(ldir_w.y, lp.y, ldir_w.x * lp.x));
+                                    float lx = mad(up_u_w.z, lp.z, mad(up_u_w.y, lp.y, up_u_w.x * lp.x));
+                                    float ly = mad(side_u.z, lp.z, mad(side_u.y, lp.y, side_u.x * lp.x));
+                                    float inv_z = rcp(lz * c0_s.y);
+                                    float2 uv0 = float2(mad(qh.x, mul_legacy(ly * c0_s.x, inv_z), 0.5f),
+                                                        mad(qh.y, mul_legacy(-lx * c0_s.x, inv_z), 0.5f));
+                                    acc_c0 += c0.SampleLevel(s3, uv0, 0.0f).xyz;
+                                }
+                                c0_rgb = float3(mul_legacy(0.25f, acc_c0.x), mul_legacy(0.25f, acc_c0.y), mul_legacy(0.25f, acc_c0.z));
+                            }
                         }
                         if (has_cookie1)
                         {

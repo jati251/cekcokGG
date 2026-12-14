@@ -60,7 +60,13 @@ pub fn start_at(dir: PathBuf, game_dir: Option<PathBuf>, hosted: Option<(u32, u3
     patches::restore_exe();
     let o = match hosted {
         Some(res) => options::Options { res: Some(res), hosted: true, ..Default::default() },
-        None => options::options(),
+        None => {
+            // Always run hosted under cekcokGG so `hooks::capacities` owns the
+            // WC heap, alias page pool, and back-buffer budget (no 9-RVA overlap).
+            let mut opts = options::options();
+            opts.hosted = true;
+            opts
+        }
     };
     if o.disable_upscaling != options::DisableUpscaling::Off {
         set_env("VICTORY_RENDER_SCALE", "1");

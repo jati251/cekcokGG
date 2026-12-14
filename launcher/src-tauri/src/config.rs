@@ -310,6 +310,14 @@ impl Config {
                 }
                 let normalized_console = match config.launch.console.as_str() {
                     "low-end" | "ultra-light" | "super-low" => Some("low"),
+                    "handheld" => {
+                        config.launch.handheld_mode = true;
+                        Some("low")
+                    }
+                    "pascal-4gb" => {
+                        config.launch.pascal_mode = true;
+                        Some("low")
+                    }
                     "balanced" | "pc-optimized" | "series-s" => Some("xbox-s"),
                     "high" | "series-x" => Some("xbox-x"),
                     _ => None,
@@ -892,7 +900,8 @@ mod tests {
         assert!(raw.contains(r#""console": "handheld""#), "{raw}");
 
         let loaded = Config::load(dir.path()).unwrap();
-        assert_eq!(loaded.launch.console, "handheld");
+        assert_eq!(loaded.launch.console, "low");
+        assert!(loaded.launch.handheld_mode);
         assert!(loaded.launch.chrono_rt);
     }
 }

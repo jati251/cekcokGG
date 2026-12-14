@@ -159,8 +159,7 @@ struct Facts {
 
 impl Facts {
     fn is_uma(&self) -> bool {
-        (self.vram_gb < 2.0 && self.shared_gb >= 2.0)
-            || (self.vram_gb > 0.0 && self.vram_gb < 4.0 && self.vendor == 0x8086)
+        self.vram_gb < 2.0 && self.shared_gb >= 2.0
     }
 }
 
@@ -690,9 +689,28 @@ fn check_overlays(procs: &[String]) -> Option<Check> {
 
 #[cfg(windows)]
 fn free_gb(path: &Path) -> Option<f64> {
-    let drive = path.components().next()?.as_os_str().to_string_lossy().into_owned();
-    let text = run("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command", &format!("(Get-PSDrive '{}').Free", drive.trim_end_matches(':'))])?;
-    text.trim().parse::<f64>().ok().map(|b| b / (1u64 << 30) as f64)
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetDiskFreeSpaceExW(
+            directory_name: *const u16,
+            free_bytes_available_to_caller: *mut u64,
+            total_number_of_bytes: *mut u64,
+            total_number_of_free_bytes: *mut u64,
+        ) -> i32;
+    }
+    let root = path.components().next()?;
+    let mut wide: Vec<u16> = root.as_os_str().encode_wide().collect();
+    if wide.last().copied() != Some(b'\\' as u16) {
+        wide.push(b'\\' as u16);
+    }
+    wide.push(0);
+    let mut avail = 0u64;
+    let mut total = 0u64;
+    let mut free = 0u64;
+    // SAFETY: `wide` is NUL-terminated UTF-16 and output pointers are valid stack u64s.
+    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut free) };
+    (ok != 0).then(|| avail as f64 / (1u64 << 30) as f64)
 }
 
 #[cfg(not(windows))]

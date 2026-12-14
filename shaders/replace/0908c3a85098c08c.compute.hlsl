@@ -107,8 +107,10 @@ void main(uint3 dtid : SV_DispatchThreadID)
         }
     }
 
-    // Per-channel optional 5-tap diagonal box blur (each channel samples ONLY its own inputs).
+    // Per-channel optional 5-tap diagonal box blur; reuse `mapA` fetches when
+    // channel radii match (`r1 == r0` / `r2 == r0`) to save 4-8 texture taps/voxel.
     float r0 = asfloat(cb.Load(cbBase + 3012u));
+    float4 m0[4];
     [branch]
     if (r0 > 0.0f)
     {
@@ -116,7 +118,8 @@ void main(uint3 dtid : SV_DispatchThreadID)
         [unroll]
         for (int i = 0; i < 4; ++i)
         {
-            float2 s = saturate(mapA.SampleLevel(s0, mad(kOffsets[i], stepUV, baseUV), 0.0f).xy);
+            m0[i] = saturate(mapA.SampleLevel(s0, mad(kOffsets[i], stepUV, baseUV), 0.0f));
+            float2 s = m0[i].xy;
             if (s.x > 0.0f || s.y > 0.0f)
             {
                 float l0 = lutTex.SampleLevel(s1, float2(s.x, h), 0.0f).x;
@@ -131,11 +134,12 @@ void main(uint3 dtid : SV_DispatchThreadID)
     [branch]
     if (r1 > 0.0f)
     {
+        bool reuse0 = (r0 > 0.0f) && (r1 == r0);
         float2 stepUV = invDim.xy * r1;
         [unroll]
         for (int i = 0; i < 4; ++i)
         {
-            float sz = saturate(mapA.SampleLevel(s0, mad(kOffsets[i], stepUV, baseUV), 0.0f).z);
+            float sz = reuse0 ? m0[i].z : saturate(mapA.SampleLevel(s0, mad(kOffsets[i], stepUV, baseUV), 0.0f).z);
             if (sz > 0.0f)
             {
                 out1 += lutTex.SampleLevel(s1, float2(sz, h), 0.0f).z;
@@ -150,11 +154,12 @@ void main(uint3 dtid : SV_DispatchThreadID)
         [branch]
         if (r2 > 0.0f)
         {
+            bool reuse0 = (r0 > 0.0f) && (r2 == r0);
             float2 stepUV = invDim.xy * r2;
             [unroll]
             for (int i = 0; i < 4; ++i)
             {
-                float sw = saturate(mapA.SampleLevel(s0, mad(kOffsets[i], stepUV, baseUV), 0.0f).w);
+                float sw = reuse0 ? m0[i].w : saturate(mapA.SampleLevel(s0, mad(kOffsets[i], stepUV, baseUV), 0.0f).w);
                 if (sw > 0.0f)
                 {
                     out2 += lutTex.SampleLevel(s1, float2(sw, h), 0.0f).w;

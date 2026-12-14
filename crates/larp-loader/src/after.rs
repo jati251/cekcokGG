@@ -12,9 +12,10 @@
 //! no function's.
 
 use std::cell::RefCell;
-use std::sync::Mutex;
 
+use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
 use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_READWRITE, VirtualAlloc, VirtualProtect};
+use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 use crate::detour::{DetourError, call_site};
 
@@ -27,21 +28,22 @@ struct Site {
     cookie: usize,
 }
 
-static SITES: Mutex<Vec<Site>> = Mutex::new(Vec::new());
-
 thread_local! {
-    /// The calls under way on this thread: site, return address, rcx.
-    static UNDER_WAY: RefCell<Vec<(usize, usize, usize)>> = const { RefCell::new(Vec::new()) };
+    /// The calls under way on this thread: site pointer, return address, rcx.
+    static UNDER_WAY: RefCell<Vec<(*const Site, usize, usize)>> = const { RefCell::new(Vec::new()) };
 }
 
 extern "C" fn enter(site: usize, back: usize, first: usize) -> usize {
-    UNDER_WAY.with_borrow_mut(|calls| calls.push((site, back, first)));
-    SITES.lock().unwrap_or_else(|e| e.into_inner())[site].callee
+    let site_ptr = site as *const Site;
+    UNDER_WAY.with_borrow_mut(|calls| calls.push((site_ptr, back, first)));
+    // SAFETY: `site_ptr` is a `'static` leaked `Box<Site>` created in `call_after`.
+    unsafe { (*site_ptr).callee }
 }
 
 extern "C" fn leave() -> usize {
-    let (site, back, first) = UNDER_WAY.with_borrow_mut(|calls| calls.pop()).expect("a call that was entered");
-    let site = SITES.lock().unwrap_or_else(|e| e.into_inner())[site];
+    let (site_ptr, back, first) = UNDER_WAY.with_borrow_mut(|calls| calls.pop()).expect("a call that was entered");
+    // SAFETY: `site_ptr` is a `'static` leaked `Box<Site>` created in `call_after`.
+    let site = unsafe { *site_ptr };
     (site.after)(first, site.cookie);
     back
 }
@@ -108,11 +110,7 @@ larp_after_thunk:
 pub unsafe fn call_after(target: usize, old: &[u8; 5], after: fn(usize, usize), cookie: usize) -> Result<(), DetourError> {
     const STUB: usize = 24;
     let callee = (target + 5).wrapping_add_signed(i32::from_le_bytes([old[1], old[2], old[3], old[4]]) as isize);
-    let site = {
-        let mut sites = SITES.lock().unwrap_or_else(|e| e.into_inner());
-        sites.push(Site { callee, after, cookie });
-        sites.len() - 1
-    };
+    let site = Box::into_raw(Box::new(Site { callee, after, cookie })) as usize;
     // `mov r11, site; mov rax, thunk; jmp rax`, in a page of its own.
     let mut code = [0xCCu8; STUB];
     code[..2].copy_from_slice(&[0x49, 0xBB]);
@@ -130,6 +128,7 @@ pub unsafe fn call_after(target: usize, old: &[u8; 5], after: fn(usize, usize), 
         std::ptr::copy_nonoverlapping(code.as_ptr(), stub as *mut u8, STUB);
         let mut was = 0u32;
         VirtualProtect(stub as *const _, STUB, PAGE_EXECUTE_READ, &mut was);
+        FlushInstructionCache(GetCurrentProcess(), stub as *const _, STUB);
         call_site(target, old, stub)
     }
 }

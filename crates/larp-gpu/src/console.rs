@@ -54,10 +54,21 @@ impl Console {
 
 static CONSOLE: AtomicU8 = AtomicU8::new(Console::XboxS as u8);
 static PASCAL_AUTO_PROMOTED: AtomicBool = AtomicBool::new(false);
+static HANDHELD_CLI: AtomicBool = AtomicBool::new(false);
 
 /// Set before the title starts.
 pub fn set(console: Console) {
     CONSOLE.store(console as u8, Ordering::Relaxed);
+}
+
+/// Enables Handheld mode from CLI (`--console handheld`) before `settings::load()`.
+pub fn enable_handheld() {
+    HANDHELD_CLI.store(true, Ordering::Release);
+}
+
+/// Enables Pascal 4 GB fallback mode from CLI (`--console pascal-4gb`) before `settings::load()`.
+pub fn enable_pascal_4gb() {
+    PASCAL_AUTO_PROMOTED.store(true, Ordering::Release);
 }
 
 /// Auto-enables legacy hardware-fallback mode when `Low` runs on a GPU
@@ -79,13 +90,13 @@ pub fn is_series_s_guest() -> bool {
     current().is_series_s_guest()
 }
 
-/// Convenience check: true when `LARP_HANDHELD=1` is active.
+/// Convenience check: true when `LARP_HANDHELD=1` or `--console handheld` is active.
 pub fn is_handheld() -> bool {
     static HANDHELD_ENV: OnceLock<Option<bool>> = OnceLock::new();
     let env_override = *HANDHELD_ENV.get_or_init(|| {
         parse_turbo_env(std::env::var("LARP_HANDHELD").ok().as_deref())
     });
-    env_override.unwrap_or(false)
+    env_override.unwrap_or_else(|| HANDHELD_CLI.load(Ordering::Acquire))
 }
 
 /// Pure helper resolving legacy 4 GB / non-DXR hardware fallback (`LARP_PASCAL_MODE`).
@@ -173,24 +184,21 @@ pub fn is_turbo() -> bool {
     let env_override = *TURBO_ENV.get_or_init(|| {
         parse_turbo_env(std::env::var("LARP_TURBO").ok().as_deref())
     });
-    let enabled = env_override.unwrap_or_else(|| current().is_low());
+    let enabled = env_override.unwrap_or_else(|| is_handheld() || is_pascal_4gb());
     if enabled && !LOGGED.swap(true, Ordering::Relaxed) {
         let via = if env_override == Some(true) {
             "LARP_TURBO"
+        } else if is_handheld() {
+            "handheld default"
         } else {
-            "low profile default"
+            "pascal-4gb default"
         };
         tracing::info!(
             via,
-            "console: Turbo / Max-FPS mode enabled (RAGE Turbo soft defaults, auto Hybrid RT Lite with RTGI on, VRS++ foveation)"
+            "console: Turbo / Max-FPS mode enabled (RAGE Turbo soft defaults)"
         );
     }
     enabled
-}
-
-/// Pure helper resolving ChronoRT (`LARP_CHRONO_RT`) from env and Handheld profile.
-pub fn parse_chrono_rt(raw: Option<&str>, handheld: bool) -> bool {
-    parse_turbo_env(raw).unwrap_or(handheld)
 }
 
 /// ChronoRT half-rate / distance-clamped RT mode (`LARP_CHRONO_RT`):
@@ -218,11 +226,6 @@ pub fn is_chrono_rt() -> bool {
     enabled
 }
 
-/// Pure helper resolving Half-Rate RT (`LARP_HALF_RATE_RT`) from env and `pc-optimized`/`handheld`.
-pub fn parse_half_rate_rt(raw: Option<&str>, default_on: bool) -> bool {
-    parse_turbo_env(raw).unwrap_or(default_on)
-}
-
 /// Wave-coherent half-rate RT shadows + distance-clamped RT reflections (`LARP_HALF_RATE_RT`):
 /// opt-in (`LARP_HALF_RATE_RT=1`), default OFF until double-checkerboard flicker on temporal
 /// shadow passes is resolved.
@@ -240,11 +243,6 @@ pub fn is_half_rate_rt() -> bool {
         );
     }
     enabled
-}
-
-/// Pure helper resolving Zero-RT Lightweight mode (`LARP_NO_RT_LIGHTWEIGHT`).
-pub fn parse_no_rt_lightweight(raw: Option<&str>, default_on: bool) -> bool {
-    parse_turbo_env(raw).unwrap_or(default_on)
 }
 
 /// Zero-RT Super-Lightweight mode (`LARP_NO_RT_LIGHTWEIGHT=1`, or automatic
@@ -292,12 +290,8 @@ pub fn is_rtgi_only() -> bool {
     if enabled && !LOGGED.swap(true, Ordering::Relaxed) {
         let via = if env_override == Some(true) {
             "LARP_RTGI_ONLY"
-        } else if is_ultra_light() {
-            "ultra-light default"
-        } else if is_handheld() {
-            "handheld default"
         } else {
-            "pc-optimized default"
+            "handheld default"
         };
         tracing::info!(
             via,

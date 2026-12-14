@@ -938,8 +938,24 @@ pub fn released(memory: usize, cpu_kind: u8) {
         #[cfg(feature = "diagnostics")]
         counts::add(counts::TAKEN_RELEASED, 1);
     }
-    if registry_on() {
-        registry().remove(&memory);
+    let released_len = if registry_on() {
+        registry().remove(&memory).map(|b| b.len)
+    } else {
+        None
+    };
+    // Purge any orphaned open-lock entries for the released buffer so reused
+    // memory addresses are never permanently trapped in `NotFinal::StillOpen`.
+    {
+        let mut open = open();
+        if let Some(len) = released_len {
+            let end = memory.saturating_add(len);
+            let stale: Vec<usize> = open.range(memory..end).map(|(&k, _)| k).collect();
+            for k in stale {
+                open.remove(&k);
+            }
+        } else {
+            open.remove(&memory);
+        }
     }
     #[cfg(feature = "diagnostics")]
     {

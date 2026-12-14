@@ -541,7 +541,8 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     float invBnW   = 1.0f / (1.0f + wR + wL + wD + wU);
     float3 bnAvg   = (bnC + wR * bnR + wL * bnL + wD * bnD + wU * bnU) * invBnW;
     float bnLenAvg = (length(bnC) + wR * length(bnR) + wL * length(bnL) + wD * length(bnD) + wU * length(bnU)) * invBnW;
-    float3 bentVec = normalize(bnAvg) * bnLenAvg;
+    float  bnAvgSq = dot(bnAvg, bnAvg);
+    float3 bentVec = (bnAvgSq > 1e-12f) ? (bnAvg * (rsqrt(bnAvgSq) * bnLenAvg)) : (N * bnLenAvg);
     float  bentLen = length(bentVec);
 
     float4 cbMain224 = asfloat(cbMain.Load4(min(cbMainBase + 224u, RAW_MAX_OFFSET)));
@@ -553,7 +554,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         float camScale = asfloat(cbCam.Load(min(cbCamBase + 84u, RAW_MAX_OFFSET))); // +80 .y
         float distT    = saturate(0.0500000007f * camScale * cam68.y * invLinearZ);
         float pExp     = lerp(cbMain224.x, select(isFoliage, cbMain224.y, bentPowDefault), distT);
-        aoFinal        = exp2(pExp * log2(bentLen));
+        aoFinal        = exp2(pExp * log2(max(bentLen, 1e-6f)));
 
         float aoWeight = asfloat(cbMain.Load(min(cbMainBase + 220u, RAW_MAX_OFFSET))); // +208 .w
         if (hasTrans)
@@ -563,10 +564,12 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         }
         float aoBlend = mad(aoWeight, aoFinal - 1.0f, 1.0f);
         coneCos       = saturate(1.0f - aoBlend);
-        if (aoBlend > 0.0f)
+        if (aoBlend > 0.0f && aoFinal > 1e-6f)
         {
             float3 bentUnit = bentVec / aoFinal;
-            shDir = normalize(lerp(bentUnit, N, aoBlend));
+            float3 shMix = lerp(bentUnit, N, aoBlend);
+            float  shMixSq = dot(shMix, shMix);
+            shDir = (shMixSq > 1e-12f) ? (shMix * rsqrt(shMixSq)) : N;
         }
     }
 
@@ -818,7 +821,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
             poly = mad(poly, t, 0.636226535f);
             float phi = select(ax < ay, mad(-poly, t, 0.999995947f), mad(poly, t, 4.06758545e-06f));
 
-            float r  = sqrt(1.0f - abs(lz));
+            float r  = sqrt(max(0.0f, 1.0f - abs(lz)));
             float v  = r * phi;
             float u  = mad(r, -phi, r);
             float eu = asfloat(asuint(select(lz < 0.0f, 1.0f - v, u)) ^ (asuint(lx) & 0x80000000u));

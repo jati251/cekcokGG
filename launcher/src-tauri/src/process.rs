@@ -505,10 +505,10 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     if launch.turbo {
         child.env("LARP_TURBO", "1");
     }
-    if launch.handheld_mode {
+    if launch.handheld_mode || launch.console.eq_ignore_ascii_case("handheld") {
         child.env("LARP_HANDHELD", "1");
     }
-    if launch.pascal_mode {
+    if launch.pascal_mode || launch.console.eq_ignore_ascii_case("pascal-4gb") {
         child.env("LARP_PASCAL_MODE", "1");
     }
     if launch.subrender_workers > 0 {
@@ -714,10 +714,16 @@ impl Runner {
         let first = prepare_command(&config, &root, kind)?;
         let logs = base.join("logs");
         fs::create_dir_all(&logs)?;
+        let log_path = logs.join("launcher.log");
+        // Keep launcher.log bounded to 5 MiB so long-term usage doesn't accumulate unbounded logs.
+        const MAX_LAUNCHER_LOG_BYTES: u64 = 5 * 1024 * 1024;
+        if fs::metadata(&log_path).is_ok_and(|m| m.len() > MAX_LAUNCHER_LOG_BYTES) {
+            let _ = fs::rename(&log_path, logs.join("launcher.prev.log"));
+        }
         let log = OpenOptions::new()
             .create(true)
             .append(true)
-            .open(logs.join("launcher.log"))?;
+            .open(&log_path)?;
         let mut output = Output {
             app,
             log,

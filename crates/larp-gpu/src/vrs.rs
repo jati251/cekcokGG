@@ -381,16 +381,16 @@ pub fn mode() -> Mode {
         Asked::Foveated => Mode::Foveated,
         Asked::FoveatedAggressive => Mode::FoveatedAggressive,
         Asked::Auto => {
-            if crate::host::is_intel_gpu() || crate::console::is_pascal_4gb() {
-                // Intel Arc uses XeSS; Pascal GP107 lacks hardware VRS.
+            if crate::console::is_pascal_4gb() {
+                // Pascal GP107 lacks hardware VRS.
                 Mode::Off
-            } else if crate::console::is_handheld() {
+            } else if crate::console::is_handheld() && !crate::host::is_intel_gpu() {
                 // Handheld small 720p screens hide peripheral coarse shading well.
                 Mode::FoveatedAggressive
             } else {
-                // Native content-aware RAGE VRS across all desktop tiers
-                // (`Low`, `Balanced`, `High`): keeps `1x1` on high-contrast
-                // edges while giving +15-20% GPU throughput with zero blocky
+                // Native content-aware RAGE VRS across desktop tiers & Intel Arc
+                // (VRS Tier 2 supported on Arc): keeps `1x1` on high-contrast
+                // edges while giving +10-20% GPU throughput with zero blocky
                 // foveation artifacts. Forced foveation stays opt-in (`LARP_VRS=foveated`).
                 Mode::On
             }

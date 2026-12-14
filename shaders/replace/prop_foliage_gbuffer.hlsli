@@ -475,8 +475,14 @@ PSOutput main(PSInput inp)
         discard;
     }
 
-    // Octahedral normal encoding.
-    float invL1 = rcp(abs(N_ws.y) + abs(N_ws.x) + abs(N_ws.z));
+    // Octahedral normal encoding (guard degenerate zero-length normal against 0 * inf = NaN).
+    float l1Norm = abs(N_ws.y) + abs(N_ws.x) + abs(N_ws.z);
+    if (l1Norm < 1e-6f)
+    {
+        N_ws = float3(0.0f, 0.0f, 1.0f);
+        l1Norm = 1.0f;
+    }
+    float invL1 = rcp(l1Norm);
     float nx = N_ws.x * invL1;
     float ny = N_ws.y * invL1;
     float negNz = saturate(N_ws.z * (-invL1));

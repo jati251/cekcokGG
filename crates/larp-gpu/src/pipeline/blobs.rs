@@ -218,8 +218,8 @@ pub(crate) static MADE: AtomicU64 = AtomicU64::new(0);
 pub(crate) static LOADED: AtomicU64 = AtomicU64::new(0);
 
 /// The pipeline creations running now: thread, what (load, make), the
-/// pipeline, and since when (`crate::host::now_us`).
-static CALLS: Mutex<Vec<(u32, &'static str, String, u64)>> = Mutex::new(Vec::new());
+/// pipeline name, shader label, and since when (`crate::host::now_us`).
+static CALLS: Mutex<Vec<(u32, &'static str, String, String, u64)>> = Mutex::new(Vec::new());
 
 thread_local! {
     /// The pipeline this thread is making (its shaders), for [`CALLS`].
@@ -250,16 +250,16 @@ fn call(what: &'static str, name: &str) -> Call {
     CALLS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .push((thread, what, format!("{name} {label}"), since));
+        .push((thread, what, name.to_owned(), label, since));
     Call(thread, since, zone)
 }
 
 impl Drop for Call {
     fn drop(&mut self) {
-        CALLS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .retain(|c| (c.0, c.3) != (self.0, self.1));
+        let mut calls = CALLS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pos) = calls.iter().rposition(|c| c.0 == self.0 && c.4 == self.1) {
+            calls.swap_remove(pos);
+        }
     }
 }
 
@@ -273,10 +273,10 @@ pub(crate) fn removal_note() -> String {
     if calls.is_empty() {
         text.push_str("no creation running");
     }
-    for (i, (thread, what, name, since)) in calls.iter().enumerate() {
+    for (i, (thread, what, name, label, since)) in calls.iter().enumerate() {
         let _ = write!(
             text,
-            "{}{what} of {name} running for {:.1} ms on thread {thread}",
+            "{}{what} of {name} {label} running for {:.1} ms on thread {thread}",
             if i == 0 { "" } else { ", " },
             now.saturating_sub(*since) as f64 / 1000.0
         );
@@ -970,6 +970,7 @@ fn send(job: Job) -> bool {
         for i in 0..count {
             let (sender, jobs) = channel();
             let worker = std::thread::Builder::new().name(format!("larp-pipeline-blobs-{i}")).spawn(move || {
+                crate::host::background_thread();
                 // At the compiling workers' priority while the title is held
                 // for its pipelines, so the queue they fill is written as
                 // fast; below the title's threads in play

@@ -459,14 +459,24 @@ impl Controller {
         if !dt_secs.is_finite() || dt_secs <= 0.001 || dt_secs > 0.25 {
             return None;
         }
-        if !self.initialized
-            && let Some(r) = current_ratio
-        {
-            let t = nearest_tier(self.tiers, r);
-            self.tier = t;
-            // Never scale ABOVE the user's initially chosen quality tier.
-            self.max_tier = t;
-            self.initialized = true;
+        if let Some(r) = current_ratio {
+            if !self.initialized {
+                let t = nearest_tier(self.tiers, r);
+                self.tier = t;
+                // Never scale ABOVE the user's initially chosen quality tier.
+                self.max_tier = t;
+                self.initialized = true;
+            } else if self.cooldown_secs <= 0.0
+                && (r - self.tiers[self.tier]).abs() > 0.025
+            {
+                // User changed upscaler tier live in F10: re-sync DRS ceiling to respect it.
+                let t = nearest_tier(self.tiers, r);
+                self.tier = t;
+                self.max_tier = t;
+                self.low_hold_secs = 0.0;
+                self.severe_hold_secs = 0.0;
+                self.high_hold_secs = 0.0;
+            }
         }
         let dt_ms = dt_secs * 1000.0;
         // ~60-frame EMA smoothing (alpha = 1/32) + 128-frame rolling p99 (1% low).
@@ -489,8 +499,11 @@ impl Controller {
         let fast_ms = self.target_ms / self.policy.fast_fps_ratio;
         let severe_ms = self.target_ms * SEVERE_MS_RATIO;
 
-        // Update live HyperGear state even during cooldown so HUD & subsystems see real pressure.
-        self.gear = if self.ema_ms > severe_ms {
+        // Update live HyperGear state only once initialized so an inactive DRS
+        // never escalates downstream RT culling (`SNAP_GEAR`) while idle.
+        self.gear = if !self.initialized {
+            HyperGear::Cruise
+        } else if self.ema_ms > severe_ms {
             HyperGear::Overdrive
         } else if effective_ms > slow_ms || self.tier < self.max_tier {
             HyperGear::Relief
@@ -585,7 +598,7 @@ pub(crate) fn on_frame() {
     let vram_pressure = crate::cardmem::under_pressure();
     let decision = state
         .ctrl
-        .step_with_context(dt, crate::dlss::render_ratio(), vram_pressure);
+        .step_with_context(dt, crate::dlss::upscaler_render_ratio(), vram_pressure);
     publish_snapshot(
         fps,
         state.ctrl.ema_ms,

@@ -141,9 +141,10 @@ fn mode_for(env_val: Option<&str>, pc_optimized: bool) -> Mode {
 fn mode() -> Mode {
     static MODE: OnceLock<Mode> = OnceLock::new();
     *MODE.get_or_init(|| {
+        let pc_optimized = crate::console::is_ultra_light() || crate::console::is_handheld();
         mode_for_profile(
             std::env::var(SWITCH).ok().as_deref(),
-            true,
+            pc_optimized,
             crate::console::is_pascal_4gb(),
             crate::console::is_ultra_light(),
         )

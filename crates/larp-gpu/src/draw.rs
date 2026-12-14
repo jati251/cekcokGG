@@ -3472,7 +3472,10 @@ impl State {
         }
         self.viewports.clear();
         self.viewports.extend_from_slice(viewports);
-        self.dirty_vrs = true;
+        // Viewport dimensions only affect Foveated VRS eligibility, not native `Mode::On`/`Off`.
+        if crate::vrs::mode().is_foveated() {
+            self.dirty_vrs = true;
+        }
         if !self.pending_replay {
             crate::draw::viewports(list, viewports);
         }
@@ -3885,13 +3888,18 @@ impl State {
         };
 
         let num_rtvs = self.targets.len();
-        let (rate, combiners, use_sri) = crate::vrs::effective_state(
+        let (rate, mut combiners, use_sri) = crate::vrs::effective_state(
             mode,
             caps,
             self.shading_rate.0,
             num_rtvs,
             foveated.is_some(),
         );
+        // Preserve RAGE's native RSSetShadingRate combiners (e.g. per-primitive SV_ShadingRate)
+        // when running in native `Mode::On` without a foveated SRI override.
+        if !use_sri && mode == crate::vrs::Mode::On && combiners.is_none() && self.shading_rate.1 != [0, 0] {
+            combiners = Some(self.shading_rate.1);
+        }
         let sri_raw = if use_sri {
             foveated.as_ref().map_or(0, |img| img.raw)
         } else {

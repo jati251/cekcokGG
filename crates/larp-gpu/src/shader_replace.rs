@@ -310,68 +310,52 @@ const RTGI_ONLY_OVERRIDES: &[(ReplacementHash, ReplacementHash)] = &[
     (ReplacementHash(0xf22a_76fc_b967_ee59), ReplacementHash(0xc4c0_0000_0000_0004)),
 ];
 
-/// Returns the RTGI-Only Ultra-Lite replacement hash for `(hash, stage)`, if one is defined.
-fn rtgi_only_override(hash: ReplacementHash, stage: &str) -> Option<ReplacementHash> {
-    if stage != "compute" {
-        return None;
-    }
-    RTGI_ONLY_OVERRIDES.iter().find_map(|&(src, dst)| (src == hash).then_some(dst))
+/// Returns the replacement override hash for `(hash, stage)` from `table`, if defined.
+fn lookup_override(
+    table: &[(ReplacementHash, ReplacementHash)],
+    hash: ReplacementHash,
+    stage: &str,
+) -> Option<ReplacementHash> {
+    (stage == "compute")
+        .then(|| table.iter().find_map(|&(src, dst)| (src == hash).then_some(dst)))
+        .flatten()
 }
 
-/// Returns the Zero-RT Lightweight replacement hash for `(hash, stage)`, if one is defined.
+#[cfg(test)]
 fn no_rt_lightweight_override(hash: ReplacementHash, stage: &str) -> Option<ReplacementHash> {
-    if stage != "compute" {
-        return None;
-    }
-    NO_RT_LIGHTWEIGHT_OVERRIDES.iter().find_map(|&(src, dst)| (src == hash).then_some(dst))
+    lookup_override(NO_RT_LIGHTWEIGHT_OVERRIDES, hash, stage)
 }
 
-/// Returns the ChronoRT replacement hash for `(hash, stage)`, if one is defined.
+#[cfg(test)]
 fn chrono_rt_override(hash: ReplacementHash, stage: &str) -> Option<ReplacementHash> {
-    if stage != "compute" {
-        return None;
-    }
-    CHRONO_RT_OVERRIDES.iter().find_map(|&(src, dst)| (src == hash).then_some(dst))
+    lookup_override(CHRONO_RT_OVERRIDES, hash, stage)
 }
 
-/// Returns the Half-Rate RT replacement hash for `(hash, stage)`, if one is defined.
+#[cfg(test)]
 fn half_rate_rt_override(hash: ReplacementHash, stage: &str) -> Option<ReplacementHash> {
-    if stage != "compute" {
-        return None;
-    }
-    HALF_RATE_RT_OVERRIDES.iter().find_map(|&(src, dst)| (src == hash).then_some(dst))
+    lookup_override(HALF_RATE_RT_OVERRIDES, hash, stage)
 }
 
 /// The usable file for program `hash` of `stage`, honoring `console::is_no_rt_lightweight()`,
-/// `console::is_chrono_rt()`, and `console::is_half_rate_rt()` overrides when active and the
-/// corresponding variant `.dxil` is present.
+/// `console::is_rtgi_only()`, `console::is_chrono_rt()`, and `console::is_half_rate_rt()`
+/// overrides when active and the corresponding variant `.dxil` is present.
 fn file(hash: &str, stage: &str) -> Option<&'static File> {
     let stage = STAGES.iter().find(|s| s.0 == stage)?.0;
     let parsed = ReplacementHash::parse(hash)?;
     let map = files();
-    if crate::console::is_no_rt_lightweight()
-        && let Some(override_hash) = no_rt_lightweight_override(parsed, stage)
-        && let Some(override_file) = map.get(&(override_hash, stage))
-    {
-        return Some(override_file);
-    }
-    if crate::console::is_rtgi_only()
-        && let Some(override_hash) = rtgi_only_override(parsed, stage)
-        && let Some(override_file) = map.get(&(override_hash, stage))
-    {
-        return Some(override_file);
-    }
-    if crate::console::is_chrono_rt()
-        && let Some(override_hash) = chrono_rt_override(parsed, stage)
-        && let Some(override_file) = map.get(&(override_hash, stage))
-    {
-        return Some(override_file);
-    }
-    if crate::console::is_half_rate_rt()
-        && let Some(override_hash) = half_rate_rt_override(parsed, stage)
-        && let Some(override_file) = map.get(&(override_hash, stage))
-    {
-        return Some(override_file);
+    let tables: [(bool, &[(ReplacementHash, ReplacementHash)]); 4] = [
+        (crate::console::is_no_rt_lightweight(), NO_RT_LIGHTWEIGHT_OVERRIDES),
+        (crate::console::is_rtgi_only(), RTGI_ONLY_OVERRIDES),
+        (crate::console::is_chrono_rt(), CHRONO_RT_OVERRIDES),
+        (crate::console::is_half_rate_rt(), HALF_RATE_RT_OVERRIDES),
+    ];
+    for (active, table) in tables {
+        if active
+            && let Some(override_hash) = lookup_override(table, parsed, stage)
+            && let Some(override_file) = map.get(&(override_hash, stage))
+        {
+            return Some(override_file);
+        }
     }
     map.get(&(parsed, stage))
 }
@@ -530,17 +514,14 @@ const ZERO_GS_SAFE_GFX: &[&str] = &[
     "2d0cace65bc05bb2.pixel",
 ];
 
+fn env_switch(var: &str, default: bool) -> bool {
+    crate::console::parse_turbo_env(std::env::var(var).ok().as_deref()).unwrap_or(default)
+}
+
 fn zero_gs_safe_gfx_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let enabled = !matches!(
-            std::env::var("LARP_ZERO_GS")
-                .ok()
-                .as_deref()
-                .map(|s| s.trim().to_ascii_lowercase())
-                .as_deref(),
-            Some("0" | "off" | "false" | "no")
-        );
+        let enabled = env_switch("LARP_ZERO_GS", true);
         if !enabled {
             tracing::info!("shader_replace: Zero-GS tiled-lighting/DoF/Hair native shaders disabled (LARP_ZERO_GS=0)");
         }
@@ -550,16 +531,7 @@ fn zero_gs_safe_gfx_enabled() -> bool {
 
 fn deferred_ps_opt_in() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        matches!(
-            std::env::var("LARP_ENABLE_DEFERRED_PS")
-                .ok()
-                .as_deref()
-                .map(|s| s.trim().to_ascii_lowercase())
-                .as_deref(),
-            Some("1" | "on" | "true" | "yes")
-        )
-    })
+    *ON.get_or_init(|| env_switch("LARP_ENABLE_DEFERRED_PS", false))
 }
 
 /// Whether `name` (`<hash>.<stage>.<extension>`) belongs to a retired replacement.
@@ -568,14 +540,7 @@ fn deferred_ps_opt_in() -> bool {
 fn native_gfx_opt_in() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let enabled = matches!(
-            std::env::var("LARP_ENABLE_NATIVE_GFX")
-                .ok()
-                .as_deref()
-                .map(|s| s.trim().to_ascii_lowercase())
-                .as_deref(),
-            Some("1" | "on" | "true" | "yes")
-        );
+        let enabled = env_switch("LARP_ENABLE_NATIVE_GFX", false);
         if enabled {
             tracing::info!(
                 "shader_replace: opt-in retired native DXIL graphics shaders enabled (LARP_ENABLE_NATIVE_GFX=1)"
@@ -587,12 +552,7 @@ fn native_gfx_opt_in() -> bool {
 
 fn native_mesh_opt_in() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        matches!(
-            std::env::var("LARP_ENABLE_NATIVE_MESH").ok().as_deref().map(str::trim),
-            Some("1" | "on" | "true" | "yes" | "ON" | "TRUE" | "YES")
-        )
-    })
+    *ON.get_or_init(|| env_switch("LARP_ENABLE_NATIVE_MESH", false))
 }
 
 fn retired(name: &str) -> bool {

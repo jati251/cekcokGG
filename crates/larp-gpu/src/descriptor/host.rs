@@ -264,7 +264,14 @@ pub(crate) fn probe_view_limit() {
             };
             made.is_ok()
         };
-        let views = if fits(UNCAPPED_VIEWS) {
+        // Pre-compiled replacement `.dxil` shaders target the portable 1M view heap layout
+        // (HEAP_VIEW_SLOT = 606783, NULL_SLOT = 999999). Cap to PORTABLE_VIEWS by default
+        // (opt-in to 2M via `LARP_2M_VIEWS=1`) so 2M-heap GPUs (AMD RDNA / Intel Arc) do
+        // not index wrong descriptor slots in replacement shaders.
+        let allow_2m = crate::console::parse_turbo_env(
+            std::env::var("LARP_2M_VIEWS").ok().as_deref(),
+        ) == Some(true);
+        let views = if allow_2m && fits(UNCAPPED_VIEWS) {
             UNCAPPED_VIEWS
         } else {
             PORTABLE_VIEWS
@@ -1429,6 +1436,9 @@ impl HostHeap {
     pub(crate) fn buffer_slot_freed(&self, index: u32) {
         use std::sync::atomic::Ordering::Relaxed;
         FREED_SLOTS[0].fetch_add(1, Relaxed);
+        if self.mirror.as_ref().is_some_and(|m| !m.is_buffer(index)) {
+            return;
+        }
         if self.buffers.lock().unwrap_or_else(|e| e.into_inner()).contains(&index) {
             FREED_SLOTS[1].fetch_add(1, Relaxed);
             self.changed.lock().unwrap_or_else(|e| e.into_inner()).insert(index);

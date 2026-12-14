@@ -187,7 +187,7 @@ let shaderPipelineSum = 0
  * ============================================================================ */
 
 function isNvidiaGpu(): boolean {
-  return !hardware?.gpu || /nvidia|geforce|rtx|gtx/i.test(hardware.gpu)
+  return Boolean(hardware?.gpu && /nvidia|geforce|rtx|gtx/i.test(hardware.gpu))
 }
 
 function isIntelGpu(): boolean {
@@ -770,12 +770,18 @@ function updateChrome(): void {
   for (const ctrl of document.querySelectorAll<HTMLSelectElement | HTMLInputElement>(
     'select[data-setting], select[data-option], input[data-slider]',
   )) {
-    ctrl.disabled = gameBusy
+    if (ctrl.dataset.intrinsicDisabled === undefined && ctrl.disabled) {
+      ctrl.dataset.intrinsicDisabled = 'true'
+    }
+    ctrl.disabled = gameBusy || ctrl.dataset.intrinsicDisabled === 'true'
   }
   for (const btn of document.querySelectorAll<HTMLButtonElement>(
-    '[data-seg-kind], [data-action="apply-best-preset"], [data-action="reset-tab"], [data-action="reload-settings"], [data-action="setup-fix"], [data-action="setup-apply-all"], [data-action="setup-recheck"], [data-action="saves-import"], [data-action="saves-browse"], [data-action="check-update"], [data-action="install-update"], [data-browse], [data-clear-path]',
+    '[data-seg-kind], [data-action="apply-best-preset"], [data-action="reset-tab"], [data-action="reload-settings"], [data-action="setup-fix"], [data-action="setup-apply-all"], [data-action="setup-recheck"], [data-action="saves-import"], [data-action="saves-browse"], [data-action="check-update"], [data-action="install-update"], [data-pick], [data-clear-path]',
   )) {
-    btn.disabled = gameBusy
+    if (btn.dataset.intrinsicDisabled === undefined && btn.disabled) {
+      btn.dataset.intrinsicDisabled = 'true'
+    }
+    btn.disabled = gameBusy || btn.dataset.intrinsicDisabled === 'true'
   }
 }
 
@@ -1353,7 +1359,7 @@ function renderTitleSettingRow(def: Definition): string {
       </div>
       <div class="${cellClass}">
         <button type="button" class="btn sm icon-only ghost revert-btn"
-          data-revert-kind="${isRes ? 'option' : 'setting'}" data-revert-key="${esc(def.key)}"
+          data-revert-kind="setting" data-revert-key="${esc(def.key)}"
           title="Reset ${esc(t(def.label))}" aria-label="Reset ${esc(t(def.label))}"${dim.disabled ? ' disabled' : ''}>${icons.revert}</button>
         ${controlHtml}
       </div>
@@ -2089,7 +2095,7 @@ function wireConsoleScroll(): void {
  * ============================================================================ */
 
 async function refreshReady(): Promise<void> {
-  const allKeys: (keyof Paths)[] = ['gameDir', 'larpExe', 'dataDir', 'cacheDir', 'bindings', 'shaderReplace']
+  const allKeys: (keyof Paths)[] = ['gameDir', 'larpExe', 'dataDir', 'cacheDir', 'bindings', 'shaderReplace', 'modsDir']
   const requiredKeys: (keyof Paths)[] = ['gameDir', 'larpExe', 'dataDir', 'cacheDir']
   const snapshot = allKeys.map(k => config.paths[k])
 
@@ -2106,7 +2112,7 @@ async function refreshReady(): Promise<void> {
     const res = results[i]
     if (res.status === 'fulfilled') {
       if (field.optional && !raw) {
-        pathStates[key] = { state: 'optional', detail: key === 'shaderReplace' ? 'Auto' : 'Optional' }
+        pathStates[key] = { state: 'optional', detail: key === 'shaderReplace' || key === 'modsDir' ? 'Auto' : 'Optional' }
       } else {
         pathStates[key] = { state: 'ok', detail: field.optional ? 'Active' : 'Ready' }
       }
@@ -3300,7 +3306,9 @@ function wireEvents(): void {
   })
 
   window.setInterval(() => {
-    if (!document.hidden && (tab === 'Settings' || tab === 'Play')) {
+    // Only poll settings.ini while the game is actively running (so F10 edits sync);
+    // outside gameplay, window focus + Reload INI cover external edits with zero idle disk I/O.
+    if (!document.hidden && process?.active && process.kind === 'play' && (tab === 'Settings' || tab === 'Play')) {
       void refreshSettings()
     }
   }, 2500)
@@ -3492,9 +3500,14 @@ async function main(): Promise<void> {
   renderPane()
   void syncWindowMaxState()
   void applyUiScale()
+  let resizeTimer: number | null = null
   window.addEventListener('resize', () => {
-    void syncWindowMaxState()
-    void applyUiScale()
+    if (resizeTimer !== null) window.clearTimeout(resizeTimer)
+    resizeTimer = window.setTimeout(() => {
+      resizeTimer = null
+      void syncWindowMaxState()
+      void applyUiScale()
+    }, 100)
   })
 
   if (boot.notice) {

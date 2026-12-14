@@ -62,38 +62,8 @@ fn max_anisotropy() -> u32 {
     cap
 }
 
-enum MipBias {
-    Auto,
-    AutoSoft,
-    Offset(f32),
-    Off,
-}
-
-fn mip_bias_offset() -> f32 {
-    static MODE: OnceLock<MipBias> = OnceLock::new();
-    let mode = MODE.get_or_init(|| {
-        let value = std::env::var("LARP_MIP_BIAS").unwrap_or_default();
-        match value.trim().to_ascii_lowercase().as_str() {
-            "" | "auto" => MipBias::Auto,
-            "auto-soft" => MipBias::AutoSoft,
-            "off" => MipBias::Off,
-            value => match value.parse::<f32>() {
-                Ok(offset) if offset.is_finite() => MipBias::Offset(offset),
-                _ => {
-                    tracing::warn!(value, "sampler: invalid LARP_MIP_BIAS, using auto");
-                    MipBias::Auto
-                }
-            },
-        }
-    });
-    let Some(ratio) = crate::dlss::render_ratio() else { return 0.0 };
-    match mode {
-        MipBias::Auto => ratio.log2() - 1.0,
-        MipBias::AutoSoft => ratio.log2(),
-        MipBias::Offset(offset) => *offset,
-        MipBias::Off => 0.0,
-    }
-}
+// Mip LOD bias is owned exclusively by `crate::mip_bias` (`console_desc`),
+// so `sampler::console` leaves `MipLODBias` untouched (offset = 0.0).
 
 /// The fields both forms share.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -192,7 +162,7 @@ pub(crate) fn console(words: &[u32; 27]) -> D3D12_SAMPLER_DESC {
         compare: words[16],
         border: [f(17), f(18), f(19), f(20)],
     }
-    .host(mip_bias_offset, max_anisotropy())
+    .host(|| 0.0, max_anisotropy())
 }
 
 #[cfg(test)]

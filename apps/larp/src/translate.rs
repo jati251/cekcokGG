@@ -1095,19 +1095,19 @@ mod tests {
     #[test]
     fn workers_making_pipelines_are_bounded_by_commit_headroom() {
         // Translation alone: every logical processor, or as asked.
-        assert_eq!(worker_threads(None, 32, false, |_| 1), 32);
-        assert_eq!(worker_threads(Some(5), 32, false, |_| 1), 5);
+        assert_eq!(worker_threads(None, 32, false, false, |_| 1), 32);
+        assert_eq!(worker_threads(Some(5), 32, false, false, |_| 1), 5);
         // With pipelines: the runtime's worker count at most, then the
         // commit headroom's slots.
-        assert_eq!(worker_threads(None, 32, true, |n| n), 24);
-        assert_eq!(worker_threads(None, 8, true, |n| n), 6);
-        assert_eq!(worker_threads(None, 32, true, |n| n.min(3)), 3);
-        assert_eq!(worker_threads(Some(64), 32, true, |n| n.min(4)), 4);
+        assert_eq!(worker_threads(None, 32, true, false, |n| n), 24);
+        assert_eq!(worker_threads(None, 8, true, false, |n| n), 6);
+        assert_eq!(worker_threads(None, 32, true, false, |n| n.min(3)), 3);
+        assert_eq!(worker_threads(Some(64), 32, true, false, |n| n.min(4)), 4);
         // An explicit --jobs is held to the runtime's 24 workers at most too.
-        assert_eq!(worker_threads(Some(64), 32, true, |n| n), 24);
-        assert_eq!(worker_threads(Some(3), 32, true, |n| n), 3);
-        assert_eq!(worker_threads(Some(0), 32, true, |_| 0), 1);
-        assert_eq!(worker_threads(None, 1, false, |n| n), 1);
+        assert_eq!(worker_threads(Some(64), 32, true, false, |n| n), 24);
+        assert_eq!(worker_threads(Some(3), 32, true, false, |n| n), 3);
+        assert_eq!(worker_threads(Some(0), 32, true, false, |_| 0), 1);
+        assert_eq!(worker_threads(None, 1, false, false, |n| n), 1);
     }
 
     #[test]

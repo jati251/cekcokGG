@@ -208,6 +208,10 @@ pub fn run(opts: RunOptions<'_>) -> Result<()> {
     crate::hooks::speech(&hash, image.base());
     crate::hooks::video_planes(&hash, image.base());
     crate::heap_events::heap_events(&hash, image.base());
+    // Start built-in VI-Ultrawide after `settings::load()` and all core hooks/capacities
+    // have finished patching `.text`/`.data` so 16:10 resolutions in `settings.ini` are
+    // honored and `ultrawide-patcher` never races with core hooks.
+    crate::mods::start_ultrawide(exe.parent());
     let late = LateDlls {
         host: resolver.host.clone(),
         title_dir: title_dir.to_owned(),
@@ -225,6 +229,7 @@ pub fn run(opts: RunOptions<'_>) -> Result<()> {
         .join()
         .map_err(|_| anyhow::anyhow!("title main thread panicked"))??;
     println!("title exited with {code}");
+    larp_gpu::pipeline::save_pipeline_cache();
     Ok(())
 }
 
@@ -696,6 +701,14 @@ fn resolve_console(
     if let Some(c) = cli_console {
         return match c {
             Console::Low => larp_hle::console::Console::Low,
+            Console::Handheld => {
+                larp_hle::console::enable_handheld();
+                larp_hle::console::Console::Low
+            }
+            Console::Pascal4Gb => {
+                larp_hle::console::enable_pascal_4gb();
+                larp_hle::console::Console::Low
+            }
             Console::XboxS => larp_hle::console::Console::XboxS,
             Console::XboxX => larp_hle::console::Console::XboxX,
         };

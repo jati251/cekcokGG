@@ -35,6 +35,8 @@ const ARENA_PIECE_MOST: u64 = 4 << 20;
 /// Maximum number of idle spare arenas retained per [`Staging`] after each sweep (#1403).
 const MAX_IDLE_ARENAS: usize = 4;
 const IDLE_MS: u64 = 5_000;
+/// Dormant `current` arenas are released after 30 s of complete inactivity (reclaims 16 MiB/shard).
+const CURRENT_IDLE_MS: u64 = 30_000;
 
 /// Upload memory cut for one upload: the CPU writes the piece, and the
 /// copy of the submission that takes it reads it.
@@ -103,6 +105,13 @@ impl<B> Staging<B> {
         let mut released = Vec::new();
         for (i, slot) in self.arenas.iter_mut().enumerate() {
             if Some(i) == self.current {
+                if let Some(arena) = slot.as_mut()
+                    && arena.usage.reusable(finished)
+                    && now.saturating_sub(*arena.usage.idle_since.get_or_insert(now)) >= CURRENT_IDLE_MS
+                {
+                    released.push(slot.take().unwrap().buffer);
+                    self.current = None;
+                }
                 continue;
             }
             let Some(arena) = slot.as_mut() else {

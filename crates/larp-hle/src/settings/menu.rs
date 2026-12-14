@@ -858,7 +858,7 @@ fn show_controls(s: &State) {
             _ => Tone::Now,
         };
         let mut spans = Vec::with_capacity(3);
-        spans.push(span(LABEL_AT, clip_cell(&label, LABEL_MAX), label_tone));
+        spans.push(span(LABEL_AT, clip_cell(label, LABEL_MAX), label_tone));
         if selected && s.menu.rebind.is_some() {
             spans.push(span(VALUE_AT, "[ Press key... ]", Tone::Later));
             spans.push(span(WHEN_AT, "listening", Tone::Later));

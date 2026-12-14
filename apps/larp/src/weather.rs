@@ -574,16 +574,13 @@ extern "system" fn hook_find_weather_in_season(type_idx: i32, out_day_off: *mut 
             let sets = get::<*const SetEntry>(t.g(g.weather_sets_ptr));
             let num_days = i32::from((*(*sets.add(ci)).cycles.add(si)).count);
             if num_days > 0 {
-                let mut day_off = *out_day_off;
-                while day_off < 0 {
-                    day_off += num_days;
-                }
+                let mut day_off = out_day_off.read_unaligned().rem_euclid(num_days);
                 let clk = get::<DateTime>(t.g(g.clock));
                 let raw_days = t.days_since_year(&clk, 1970);
-                if raw_days + day_off <= 0 && *out_time_off < 0.0 {
+                if raw_days + day_off <= 0 && out_time_off.read_unaligned() < 0.0 {
                     day_off += num_days;
                 }
-                *out_day_off = day_off;
+                out_day_off.write_unaligned(day_off);
             }
         }
     }
@@ -977,6 +974,7 @@ extern "system" fn hook_update_dynamic() {
         if !clock_is_valid(&clk) {
             return;
         }
+        IS_NIGHT.store(is_night_hour(clk.hour), Ordering::Relaxed);
 
         // Prime the runtime `DayPattern` map once tables are populated.
         let _ = ensure_season_map(t);

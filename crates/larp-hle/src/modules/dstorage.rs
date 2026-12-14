@@ -594,14 +594,15 @@ const MAX_DSTORAGE_WORKERS: usize = 16;
 
 /// The default worker count: [`dstorage_workers_for`], capped by the active
 /// low-memory console profile (`handheld` / `pascal-4gb` -> 2, `ultra-light` -> 4).
-fn default_workers_for_profile(
+fn default_workers_for_profile_and_bg(
     ram_gib: Option<u64>,
     parallelism: usize,
+    bg_cores: usize,
     handheld: bool,
     pascal_4gb: bool,
     ultra_light: bool,
 ) -> usize {
-    let mut workers = streaming_workers(dstorage_workers_for(ram_gib, parallelism), parallelism, 0);
+    let mut workers = streaming_workers(dstorage_workers_for(ram_gib, parallelism), parallelism, bg_cores);
     if handheld {
         workers = workers.min(HANDHELD_WORKERS);
     }
@@ -614,6 +615,17 @@ fn default_workers_for_profile(
     workers.max(MIN_DSTORAGE_WORKERS)
 }
 
+#[cfg(test)]
+fn default_workers_for_profile(
+    ram_gib: Option<u64>,
+    parallelism: usize,
+    handheld: bool,
+    pascal_4gb: bool,
+    ultra_light: bool,
+) -> usize {
+    default_workers_for_profile_and_bg(ram_gib, parallelism, 0, handheld, pascal_4gb, ultra_light)
+}
+
 /// The default worker count: [`dstorage_workers_for`], capped at
 /// [`HANDHELD_WORKERS`] on the handheld profile.
 #[cfg(test)]
@@ -624,10 +636,11 @@ fn default_workers(ram_gib: Option<u64>, parallelism: usize, handheld: bool) -> 
 /// Pure resolver for `LARP_DSTORAGE_WORKERS`: explicit `<1..=16>` always wins
 /// (values above 16 clamp to 16); `0`, negative, empty, or malformed values
 /// fall back cleanly to the profile default.
-fn parse_dstorage_workers(
+fn parse_dstorage_workers_with_bg(
     env_val: Option<&str>,
     ram_gib: Option<u64>,
     parallelism: usize,
+    bg_cores: usize,
     handheld: bool,
     pascal_4gb: bool,
     ultra_light: bool,
@@ -638,7 +651,26 @@ fn parse_dstorage_workers(
     {
         return n.min(MAX_DSTORAGE_WORKERS);
     }
-    default_workers_for_profile(ram_gib, parallelism, handheld, pascal_4gb, ultra_light)
+    default_workers_for_profile_and_bg(
+        ram_gib,
+        parallelism,
+        bg_cores,
+        handheld,
+        pascal_4gb,
+        ultra_light,
+    )
+}
+
+#[cfg(test)]
+fn parse_dstorage_workers(
+    env_val: Option<&str>,
+    ram_gib: Option<u64>,
+    parallelism: usize,
+    handheld: bool,
+    pascal_4gb: bool,
+    ultra_light: bool,
+) -> usize {
+    parse_dstorage_workers_with_bg(env_val, ram_gib, parallelism, 0, handheld, pascal_4gb, ultra_light)
 }
 
 /// Cached worker count for the process (`LARP_DSTORAGE_WORKERS` / profile default).
@@ -649,10 +681,12 @@ fn configured_workers() -> usize {
             .or_else(|_| std::env::var("DARNER_DSTORAGE_WORKERS"))
             .ok();
         let parallelism = std::thread::available_parallelism().map_or(4, |n| n.get());
-        parse_dstorage_workers(
+        let bg_cores = crate::modules::placement::background_core_count();
+        parse_dstorage_workers_with_bg(
             env_val.as_deref(),
             total_ram_gib(),
             parallelism,
+            bg_cores,
             larp_gpu::console::is_handheld(),
             larp_gpu::console::is_pascal_4gb(),
             larp_gpu::console::is_ultra_light(),

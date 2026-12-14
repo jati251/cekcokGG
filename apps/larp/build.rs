@@ -63,6 +63,31 @@ fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
+/// Scans `#include "..."` directives in `path` and returns the newest mtime
+/// among `path` itself and any directly included sibling `.hlsl` files so
+/// wrapper shaders (e.g. `c4c1*`/`c4c2*`) rebuild when their base `.hlsl` changes.
+fn source_modified(path: &Path) -> Option<SystemTime> {
+    let mut latest = modified(path);
+    let Some(dir) = path.parent() else {
+        return latest;
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return latest;
+    };
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("#include") {
+            let rest = rest.trim_start();
+            if let Some(inner) = rest.strip_prefix('"').and_then(|s| s.split('"').next())
+                && inner.ends_with(".hlsl")
+            {
+                latest = latest.max(modified(&dir.join(inner)));
+            }
+        }
+    }
+    latest
+}
+
 /// The newest include under `dir`, by modification time.
 fn newest_include(dir: &Path, newest: &mut Option<SystemTime>) {
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -145,7 +170,11 @@ fn replacements() {
             failed.push(format!("{}: not named <16 hex digits>.<compute|pixel|vertex|mesh>.{kind}", path.display()));
             continue;
         };
-        let from = modified(path);
+        let from = if kind == "hlsl" {
+            source_modified(path)
+        } else {
+            modified(path)
+        };
         if kind != "hlsl" {
             let to = out.join(format!("{name}.{kind}"));
             if modified(&to) < from

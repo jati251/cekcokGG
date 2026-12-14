@@ -1019,8 +1019,10 @@ fn dedup_globals_with(kept: &mut Vec<Global>, merge_enabled: bool) {
                         break;
                     }
                 } else if prev.access == g.access && prev.sync[0] == g.sync[0] {
+                    let s1 = prev.sync[1] | g.sync[1];
+                    let s1 = if s1 & SYNC_ALL != 0 { SYNC_ALL } else { s1 };
                     let candidate = Global {
-                        sync: [prev.sync[0], prev.sync[1] | g.sync[1]],
+                        sync: [prev.sync[0], s1],
                         access: prev.access,
                     };
                     if candidate.global_takes() {
@@ -1029,8 +1031,10 @@ fn dedup_globals_with(kept: &mut Vec<Global>, merge_enabled: bool) {
                         break;
                     }
                 } else if prev.access == g.access && prev.sync[1] == g.sync[1] {
+                    let s0 = prev.sync[0] | g.sync[0];
+                    let s0 = if s0 & SYNC_ALL != 0 { SYNC_ALL } else { s0 };
                     let candidate = Global {
-                        sync: [prev.sync[0] | g.sync[0], prev.sync[1]],
+                        sync: [s0, prev.sync[1]],
                         access: prev.access,
                     };
                     if candidate.global_takes() {
@@ -1069,8 +1073,10 @@ fn dedup_globals_with(kept: &mut Vec<Global>, merge_enabled: bool) {
         return;
     }
     if kept.contains(&FULL) {
+        let splits: Vec<Global> = kept.iter().copied().filter(|&g| has_split(g)).collect();
         kept.clear();
         kept.push(FULL);
+        kept.extend(splits);
         return;
     }
     let mut write = 0;
@@ -1394,9 +1400,21 @@ pub(crate) fn wait(list: &HostList, wait: Wait) {
 /// Sanitizes an enhanced-barrier `D3D12_BARRIER_SYNC` mask for a
 /// `D3D12_COMMAND_LIST_TYPE_COMPUTE` command list (`LARP_ASYNC_COMPUTE=1`).
 fn compute_sync(sync: u32) -> u32 {
-    // Valid on COMPUTE: ALL, COMPUTE_SHADING, COPY, EXECUTE_INDIRECT,
-    // BUILD/COPY/EMIT_POSTBUILD_INFO RTAS, CLEAR_UAV, SPLIT.
-    const VALID: u32 = 0x1 | 0x80 | 0x200 | 0x800 | 0x80_0000 | 0x100_0000 | 0x200_0000 | 0x400_0000 | 0x8000_0000;
+    // Valid on COMPUTE: ALL(0x1), COMPUTE_SHADING(0x80), COPY(0x200),
+    // EXECUTE_INDIRECT(0x800), EMIT_RTAS_POSTBUILD_INFO(0x4000),
+    // CLEAR_UAV(0x8000), BUILD_RTAS(0x80_0000), COPY_RTAS(0x100_0000),
+    // EMIT_RTAS_POSTBUILD_INFO_ALT(0x200_0000), SPLIT(0x8000_0000).
+    const VALID: u32 = 0x1
+        | 0x80
+        | 0x200
+        | 0x800
+        | 0x4000
+        | 0x8000
+        | 0x80_0000
+        | 0x100_0000
+        | 0x200_0000
+        | 0x400_0000
+        | 0x8000_0000;
     if sync == SYNC_NONE || sync == SYNC_ALL {
         return sync;
     }
@@ -1420,8 +1438,8 @@ fn compute_global_side(sync: u32, access: u32) -> (u32, u32) {
     }
     // Valid on COMPUTE global barriers: COMMON(0), CONSTANT_BUFFER(0x2), UAV(0x10),
     // SRV(0x80), INDIRECT_ARGUMENT(0x200), COPY_DEST(0x400), COPY_SOURCE(0x800),
-    // RTAS_READ(0x100000), RTAS_WRITE(0x200000).
-    const VALID: u32 = 0x2 | 0x10 | 0x80 | 0x200 | 0x400 | 0x800 | 0x10_0000 | 0x20_0000;
+    // RTAS_READ(0x4000), RTAS_WRITE(0x8000).
+    const VALID: u32 = 0x2 | 0x10 | 0x80 | 0x200 | 0x400 | 0x800 | 0x4000 | 0x8000;
     if access == ACCESS_COMMON {
         return (sync, ACCESS_COMMON);
     }
@@ -1447,9 +1465,9 @@ fn compute_layout(layout: u32) -> u32 {
         | LAYOUT_COPY_SOURCE
         | LAYOUT_COPY_DEST
         | 24..=29 => layout,
-        // DIRECT_QUEUE_* (16..=21) -> COMPUTE_QUEUE_* (24..=29)
-        16..=21 => layout + 8,
-        // Graphics-only layouts (RENDER_TARGET, DEPTH_STENCIL_*, RESOLVE_*, etc.)
+        // DIRECT_QUEUE_* (18..=23) -> COMPUTE_QUEUE_* (24..=29)
+        18..=23 => layout + 6,
+        // Graphics-only / video layouts (RENDER_TARGET, DEPTH_STENCIL_*, RESOLVE_*, VIDEO_*, etc.)
         _ => LAYOUT_COMMON,
     }
 }
@@ -1466,14 +1484,17 @@ fn compute_texture_side(sync: u32, access: u32, layout: u32) -> (u32, u32, u32) 
     if sync == SYNC_NONE || access == ACCESS_NO_ACCESS {
         return (sync, ACCESS_NO_ACCESS, layout);
     }
-    // Valid compute-queue texture accesses per layout.
+    // Valid compute-queue texture accesses per layout:
+    // 24 = COMPUTE_QUEUE_COMMON, 25 = COMPUTE_QUEUE_GENERIC_READ,
+    // 26 = COMPUTE_QUEUE_UNORDERED_ACCESS, 27 = COMPUTE_QUEUE_SHADER_RESOURCE,
+    // 28 = COMPUTE_QUEUE_COPY_SOURCE, 29 = COMPUTE_QUEUE_COPY_DEST.
     let layout_mask = match layout {
         LAYOUT_COMMON | 24 => ACCESS_UNORDERED_ACCESS | ACCESS_SHADER_RESOURCE | ACCESS_COPY_DEST | ACCESS_COPY_SOURCE,
-        LAYOUT_GENERIC_READ | 27 => ACCESS_SHADER_RESOURCE | ACCESS_COPY_SOURCE,
-        LAYOUT_UNORDERED_ACCESS | 29 => ACCESS_UNORDERED_ACCESS,
-        LAYOUT_SHADER_RESOURCE | 28 => ACCESS_SHADER_RESOURCE,
-        LAYOUT_COPY_SOURCE | 25 => ACCESS_COPY_SOURCE,
-        LAYOUT_COPY_DEST | 26 => ACCESS_COPY_DEST,
+        LAYOUT_GENERIC_READ | 25 => ACCESS_SHADER_RESOURCE | ACCESS_COPY_SOURCE,
+        LAYOUT_UNORDERED_ACCESS | 26 => ACCESS_UNORDERED_ACCESS,
+        LAYOUT_SHADER_RESOURCE | 27 => ACCESS_SHADER_RESOURCE,
+        LAYOUT_COPY_SOURCE | 28 => ACCESS_COPY_SOURCE,
+        LAYOUT_COPY_DEST | 29 => ACCESS_COPY_DEST,
         _ => 0,
     };
     let is_common_layout = matches!(layout, LAYOUT_COMMON | 24);
@@ -2594,7 +2615,7 @@ mod copy_source_layout_tests {
         assert_eq!(u.sync, [SYNC_NONE, SYNC_COMPUTE_SHADING]);
         assert_eq!(u.access, [ACCESS_NO_ACCESS, ACCESS_UNORDERED_ACCESS]);
 
-        // DIRECT_QUEUE_GENERIC_READ (19) maps to COMPUTE_QUEUE_GENERIC_READ (27) and
+        // DIRECT_QUEUE_GENERIC_READ (19) maps to COMPUTE_QUEUE_GENERIC_READ (25) and
         // strips graphics-only access bits while keeping SHADER_RESOURCE.
         let d = sanitize_compute_texture(&Texture {
             sync: [0x10, SYNC_COPY],
@@ -2606,7 +2627,7 @@ mod copy_source_layout_tests {
         });
         assert_eq!(d.sync, [SYNC_COMPUTE_SHADING, SYNC_COPY]);
         assert_eq!(d.access, [ACCESS_SHADER_RESOURCE, ACCESS_COPY_DEST]);
-        assert_eq!(d.layout, [27, LAYOUT_COPY_DEST]);
+        assert_eq!(d.layout, [25, LAYOUT_COPY_DEST]);
     }
 
     #[test]
