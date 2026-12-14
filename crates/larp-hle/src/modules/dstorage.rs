@@ -486,6 +486,10 @@ struct Lanes {
     clock: [u64; 4],
     now: u64,
     lane_now: [u64; 4],
+    primary_workers: usize,
+    busy_primaries: usize,
+    /// No backlog probes when no burst worker started.
+    burst_threshold: Option<usize>,
 }
 
 /// A queue's requests in the scheduler.
@@ -517,6 +521,7 @@ unsafe impl Send for Lane {}
 struct Job {
     lane: u64,
     seq: u64,
+    burst: bool,
     request: QueuedRequest,
     /// Its destination ([`Command::Read`]), taken when it has run.
     into: Option<Destination>,
@@ -703,6 +708,34 @@ fn configured_workers() -> usize {
     })
 }
 
+/// Low-priority overflow workers on smaller non-hybrid CPUs (<=12 threads,
+/// e.g. 6C/12T) where `streaming_workers` caps primary workers to 2. They stay
+/// asleep during light streaming and wake at `BELOW_NORMAL` priority during
+/// cold-driving bursts or when High/Realtime lanes wait behind busy primaries.
+fn burst_workers_for(base: usize, primary: usize, ecores: usize) -> usize {
+    if ecores >= 4 {
+        0
+    } else {
+        base.saturating_sub(primary).min(2)
+    }
+}
+
+/// Spend the available spawn attempts on primaries first. A failed attempt
+/// must never leave a surviving worker gated on burst demand or priority.
+fn spawn_workers(
+    primary: usize,
+    burst: usize,
+    mut spawn: impl FnMut(usize, bool) -> bool,
+) -> Option<(usize, usize)> {
+    let mut started = 0;
+    for i in 0..primary + burst {
+        if spawn(i, started >= primary) {
+            started += 1;
+        }
+    }
+    (started != 0).then_some((started.min(primary), started.saturating_sub(primary)))
+}
+
 /// The scheduler, with its workers started on first use; `None` if not
 /// even one worker could start.
 fn scheduler() -> Option<&'static Scheduler> {
@@ -723,6 +756,9 @@ fn scheduler() -> Option<&'static Scheduler> {
                     clock: [0; 4],
                     now: 0,
                     lane_now: [0; 4],
+                    primary_workers: 0,
+                    busy_primaries: 0,
+                    burst_threshold: None,
                 }),
                 in_flight_reads: AtomicUsize::new(0),
                 work: Condvar::new(),
@@ -732,19 +768,35 @@ fn scheduler() -> Option<&'static Scheduler> {
         .as_ref()?;
     STARTED.call_once(|| {
         let workers = configured_workers();
-        let started = (0..workers)
-            .filter(|i| {
-                std::thread::Builder::new()
-                    .name(format!("dstorage {i}"))
-                    .spawn(|| {
-                        crate::modules::placement::background_thread();
-                        work(scheduler);
-                    })
-                    .is_ok()
-            })
-            .count();
+        let explicit = std::env::var("LARP_DSTORAGE_WORKERS")
+            .ok()
+            .and_then(|n| n.trim().parse::<usize>().ok());
+        let burst = if explicit.is_some() || larp_gpu::console::is_handheld() || larp_gpu::console::is_pascal_4gb() {
+            0
+        } else {
+            let parallelism = std::thread::available_parallelism().map_or(8, |n| n.get());
+            let ecores = crate::modules::placement::background_core_count();
+            let base = dstorage_workers_for(total_ram_gib(), parallelism);
+            burst_workers_for(base, workers, ecores)
+        };
+        let spawned = spawn_workers(workers, burst, |i, helper| {
+            let name = if helper { format!("dstorage burst {i}") } else { format!("dstorage {i}") };
+            std::thread::Builder::new()
+                .name(name)
+                .spawn(move || {
+                    crate::modules::placement::background_thread();
+                    work(scheduler, helper);
+                })
+                .is_ok()
+        });
+        let (started, burst_started) = spawned.unwrap_or((0, 0));
+        if started > 0 {
+            let mut lanes = scheduler.lock();
+            lanes.primary_workers = started;
+            lanes.burst_threshold = (burst_started > 0).then_some((started * 2).max(4));
+        }
         WORKERS_STARTED.store(started > 0, Ordering::Release);
-        tracing::info!(workers = started, "dstorage: workers");
+        tracing::info!(workers = started, requested = workers, burst = burst_started, "dstorage: workers");
         #[cfg(feature = "diagnostics")]
         larp_gpu::on_report(stats::report);
     });
@@ -777,21 +829,28 @@ fn depth_now() -> (usize, usize) {
 }
 
 /// A worker: runs the next read of the most deserving queue.
-fn work(scheduler: &'static Scheduler) {
+/// `burst` workers run at below-normal priority and only wake under backlog or
+/// high-priority contention so light streaming keeps primary-only CPU usage.
+fn work(scheduler: &'static Scheduler, burst: bool) {
     #[cfg(windows)]
-    // SAFETY: pseudo-handle is valid for the current thread; keep decompression at NORMAL
-    // so Windows never starves world/map streaming behind game threads on 6C/12T CPUs (#185),
-    // while audio workers stay protected at HIGHEST / TIME_CRITICAL.
+    // SAFETY: pseudo-handle is valid for the current thread; keep primary decompression
+    // at NORMAL so Windows never starves world/map streaming behind game threads on 6C/12T
+    // CPUs (#185), while overflow burst workers stay at BELOW_NORMAL.
     unsafe {
+        let prio = if burst {
+            windows_sys::Win32::System::Threading::THREAD_PRIORITY_BELOW_NORMAL
+        } else {
+            windows_sys::Win32::System::Threading::THREAD_PRIORITY_NORMAL
+        };
         windows_sys::Win32::System::Threading::SetThreadPriority(
             windows_sys::Win32::System::Threading::GetCurrentThread(),
-            windows_sys::Win32::System::Threading::THREAD_PRIORITY_NORMAL,
+            prio,
         );
     }
     let mut lanes = scheduler.lock();
     let mut scratch_used = false;
     loop {
-        let Some(mut job) = lanes.start() else {
+        let Some(mut job) = lanes.start_for(burst, &scheduler.work) else {
             if scratch_used {
                 drop(lanes);
                 trim_idle_scratch();
@@ -846,7 +905,42 @@ impl Lanes {
     /// smaller front requests from other lanes to bypass, then pauses bypasses
     /// until in-flight staging drains enough for the blocked winner (or
     /// `staged == 0` for oversized requests).
+    /// Burst workers only admit work when queued reads build up past the burst
+    /// threshold or a High/Realtime lane (`class >= 2`) is waiting while the
+    /// primary workers are occupied. Declining due to low load must not mark
+    /// staging as starved or count a refusal.
+    fn start_for(&mut self, burst: bool, work: &Condvar) -> Option<Job> {
+        if burst && !self.burst_needed() {
+            return None;
+        }
+        let job = self.start_read(burst)?;
+        if !burst {
+            self.busy_primaries += 1;
+            if self.busy_primaries == self.primary_workers && self.burst_needed() {
+                work.notify_all();
+            }
+        }
+        Some(job)
+    }
+
+    fn burst_needed(&self) -> bool {
+        let Some(threshold) = self.burst_threshold else {
+            return false;
+        };
+        let busy = self.busy_primaries >= self.primary_workers;
+        let mut waiting = 0;
+        self.lanes.values().any(|lane| {
+            waiting += lane.reads.len();
+            waiting >= threshold || (busy && lane.class >= 2 && !lane.reads.is_empty())
+        })
+    }
+
+    #[cfg(test)]
     fn start(&mut self) -> Option<Job> {
+        self.start_read(false)
+    }
+
+    fn start_read(&mut self, burst: bool) -> Option<Job> {
         if let Some(blocked) = self.blocked {
             let still_front = self
                 .lanes
@@ -927,6 +1021,7 @@ impl Lanes {
         Some(Job {
             lane: id,
             seq,
+            burst,
             request,
             into,
             staging,
@@ -939,6 +1034,9 @@ impl Lanes {
     }
 
     fn finish(&mut self, job: &Job, result: Result<(), HRESULT>) {
+        if !job.burst {
+            self.busy_primaries = self.busy_primaries.saturating_sub(1);
+        }
         self.staged -= job.staging;
         if let Some(lane) = self.lanes.get_mut(&job.lane) {
             lane.running.remove(&job.seq);
@@ -1988,6 +2086,9 @@ mod queue_tests {
             clock: [0; 4],
             now: 0,
             lane_now: [0; 4],
+            primary_workers: 2,
+            busy_primaries: 0,
+            burst_threshold: Some(4),
         }
     }
 

@@ -65,6 +65,8 @@ const MOST: u64 = 32 << 20;
 const STEP: u64 = 64 << 10;
 /// Let buffers made every frame keep reusing the spare under pressure.
 const SPARE_IDLE_MS: u64 = 5_000;
+/// VGLALALA's vodka-rdna 9cd83d07: one sweep interval past the budget.
+const OVER_BUDGET_IDLE_MS: u64 = 1_000;
 
 /// A heap's size for [`Kind::CardTilesFixed`]. Port of the standalone
 /// fixed-heap sizing of LarpCity PR #5692 (commit `15e0c686`), without the
@@ -625,22 +627,36 @@ fn release(kind: Kind, released: Option<Heap>) {
     }
 }
 
+fn spare_idle_for(empty_since: Option<u64>, now: u64, idle_ms: u64) -> bool {
+    empty_since.is_some_and(|since| now.saturating_sub(since) >= idle_ms)
+}
+
+#[cfg(test)]
 fn spare_idle(empty_since: Option<u64>, now: u64) -> bool {
-    empty_since.is_some_and(|since| now.saturating_sub(since) >= SPARE_IDLE_MS)
+    spare_idle_for(empty_since, now, SPARE_IDLE_MS)
+}
+
+fn card_spare_idle_ms(f: crate::cardmem::Figures, tight: bool) -> Option<u64> {
+    if f.over_budget() {
+        Some(OVER_BUDGET_IDLE_MS)
+    } else if tight && f.budget != 0 && f.used >= f.target() {
+        Some(SPARE_IDLE_MS)
+    } else {
+        None
+    }
 }
 
 /// Releases a cold, fully empty DEFAULT heap under local memory pressure.
 /// The pool lock covers the age check and removal, so a racing allocation
 /// either gets the heap and clears its age or searches for another one.
 pub(crate) fn trim_idle_card_spare() {
-    if !crate::cardmem::tight_budget() || !crate::cardmem::figures().is_some_and(|f| f.used >= f.target()) {
-        return;
-    }
+    let Some(f) = crate::cardmem::figures() else { return };
+    let Some(idle_ms) = card_spare_idle_ms(f, crate::cardmem::tight_budget()) else { return };
     let now = crate::host::now_ms();
     let released = {
         let mut pools = pools();
         pools[Kind::Card as usize].heaps.iter_mut()
-            .find(|h| h.as_ref().is_some_and(|h| spare_idle(h.empty_since, now)))
+            .find(|h| h.as_ref().is_some_and(|h| spare_idle_for(h.empty_since, now, idle_ms)))
             .and_then(Option::take)
     };
     release(Kind::Card, released);
