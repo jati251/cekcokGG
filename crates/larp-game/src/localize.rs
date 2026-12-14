@@ -407,8 +407,75 @@ pub fn parse_hash_key(key: &str) -> Option<u32> {
     u32::from_str_radix(hex, 16).ok()
 }
 
-/// Builds the translation tables from the built-in starter dictionary plus any
-/// external `lang/id-ID.json` overlay files (later paths override earlier ones).
+fn insert_dictionary_entry(
+    by_text: &mut HashMap<String, CString>,
+    by_lower: &mut HashMap<String, (CString, CString)>,
+    by_hash: &mut HashMap<u32, CString>,
+    k: String,
+    v: String,
+) -> bool {
+    if k.is_empty() || v.is_empty() {
+        return false;
+    }
+    let Ok(c) = CString::new(v.as_str()) else {
+        return false;
+    };
+    if let Some(hash) = parse_hash_key(&k) {
+        by_hash.insert(hash, c);
+    } else {
+        // Also index plain "Tip: ..." and bare body for "~b~Tip:~b~ ..." entries
+        // in case Scaleform receives pre-formatted text without RAGE ~b~ tags.
+        if let Some(rest_en) = k.strip_prefix("~b~Tip:~b~ ") {
+            let rest_id = v
+                .strip_prefix("~b~Tips:~b~ ")
+                .or_else(|| v.strip_prefix("~b~Tip:~b~ "))
+                .unwrap_or(&v);
+            if let Ok(c_body) = CString::new(rest_id) {
+                insert_lower_fallback(by_lower, rest_en, rest_id, &c_body);
+                by_text.entry(rest_en.to_owned()).or_insert(c_body);
+            }
+            let plain_en = format!("Tip: {rest_en}");
+            let plain_id = format!("Tips: {rest_id}");
+            if let Ok(c_plain) = CString::new(plain_id.as_str()) {
+                insert_lower_fallback(by_lower, &plain_en, &plain_id, &c_plain);
+                by_text.entry(plain_en).or_insert(c_plain);
+            }
+        }
+        insert_lower_fallback(by_lower, &k, &v, &c);
+        by_text.insert(k, c);
+    }
+    true
+}
+
+fn unescape_tsv_field(s: &str) -> String {
+    if !s.contains('\\') {
+        return s.to_owned();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('r') => out.push('\r'),
+                Some('\\') => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Builds the translation tables from the built-in starter dictionary, the embedded
+/// encrypted `id-ID.lpack` (if compiled in), plus any external `lang/id-ID.json`
+/// overlay files (later paths override earlier ones).
 /// Supports both `"English text": "Indonesia"` and `"0x1234ABCD": "Indonesia"` hash keys.
 pub fn build_dictionary(extra_files: &[PathBuf]) -> Dictionary {
     let mut by_text = HashMap::with_capacity(BUILTIN_ID_ID.len() + 256);
@@ -420,6 +487,35 @@ pub fn build_dictionary(extra_files: &[PathBuf]) -> Dictionary {
             by_text.insert(en.to_owned(), c);
         }
     }
+    if !crate::lpack::EMBEDDED_ID_ID.is_empty() {
+        match crate::lpack::unpack_tsv(crate::lpack::EMBEDDED_ID_ID) {
+            Ok(tsv) => {
+                let mut loaded = 0usize;
+                for line in tsv.lines() {
+                    if let Some((k, v)) = line.split_once('\t') {
+                        if insert_dictionary_entry(
+                            &mut by_text,
+                            &mut by_lower,
+                            &mut by_hash,
+                            unescape_tsv_field(k),
+                            unescape_tsv_field(v),
+                        ) {
+                            loaded += 1;
+                        }
+                    }
+                }
+                tracing::info!(
+                    loaded,
+                    total_text = by_text.len(),
+                    total_hash = by_hash.len(),
+                    "localize: loaded embedded encrypted id-ID pack"
+                );
+            }
+            Err(err) => {
+                tracing::warn!(err, "localize: failed to decode embedded id-ID pack");
+            }
+        }
+    }
     for path in extra_files {
         let Ok(text) = std::fs::read_to_string(path) else {
             continue;
@@ -428,34 +524,7 @@ pub fn build_dictionary(extra_files: &[PathBuf]) -> Dictionary {
             Ok(entries) => {
                 let mut loaded = 0usize;
                 for (k, v) in entries {
-                    if k.is_empty() || v.is_empty() {
-                        continue;
-                    }
-                    if let Ok(c) = CString::new(v.as_str()) {
-                        if let Some(hash) = parse_hash_key(&k) {
-                            by_hash.insert(hash, c);
-                        } else {
-                            // Also index plain "Tip: ..." and bare body for "~b~Tip:~b~ ..." entries
-                            // in case Scaleform receives pre-formatted text without RAGE ~b~ tags.
-                            if let Some(rest_en) = k.strip_prefix("~b~Tip:~b~ ") {
-                                let rest_id = v
-                                    .strip_prefix("~b~Tips:~b~ ")
-                                    .or_else(|| v.strip_prefix("~b~Tip:~b~ "))
-                                    .unwrap_or(&v);
-                                if let Ok(c_body) = CString::new(rest_id) {
-                                    insert_lower_fallback(&mut by_lower, rest_en, rest_id, &c_body);
-                                    by_text.entry(rest_en.to_owned()).or_insert(c_body);
-                                }
-                                let plain_en = format!("Tip: {rest_en}");
-                                let plain_id = format!("Tips: {rest_id}");
-                                if let Ok(c_plain) = CString::new(plain_id.as_str()) {
-                                    insert_lower_fallback(&mut by_lower, &plain_en, &plain_id, &c_plain);
-                                    by_text.entry(plain_en).or_insert(c_plain);
-                                }
-                            }
-                            insert_lower_fallback(&mut by_lower, &k, &v, &c);
-                            by_text.insert(k, c);
-                        }
+                    if insert_dictionary_entry(&mut by_text, &mut by_lower, &mut by_hash, k, v) {
                         loaded += 1;
                     }
                 }

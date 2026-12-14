@@ -4,6 +4,7 @@
 
 pub mod hooks;
 pub mod localize;
+pub mod lpack;
 pub mod mips;
 pub mod prompts;
 pub mod settings;

@@ -163,12 +163,6 @@ if (Test-Path -LiteralPath $shaderDir) {
     New-Item -ItemType Directory -Path $destShaders -Force | Out-Null
     Copy-Item -Path (Join-Path $shaderDir '*') -Destination $destShaders -Recurse -Force
 }
-$srcLang = Join-Path $repo 'lang\id-ID'
-if (Test-Path -LiteralPath $srcLang -PathType Container) {
-    $destLang = Join-Path $destRelease 'lang\id-ID'
-    New-Item -ItemType Directory -Path $destLang -Force | Out-Null
-    Copy-Item -Path (Join-Path $srcLang '*.json') -Destination $destLang -Force
-}
 foreach ($docFile in @('README.md', 'CHANGELOG.md', 'LICENSE')) {
     $srcDoc = Join-Path $repo $docFile
     if (Test-Path -LiteralPath $srcDoc -PathType Leaf) {

@@ -24,17 +24,6 @@ try {
         }
     }
 
-    $srcLang = Join-Path $repo 'lang\id-ID'
-    if (Test-Path -LiteralPath $srcLang -PathType Container) {
-        foreach ($langBase in @($portableDir, $shortcutDir, (Join-Path $env:LOCALAPPDATA 'cekcokgg\data'))) {
-            if (Test-Path -LiteralPath $langBase -PathType Container) {
-                $destLang = Join-Path $langBase 'lang\id-ID'
-                New-Item -ItemType Directory -Path $destLang -Force | Out-Null
-                Copy-Item -Path (Join-Path $srcLang '*.json') -Destination $destLang -Force
-            }
-        }
-    }
-
     foreach ($docFile in @('README.md', 'CHANGELOG.md', 'LICENSE')) {
         $srcDoc = Join-Path $repo $docFile
         if (Test-Path -LiteralPath $srcDoc -PathType Leaf) {

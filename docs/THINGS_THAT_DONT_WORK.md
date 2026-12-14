@@ -47,6 +47,10 @@
 ---
 
 ## 2. Ray Tracing & BVH Traps
+- **Default `LARP_RT_BEHIND_CULL=1` (Behind-Camera / Tiny-Prop TLAS Culling & Distant `FORCE_OPAQUE` in `rt.rs::INSTANCES`):**
+  - *Symptom:* Severe temporal shadow/GI blotch flickering in interiors even with a completely static camera (large dark blotches morphing/popping across the character's shirt, floor, sofa, walls, and counter every ~0.5 s across all profiles).
+  - *Root cause:* `hooks.rs` feeds `CAMERA_POSE` from all viewports (`0..16`, including reflection/secondary cameras) with `-matrix[2]` (which in Z-up RAGE 9 is `-up`, not forward) and a 4-frame staleness cutoff (`BEHIND_CULL_MAX_STALE_FRAMES`), causing `cull_enabled` / `FORCE_OPAQUE` to flip-flop in `INSTANCES` and starve 360° `ScreenProbes` / `IrradianceCache` bounce rays.
+  - *Status:* **Disabled by default** in `crates/larp-gpu/src/rt.rs` (`behind_cull_enabled()` defaults `false`; opt-in via `LARP_RT_BEHIND_CULL=1`).
 - **Disabling RT (`LARP_RT=off`):**
   - *Symptom:* Empty TLAS causes 100% ray misses → indoor `ScreenProbes` & `IrradianceCache` treat walls/ceilings as open HDR sky → white-out blown-out bloom in interiors.
 - **Disabling Title Denoisers (`LARP_TITLE_DENOISERS=0`):**

@@ -52,6 +52,19 @@ jobs:
           Set-Location launcher
           pnpm install --frozen-lockfile
 
+      - name: Fetch encrypted Indonesian language pack
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path lang -Force | Out-Null
+          $url = "${{ secrets.LANG_LPACK_URL }}"
+          if ([string]::IsNullOrWhiteSpace($url)) {
+            $url = "https://lang.cekcok.my.id/cekcokgg-lang/id-ID.lpack"
+          }
+          Invoke-WebRequest -Uri $url -OutFile "lang/id-ID.lpack" -UseBasicParsing
+          if ((Get-Item "lang/id-ID.lpack").Length -lt 1000000) {
+            throw "Downloaded id-ID.lpack is unexpectedly small"
+          }
+
       - name: Build release package
         shell: pwsh
         run: |

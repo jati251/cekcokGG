@@ -255,15 +255,17 @@ fn resolve_behind_cull(raw: Option<&str>, pc_optimized: bool, handheld: bool) ->
 }
 
 /// Whether conservative behind-camera TLAS prop/foliage pruning is enabled
-/// (`LARP_RT_BEHIND_CULL=auto|1|0`). Default ON for `pc-optimized` and `handheld`.
+/// (`LARP_RT_BEHIND_CULL=auto|1|0`). Default OFF (opt-in via `LARP_RT_BEHIND_CULL=1`):
+/// culling TLAS props / promoting distant `FORCE_OPAQUE` causes 360° interior
+/// ScreenProbes / IrradianceCache GI & shadow blotch flickering on static cameras.
 pub fn behind_cull_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| {
         let raw = std::env::var("LARP_RT_BEHIND_CULL").ok();
         let on = resolve_behind_cull(
             raw.as_deref(),
-            true,
-            crate::console::is_handheld(),
+            false,
+            false,
         );
         if on {
             tracing::info!(

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.4 — Interior RTGI Blotch Fix & Embedded Binary Localization Pack
+
+### Ray Tracing & Visual Stability
+- **Interior RTGI / Shadow Blotch Fix (`crates/larp-gpu/src/rt.rs`, `docs/THINGS_THAT_DONT_WORK.md`):** Disabled `LARP_RT_BEHIND_CULL` by default (`behind_cull_enabled()` now defaults to `false`; opt-in via `LARP_RT_BEHIND_CULL=1`). Live bisecting confirmed that behind-camera/tiny-prop TLAS culling and distant `FORCE_OPAQUE` promotion starved 360° `ScreenProbes` / `IrradianceCache` bounce rays and caused temporal GI/shadow blotch flickering on static cameras across all profiles.
+
+### Localization & Packaging
+- **Binary Localization Pack (`crates/larp-game/src/lpack.rs`, `build.rs`, `localize.rs`):** Switched Indonesian (`id-ID`) localization to the compact `lpack` binary pack format, removing raw `lang/` JSON dictionaries from git tracking and updating `.github/workflows/release.yml` and `scripts/*.ps1`.
+
 ## 0.6.3 — Phone/Gallery/Snapmatic Startup Pipeline Precompile, Handheld/UMA Tuning & Launcher Home Console Drawer
 
 ### Pipeline & Memory Optimizations
