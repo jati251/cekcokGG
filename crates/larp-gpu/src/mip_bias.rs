@@ -26,7 +26,7 @@
 //! or 256 samplers, a second logs the histogram of incoming title biases and
 //! changed/kept counts, after which the enabled path is lock-free.
 
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering::{Relaxed, Release}};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering::{Acquire, Relaxed, Release}};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -175,6 +175,12 @@ pub(crate) fn set_scale(ratio: Option<f32>) {
             BIAS_EPOCH.fetch_add(1, Release);
         }
     }
+}
+
+/// Current mip-bias epoch. Incremented whenever [`set_scale`] changes the
+/// effective quantized offset so cached sampler slots recreate on next bind.
+pub(crate) fn epoch() -> u32 {
+    BIAS_EPOCH.load(Acquire)
 }
 
 fn render_ratio() -> Option<f32> {

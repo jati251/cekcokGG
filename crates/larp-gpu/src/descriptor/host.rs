@@ -52,6 +52,10 @@ pub(crate) struct HostHeap {
     mirror: Option<Box<crate::renderopt::Mirror>>,
     /// Sampler keys published only after the corresponding host slot is made.
     sampler_made: Box<[std::sync::atomic::AtomicU64]>,
+    /// `crate::mip_bias::epoch()` observed when each sampler slot was last made
+    /// (empty for non-sampler view heaps), so cached samplers automatically
+    /// recreate when the upscaler scale activates or changes.
+    sampler_bias_epoch: Box<[std::sync::atomic::AtomicU32]>,
     /// The host resource each slot views, held while the slot does: shaders
     /// index heaps directly, so a slot the title has not rewritten since it
     /// released the resource may still be read, and a freed host resource
@@ -655,6 +659,9 @@ impl HostHeap {
             }).flatten(),
             sampler_made: (0..if sampler { count } else { 0 })
                 .map(|_| std::sync::atomic::AtomicU64::new(0))
+                .collect(),
+            sampler_bias_epoch: (0..if sampler { count } else { 0 })
+                .map(|_| std::sync::atomic::AtomicU32::new(0))
                 .collect(),
             kept: (0..kept_len).map(|_| Mutex::new(None)).collect(),
             // (A view heap's first dynamic slot is the heap view's for good:
@@ -2367,7 +2374,13 @@ impl HostHeap {
             let [tag, i, generation] = super::read_record::<3>(handle);
             if tag == VIEW_TAG {
                 let key = u64::from(generation) << 32 | u64::from(i);
+                let bias_ok = !self.sampler
+                    || self
+                        .sampler_bias_epoch
+                        .get(index as usize)
+                        .is_some_and(|e| e.load(std::sync::atomic::Ordering::Acquire) == crate::mip_bias::epoch());
                 if key != 0
+                    && bias_ok
                     && self.made_ready[index as usize].load(std::sync::atomic::Ordering::Acquire) == key
                     && let Some(view) = view_at(i, generation)
                 {
@@ -2500,7 +2513,13 @@ impl HostHeap {
             }
             return Mirrored::Resolved(None);
         };
-        if !again && made.get() == key {
+        let bias_epoch = if self.sampler { crate::mip_bias::epoch() } else { 0 };
+        let sampler_bias_stale = self.sampler
+            && self
+                .sampler_bias_epoch
+                .get(index as usize)
+                .is_some_and(|e| e.load(std::sync::atomic::Ordering::Relaxed) != bias_epoch);
+        if !again && !sampler_bias_stale && made.get() == key {
             // The title wrote back the view the slot shows: a hold of the
             // slot for another record is over.
             if !for_draw {
@@ -2682,6 +2701,11 @@ impl HostHeap {
                 std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::Release);
                 self.note_buffer(index, Some((&view, by)));
             }
+            if self.sampler
+                && let Some(e) = self.sampler_bias_epoch.get(index as usize)
+            {
+                e.store(bias_epoch, std::sync::atomic::Ordering::Release);
+            }
             publish_mirror_key(&mut made, ready, &self.changed, index, publication);
             if let Some(slot) = sampler_slot
                 && matches!(view, View::Sampler(_) | View::ConsoleSampler(_))
@@ -2710,7 +2734,11 @@ impl HostHeap {
         if let Some(slot) = self.sampler_made.get(index as usize) {
             let [tag, i, generation] = super::read_record::<3>(handle);
             let key = u64::from(generation) << 32 | u64::from(i);
-            if tag == VIEW_TAG && key != 0 && slot.load(std::sync::atomic::Ordering::Acquire) == key {
+            let bias_ok = self
+                .sampler_bias_epoch
+                .get(index as usize)
+                .is_some_and(|e| e.load(std::sync::atomic::Ordering::Acquire) == crate::mip_bias::epoch());
+            if tag == VIEW_TAG && key != 0 && bias_ok && slot.load(std::sync::atomic::Ordering::Acquire) == key {
                 return;
             }
         }
