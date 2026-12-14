@@ -113,7 +113,6 @@ const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: 'Setup', label: 'PC Setup', icon: icons.setup },
   { id: 'Settings', label: 'Settings', icon: icons.settings },
   { id: 'Runtimes', label: 'Runtimes', icon: icons.runtimes },
-  { id: 'Console', label: 'Console', icon: icons.console },
 ]
 
 const MAX_LOG_LINES = 8000
@@ -614,8 +613,6 @@ function getTopbarSubtitle(): string {
         ? `${verified} / ${packages.length} verified · SHA-256`
         : 'Signed runtimes & MFG-Unlocker'
     }
-    case 'Console':
-      return `${logLines.length.toLocaleString()} lines captured`
   }
 }
 
@@ -687,9 +684,6 @@ function updateChrome(): void {
     }
   }
 
-  const consoleDot = el('nav-dot-console')
-  if (consoleDot) consoleDot.hidden = !process?.active
-
   const statusDot = el('rail-status-dot')
   const statusText = el('rail-status-text')
   if (statusDot && statusText) {
@@ -757,17 +751,31 @@ function updateChrome(): void {
 
   updateHeroLiveReadout()
   updateShaderDrawer()
+  updateHomeConsoleVisibility()
   updateSyncPill()
   drawUpdateUi()
 
+  const gameBusy = isBusyProcess()
+  const heroIntro = el('home-hero-intro')
+  if (heroIntro) heroIntro.hidden = gameBusy
   for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-process]')) {
-    btn.disabled = isBusyProcess() || runtimeBusy || updateInstalling || !config.paths.larpExe
+    btn.disabled = gameBusy || runtimeBusy || updateInstalling || !config.paths.larpExe
   }
   for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-runtime]')) {
-    btn.disabled = isBusyProcess() || runtimeBusy || updateInstalling || btn.dataset.unavailable === 'true'
+    btn.disabled = gameBusy || runtimeBusy || updateInstalling || btn.dataset.unavailable === 'true'
   }
   for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-action="install-dlss-fg"]')) {
-    btn.disabled = isBusyProcess() || runtimeBusy || updateInstalling || !config.paths.larpExe
+    btn.disabled = gameBusy || runtimeBusy || updateInstalling || !config.paths.larpExe
+  }
+  for (const ctrl of document.querySelectorAll<HTMLSelectElement | HTMLInputElement>(
+    'select[data-setting], select[data-option], input[data-slider]',
+  )) {
+    ctrl.disabled = gameBusy
+  }
+  for (const btn of document.querySelectorAll<HTMLButtonElement>(
+    '[data-seg-kind], [data-action="apply-best-preset"], [data-action="reset-tab"], [data-action="reload-settings"], [data-action="setup-fix"], [data-action="setup-apply-all"], [data-action="setup-recheck"], [data-action="saves-import"], [data-action="saves-browse"], [data-action="check-update"], [data-action="install-update"], [data-browse], [data-clear-path]',
+  )) {
+    btn.disabled = gameBusy
   }
 }
 
@@ -807,14 +815,14 @@ function defaultResolutionLabel(): string {
 function renderResolutionSelectHtml(id: string): string {
   const resDef = definitions.get('resolution')
   const choices = resDef?.choices ?? ['1280x720', '1600x900', '1920x1080', '2560x1440', '3840x2160']
-  const current = config.launch.resolution
+  const current = settingValue('resolution')
   const opts: [string, string][] = [
     ['default', defaultResolutionLabel()],
     ...choices.map(c => [c, formatChoiceLabel(c)] as [string, string]),
   ]
   return `
     <div class="select-wrap">
-      <select id="${id}" class="select-native" data-option="resolution">
+      <select id="${id}" class="select-native" data-setting="resolution">
         ${opts.map(([v, l]) => `<option value="${esc(v)}"${current === v ? ' selected' : ''}>${esc(l)}</option>`).join('')}
       </select>
       <span class="select-chevron">${icons.chevron}</span>
@@ -1220,19 +1228,24 @@ function renderPlay(): string {
             <div class="shader-counter"><dt>Elapsed</dt><dd id="shader-c-elapsed">00:00</dd></div>
           </dl>
         </div>
+        <section class="home-console-drawer" id="home-console-drawer" aria-label="Live console" hidden>
+          ${renderConsole(logLines, logFilter, autoScroll)}
+        </section>
       </div>
 
       <div class="launcher-home-bottom">
         <div class="launcher-hero">
-          <div class="launcher-kicker">
-            <span class="launcher-ver-tag">v${esc(ver)}</span>
-            <span>XBOX SERIES COMPATIBILITY LAYER</span>
-          </div>
-          <h1 class="launcher-title">cekcok<em>GG</em></h1>
-          <p class="launcher-sub">DirectX 12 translation layer</p>
+          <div class="launcher-hero-intro" id="home-hero-intro"${isBusyProcess() ? ' hidden' : ''}>
+            <div class="launcher-kicker">
+              <span class="launcher-ver-tag">v${esc(ver)}</span>
+              <span>XBOX SERIES COMPATIBILITY LAYER</span>
+            </div>
+            <h1 class="launcher-title">cekcok<em>GG</em></h1>
+            <p class="launcher-sub">DirectX 12 translation layer</p>
 
-          <div class="launcher-quick-strip" id="quick-graphics-body">
-            ${renderQuickGraphicsInner()}
+            <div class="launcher-quick-strip" id="quick-graphics-body">
+              ${renderQuickGraphicsInner()}
+            </div>
           </div>
 
           <div class="launcher-cta-row">
@@ -1273,9 +1286,9 @@ function renderImpactTags(key: string): string {
 }
 
 function renderTitleSettingRow(def: Definition): string {
-  const isRes = def.launchOnly && def.key === 'resolution'
-  const current = isRes ? config.launch.resolution : settingValue(def.key)
-  const modified = isRes ? isLaunchModified('resolution') : isTitleModified(def.key)
+  const isRes = def.key === 'resolution'
+  const current = settingValue(def.key)
+  const modified = isTitleModified(def.key)
   const dim = getFieldDimState(def.key)
   const id = 'setting-' + def.key
   const desc = dim.disabled && dim.offHint ? dim.offHint : friendlyDescriptions[def.key] ?? def.description
@@ -1318,7 +1331,7 @@ function renderTitleSettingRow(def: Definition): string {
       ['default', defaultLabel],
       ...choicesFor(def.key, def.choices).map(choice => [choice, t(formatChoiceLabel(choice))] as [string, string]),
     ]
-    const attr = isRes ? 'data-option="resolution"' : `data-setting="${esc(def.key)}"`
+    const attr = `data-setting="${esc(def.key)}"`
     controlHtml = `
       <div class="select-wrap">
         <select id="${id}" class="select-native" ${attr}${dim.disabled ? ' disabled' : ''}>
@@ -1884,6 +1897,12 @@ function drawRuntimeProgress(): void {
   renderRuntimeProgress(packages, runtimeBusy, runtimeProgress)
 }
 
+function updateHomeConsoleVisibility(): void {
+  const drawer = el('home-console-drawer')
+  if (!drawer) return
+  drawer.hidden = !process?.active && !process?.failed && logLines.length === 0
+}
+
 function updateConsoleFilterCounts(): void {
   const counts = logFilterCounts(logLines)
   const cAll = el('log-count-all')
@@ -1892,10 +1911,6 @@ function updateConsoleFilterCounts(): void {
   if (cAll) cAll.textContent = String(counts.all)
   if (cGame) cGame.textContent = String(counts.game)
   if (cShaders) cShaders.textContent = String(counts.shaders)
-  if (tab === 'Console') {
-    const meta = el('topbar-meta')
-    if (meta) meta.textContent = getTopbarSubtitle()
-  }
 }
 
 function appendConsoleLines(lines: StoredLogLine[], reset = false): void {
@@ -2012,12 +2027,15 @@ function renderPane(): void {
   const pane = el('pane')
   if (!canvas || !pane) return
 
-  canvas.classList.toggle('is-console', tab === 'Console')
+  canvas.classList.remove('is-console')
   pane.setAttribute('aria-labelledby', 'tab-' + tab)
 
   switch (tab) {
     case 'Play':
       pane.innerHTML = renderPlay()
+      updateHomeConsoleVisibility()
+      appendConsoleLines(logLines, true)
+      wireConsoleScroll()
       break
     case 'Setup':
       pane.innerHTML = renderSetupView({
@@ -2043,11 +2061,6 @@ function renderPane(): void {
         runtimeProgress,
       })
       drawRuntimeProgress()
-      break
-    case 'Console':
-      pane.innerHTML = renderConsole(logLines, logFilter, autoScroll)
-      appendConsoleLines(logLines, true)
-      wireConsoleScroll()
       break
   }
 
@@ -2468,11 +2481,6 @@ async function resetActiveSettingsTab(): Promise<void> {
   const resetKeys = (keys: string[]) => {
     let launchChanged = false
     for (const key of keys) {
-      if (key === 'resolution') {
-        config.launch.resolution = boot.defaultLaunch.resolution
-        launchChanged = true
-        continue
-      }
       const def = definitions.get(key)
       if (def && !def.launchOnly) {
         delete values[key]
@@ -2641,8 +2649,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       await stopProcess()
       break
     case 'rail-status':
-      if (process?.active || process?.failed) selectTab('Console')
-      else selectTab('Play')
+      selectTab('Play')
       break
     case 'open-palette':
       setPaletteOpen(!paletteOpen)
@@ -2763,6 +2770,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       logLines = []
       updateConsoleFilterCounts()
       appendConsoleLines([], true)
+      updateHomeConsoleVisibility()
       setNotice()
       break
     case 'open-logs':
@@ -3356,7 +3364,6 @@ function mountShell(): void {
               <span class="nav-meta">
                 ${item.id === 'Runtimes' ? '<span class="nav-pill" id="nav-badge-runtimes" hidden>0</span>' : ''}
                 ${item.id === 'Setup' ? '<span class="nav-pill" id="nav-badge-setup" hidden>0</span>' : ''}
-                ${item.id === 'Console' ? '<span class="dot live" id="nav-dot-console" hidden></span>' : ''}
               </span>
             </button>`,
           ).join('')}
@@ -3464,7 +3471,10 @@ async function main(): Promise<void> {
         logLines.splice(0, logLines.length - MAX_LOG_LINES)
       }
       updateConsoleFilterCounts()
-      if (tab === 'Console') appendConsoleLines(stamped)
+      if (tab === 'Play') {
+        updateHomeConsoleVisibility()
+        appendConsoleLines(stamped)
+      }
     }),
     listen<RuntimeProgress>('runtime-progress', ({ payload }) => {
       runtimeProgress = payload

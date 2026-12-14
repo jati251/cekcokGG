@@ -63,6 +63,9 @@ pub(crate) struct Shader {
     pub(crate) hash: String,
     /// Builds or consumes data in the title's culling chain.
     cull: bool,
+    /// Phone, Gallery, Snapmatic, photo mode, or UI overlay/footage shader
+    /// that should always be precompiled and kept resident at startup.
+    pub(crate) phone_ui: bool,
     container: Vec<u8>,
     /// Cached [`Shader::is_builder_spilled`] result (#1700).
     builder_spilled: OnceLock<bool>,
@@ -178,6 +181,7 @@ fn shader(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
                 stage,
                 hash: full.to_hex()[..16].to_owned(),
                 cull: crate::cullfirst::on() && crate::cullfirst::of_container(stage, bytes),
+                phone_ui: make::is_phone_ui_container(stage, bytes),
                 container: bytes.to_vec(),
                 builder_spilled: OnceLock::new(),
                 translated: OnceLock::new(),
@@ -650,6 +654,7 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         // (not a program's hash: nothing is found by it)
         hash: format!("{}-quad-mask", first.hash),
         cull: false,
+        phone_ui: false,
         container: Vec::new(),
         builder_spilled: OnceLock::new(),
         translated,
@@ -1417,6 +1422,7 @@ mod shed_tests {
             stage,
             hash: "0123456789abcdef".to_owned(),
             cull: false,
+            phone_ui: false,
             container: container.to_vec(),
             builder_spilled: OnceLock::new(),
             translated,

@@ -592,7 +592,7 @@ pub fn required_component_ids(
         }
     };
 
-    let is_handheld = launch.console.eq_ignore_ascii_case("handheld");
+    let is_handheld = launch.handheld_mode || launch.console.eq_ignore_ascii_case("handheld");
 
     // Core runtimes always required by cekcokgg.exe (Agility SDK D3D12Core.dll + SDL3.dll).
     mark("agility");
@@ -984,6 +984,22 @@ mod tests {
         assert_eq!(
             required_component_ids(&launch, &explicit_dlss_fg),
             vec!["agility", "sdl", "dlss", "streamline", "mfg"]
+        );
+
+        // Modern 3-tier profile (`low`) paired with `handheld_mode: true` (e.g. MSI Claw)
+        // must also select Intel XeSS instead of NVIDIA DLSS/Streamline/MFG.
+        let claw_launch = LaunchOptions {
+            console: "low".into(),
+            handheld_mode: true,
+            ..LaunchOptions::default()
+        };
+        assert_eq!(
+            required_component_ids(&claw_launch, &Values::new()),
+            vec!["agility", "sdl", "xess"]
+        );
+        assert_eq!(
+            required_component_ids(&claw_launch, &auto_fg),
+            vec!["agility", "sdl", "xess"]
         );
     }
 }

@@ -419,9 +419,10 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     } else {
         None
     };
+    let is_handheld = launch.handheld_mode || launch.console.eq_ignore_ascii_case("handheld");
     if let Some(mult) = xess_fg_mult {
         child.env("LARP_XESS_FG", mult);
-    } else if (launch.console != "handheld"
+    } else if (!is_handheld
         || saved_settings.get("frame_generator").map(String::as_str) == Some("dlss"))
         && let Some(mfg) =
             resolve_mfg_unlocker(root, &paths.game_dir, launch, streamline_dir.is_some())?
@@ -436,9 +437,11 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
             eprintln!("could not write {}: {error}", ini.display());
         }
     }
-    if launch.resolution != DEFAULT {
-        let resolution = SETTINGS.iter().find(|def| def.key == "resolution").unwrap();
-        child.env(resolution.env.unwrap(), &launch.resolution);
+    if launch.resolution != DEFAULT && !saved_settings.contains_key("resolution") {
+        let migrate = settings::Values::from([("resolution".into(), launch.resolution.clone())]);
+        if let Err(error) = settings::save(&paths.data_dir, &migrate) {
+            eprintln!("could not migrate resolution to settings.ini: {error}");
+        }
     }
     if launch.dlss_preset != DEFAULT {
         child.env("LARP_DLSS_PRESET", &launch.dlss_preset);
@@ -1324,7 +1327,7 @@ mod tests {
             .map(|(key, _)| key.to_string_lossy().to_ascii_uppercase())
             .filter(|key| key.starts_with("LARP_"))
             .collect();
-        for key in ["LARP_RESOLUTION", "LARP_VRS", "LARP_RT_LITE", "LARP_CHRONO_RT", "LARP_TURBO", "LARP_NO_TEARING", "LARP_MIP_BIAS", "LARP_KEPT_MIPS_MB", "LARP_DSTORAGE_CACHE_GB"] {
+        for key in ["LARP_VRS", "LARP_RT_LITE", "LARP_CHRONO_RT", "LARP_TURBO", "LARP_NO_TEARING", "LARP_MIP_BIAS", "LARP_KEPT_MIPS_MB", "LARP_DSTORAGE_CACHE_GB"] {
             assert!(set.iter().any(|k| k == key), "{key} not set by the test launch");
         }
         for key in &set {

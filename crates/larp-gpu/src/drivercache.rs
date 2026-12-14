@@ -20,6 +20,10 @@ const RAM_TRIM_CADENCE_SECS: u64 = 60;
 /// Safe working-set threshold (5.5 GiB) above which `LARP_RAM_TRIM=auto`
 /// trims cold unreferenced pages without disrupting hot gameplay pages.
 const RAM_TRIM_THRESHOLD_BYTES: u64 = (5 * (1 << 30)) + (512 << 20);
+/// Available physical RAM floor (2.0 GiB) for UMA / handheld `LARP_RAM_TRIM=auto`:
+/// skip working-set trims while the system still has >= 2 GiB free so hot
+/// gameplay pages never suffer page-fault storms on 16 GB UMA handhelds.
+const RAM_TRIM_PRESSURE_AVAIL_BYTES: u64 = 2 << 30;
 
 /// Mode for gentle Windows working-set trimming (`LARP_RAM_TRIM`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,11 +70,34 @@ fn ram_trim_mode() -> RamTrimMode {
 
 /// Pure decision helper for whether to invoke `SetProcessWorkingSetSizeEx` on
 /// this background look.
+#[cfg(test)]
 fn should_trim_working_set(
     mode: RamTrimMode,
     look: u32,
     elapsed_since_last_secs: Option<u64>,
     working_set_bytes: u64,
+) -> bool {
+    should_trim_working_set_with_pressure(
+        mode,
+        look,
+        elapsed_since_last_secs,
+        working_set_bytes,
+        None,
+        false,
+    )
+}
+
+/// Pure decision helper with optional physical-memory pressure gating for
+/// UMA / handheld `Auto` mode: when `require_pressure` is true, `Auto` only
+/// trims when `avail_phys` drops below [`RAM_TRIM_PRESSURE_AVAIL_BYTES`] (2 GiB),
+/// avoiding periodic page-fault storms when plenty of RAM is still free.
+fn should_trim_working_set_with_pressure(
+    mode: RamTrimMode,
+    look: u32,
+    elapsed_since_last_secs: Option<u64>,
+    working_set_bytes: u64,
+    avail_phys: Option<u64>,
+    require_pressure: bool,
 ) -> bool {
     if mode == RamTrimMode::Off || look < RAM_TRIM_MIN_LOOK {
         return false;
@@ -83,7 +110,17 @@ fn should_trim_working_set(
     match mode {
         RamTrimMode::Off => false,
         RamTrimMode::Force => true,
-        RamTrimMode::Auto => working_set_bytes >= RAM_TRIM_THRESHOLD_BYTES,
+        RamTrimMode::Auto => {
+            if working_set_bytes < RAM_TRIM_THRESHOLD_BYTES {
+                return false;
+            }
+            if require_pressure
+                && avail_phys.is_some_and(|avail| avail >= RAM_TRIM_PRESSURE_AVAIL_BYTES)
+            {
+                return false;
+            }
+            true
+        }
     }
 }
 
@@ -292,7 +329,20 @@ fn maybe_trim_working_set(mode: RamTrimMode, look: u32, last_trim: &mut Option<I
         None if mode == RamTrimMode::Force => 0,
         None => return,
     };
-    if !should_trim_working_set(mode, look, elapsed_secs, before) {
+    let require_pressure = crate::host::is_uma() || crate::console::is_handheld();
+    let avail_phys = if require_pressure {
+        crate::host::available_physical_ram()
+    } else {
+        None
+    };
+    if !should_trim_working_set_with_pressure(
+        mode,
+        look,
+        elapsed_secs,
+        before,
+        avail_phys,
+        require_pressure,
+    ) {
         return;
     }
     if trim_working_set() {
@@ -602,5 +652,51 @@ mod tests {
         assert!(!should_trim_working_set(RamTrimMode::Force, 3, Some(59), above));
         assert!(should_trim_working_set(RamTrimMode::Auto, 4, Some(60), above));
         assert!(should_trim_working_set(RamTrimMode::Force, 4, Some(60), below));
+    }
+
+    #[test]
+    fn uma_handheld_auto_trim_requires_low_available_physical_ram() {
+        let above = RAM_TRIM_THRESHOLD_BYTES + (512 << 20);
+        let plenty_free = Some(4 << 30);
+        let at_floor = Some(RAM_TRIM_PRESSURE_AVAIL_BYTES);
+        let under_pressure = Some(RAM_TRIM_PRESSURE_AVAIL_BYTES - (64 << 20));
+
+        // Plenty of free RAM on 16 GB UMA: skip trim to prevent page-fault storms.
+        assert!(!should_trim_working_set_with_pressure(
+            RamTrimMode::Auto,
+            3,
+            None,
+            above,
+            plenty_free,
+            true,
+        ));
+        assert!(!should_trim_working_set_with_pressure(
+            RamTrimMode::Auto,
+            3,
+            None,
+            above,
+            at_floor,
+            true,
+        ));
+
+        // Real memory pressure (< 2 GiB free): allow trim.
+        assert!(should_trim_working_set_with_pressure(
+            RamTrimMode::Auto,
+            3,
+            None,
+            above,
+            under_pressure,
+            true,
+        ));
+
+        // Force mode still trims regardless of available physical RAM.
+        assert!(should_trim_working_set_with_pressure(
+            RamTrimMode::Force,
+            3,
+            None,
+            above,
+            plenty_free,
+            true,
+        ));
     }
 }

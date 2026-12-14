@@ -613,7 +613,7 @@ const ULTRA_LIGHT_SOFT_DEFAULTS: &[(&str, &str)] = &[
     ("tex_lod_scale_slod4", "16"),
 ];
 
-/// Xbox Series S soft defaults (`performance_profile = xbox-s` -> `Console::PcOptimized`):
+/// Xbox Series S soft defaults (`performance_profile = xbox-s` -> `Console::XboxS`):
 /// 100% original Xbox Series S RAGE 9 defaults (zero RAGE graphics overrides;
 /// keeps all PC engine/GPU/DXIL/Zero-GS/RT layer optimizations).
 const XBOX_S_SOFT_DEFAULTS: &[(&str, &str)] = &[];

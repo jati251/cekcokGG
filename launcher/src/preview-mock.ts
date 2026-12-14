@@ -93,7 +93,7 @@ if (import.meta.env.DEV && !('__TAURI_INTERNALS__' in window)) {
     defaultLaunch,
     definitions: [
       { key: 'display_mode', label: 'Window mode', description: 'Borderless fullscreen or windowed.', choices: ['borderless', 'windowed'], defaultDetail: 'borderless', advanced: false, launchOnly: false },
-      { key: 'resolution', label: 'Resolution', description: 'Output render resolution.', choices: ['3840x2400', '3840x2160', '2560x1600', '2560x1440', '1920x1200', '1920x1080', '1680x1050', '1664x936', '1600x900', '1280x800', '1280x720'], defaultDetail: '1920x1080', advanced: false, launchOnly: true },
+      { key: 'resolution', label: 'Resolution', description: 'Output render resolution.', choices: ['3840x2400', '3840x2160', '2560x1600', '2560x1440', '1920x1200', '1920x1080', '1680x1050', '1664x936', '1600x900', '1280x800', '1280x720'], defaultDetail: '1920x1080', advanced: false, launchOnly: false },
       { key: 'hdr', label: 'HDR10', description: 'High Dynamic Range output (BT.2020 PQ).', choices: ['off', 'on'], defaultDetail: 'off', advanced: false, launchOnly: false },
       { key: 'frame_rate', label: 'Frame-rate cap', description: 'Maximum frame rate.', choices: ['20', '30', '40', '60', '120', '240'], defaultDetail: null, advanced: false, launchOnly: false },
       { key: 'performance_profile', label: 'Performance profile', description: 'Console/performance preset.', choices: ['low', 'xbox-s', 'xbox-x'], defaultDetail: 'xbox-s', advanced: false, launchOnly: false },

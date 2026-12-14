@@ -419,11 +419,52 @@ fn record_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     keys
 }
 
+/// Gamepad chord for toggling the F10 settings overlay without a physical
+/// keyboard (e.g. MSI Claw / handhelds): press `VIEW + MENU` together.
+const MENU_CHORD: u32 = VIEW | MENU;
+/// Gamepad chord for cycling the F9 performance HUD without a physical
+/// keyboard: hold `LB + RB` and tap `VIEW`.
+const PERF_CHORD: u32 = LEFT_SHOULDER | RIGHT_SHOULDER | VIEW;
+
+/// Whether handheld gamepad overlay chords (`VIEW + MENU` for F10, `LB + RB + VIEW`
+/// for F9) are active. Enabled by default; disable with `LARP_GAMEPAD_CHORDS=0`.
+fn gamepad_chords_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        !std::env::var("LARP_GAMEPAD_CHORDS").is_ok_and(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "0" | "off" | "false" | "no"
+            )
+        })
+    })
+}
+
+#[inline]
+const fn gamepad_menu_chord(buttons: u32, enabled: bool) -> bool {
+    enabled && (buttons & MENU_CHORD) == MENU_CHORD
+}
+
+#[inline]
+const fn gamepad_perf_chord(buttons: u32, enabled: bool) -> bool {
+    enabled && (buttons & PERF_CHORD) == PERF_CHORD
+}
+
 /// The settings menu's share of a poll (`crate::settings`): the actions
 /// held on the host's pads (joined) and keyboard. While the menu takes the
 /// input the title gets a pad at rest and no keys.
-fn menu_input(pad: PadState, mut keys: Vec<KeyState>) -> (PadState, Vec<KeyState>) {
+fn menu_input(mut pad: PadState, mut keys: Vec<KeyState>) -> (PadState, Vec<KeyState>) {
     use crate::settings as menu;
+    let chords = gamepad_chords_enabled();
+    let perf_chord = gamepad_perf_chord(pad.buttons, chords);
+    static PERF_CHORD_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if PERF_CHORD_HELD.swap(perf_chord, Ordering::Relaxed) != perf_chord && perf_chord {
+        larp_gpu::overlay::perf::toggle();
+    }
+    if perf_chord {
+        // Mask VIEW while the F9 chord is held so the camera doesn't toggle.
+        pad.buttons &= !VIEW;
+    }
     // Virtual keys: F10, F7, the arrows, Enter, Escape, Tab, Page Up, Page Down.
     const KEYS: [(u8, u32); 11] = [
         (0x79, menu::TOGGLE),
@@ -453,6 +494,12 @@ fn menu_input(pad: PadState, mut keys: Vec<KeyState>) -> (PadState, Vec<KeyState
         .filter(|(vk, _)| keys.iter().any(|k| k.virtual_key == *vk))
         .fold(0, |all, (_, action)| all | action);
     held |= BUTTONS.iter().filter(|(bit, _)| pad.buttons & bit != 0).fold(0, |all, (_, action)| all | action);
+    let menu_chord = gamepad_menu_chord(pad.buttons, chords);
+    if menu_chord {
+        held |= menu::TOGGLE;
+        // Mask VIEW + MENU so closing the overlay never leaks a pause press to the title.
+        pad.buttons &= !MENU_CHORD;
+    }
     // The left stick as a d-pad.
     for (on, action) in [(pad.left_y > 0.5, menu::UP), (pad.left_y < -0.5, menu::DOWN), (pad.left_x < -0.5, menu::LEFT), (pad.left_x > 0.5, menu::RIGHT)] {
         if on {
@@ -1790,5 +1837,25 @@ mod extended_scan_tests {
         ] {
             assert_eq!(extended_scan_code(vk, raw), raw, "vk {vk:#x}");
         }
+    }
+
+    #[test]
+    fn gamepad_overlay_chords_require_full_combo_and_respect_opt_out() {
+        use super::{LEFT_SHOULDER, MENU, RIGHT_SHOULDER, VIEW, gamepad_menu_chord, gamepad_perf_chord};
+
+        // Single buttons never trigger chords.
+        assert!(!gamepad_menu_chord(VIEW, true));
+        assert!(!gamepad_menu_chord(MENU, true));
+        assert!(!gamepad_perf_chord(VIEW, true));
+        assert!(!gamepad_perf_chord(LEFT_SHOULDER | RIGHT_SHOULDER, true));
+        assert!(!gamepad_perf_chord(LEFT_SHOULDER | VIEW, true));
+
+        // Full combos trigger when enabled.
+        assert!(gamepad_menu_chord(VIEW | MENU, true));
+        assert!(gamepad_perf_chord(LEFT_SHOULDER | RIGHT_SHOULDER | VIEW, true));
+
+        // Opt-out disables both chords.
+        assert!(!gamepad_menu_chord(VIEW | MENU, false));
+        assert!(!gamepad_perf_chord(LEFT_SHOULDER | RIGHT_SHOULDER | VIEW, false));
     }
 }

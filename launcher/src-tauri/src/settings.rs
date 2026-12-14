@@ -28,7 +28,7 @@ pub struct Definition {
 }
 
 fn is_launcher_launch_only(def: &title::Setting) -> bool {
-    def.at_launch() || def.key == "resolution"
+    def.at_launch()
 }
 
 pub fn definitions() -> Vec<Definition> {
@@ -335,6 +335,11 @@ mod tests {
         for key in ["depth_of_field", "vignette", "aim_vignette", "dark_edges", "heat_haze"] {
             assert_eq!(loaded.get(key).map(String::as_str), Some("off"), "{key}");
         }
-        assert!(rewrite("", &Values::from([("resolution".into(), "1920x1080".into())])).is_err());
+        let res_saved = save(
+            temp.path(),
+            &Values::from([("resolution".into(), "1920x1080".into())]),
+        )
+        .unwrap();
+        assert_eq!(res_saved.get("resolution").map(String::as_str), Some("1920x1080"));
     }
 }

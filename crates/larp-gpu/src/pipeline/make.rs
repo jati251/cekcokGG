@@ -219,10 +219,11 @@ impl Pending {
         let is_compute = matches!(shaders.as_slice(), [only] if only.stage == "compute");
         let tier = if is_compute {
             TIER_NONE
-        } else if shaders
-            .iter()
-            .any(|s| s.cull || crate::draw::BAKE_PIXEL_SHADERS.contains(&s.hash.as_str()))
-        {
+        } else if shaders.iter().any(|s| {
+            s.cull
+                || s.phone_ui
+                || crate::draw::BAKE_PIXEL_SHADERS.contains(&s.hash.as_str())
+        }) {
             TIER_DRAWN
         } else if graphics
             .as_deref()
@@ -535,8 +536,7 @@ fn forget_described() {
 }
 
 /// The title's name of a shader (`PS_<name>_<hash>_Wrapped`), as its
-/// container holds it (diagnostics).
-#[cfg(feature = "diagnostics")]
+/// container holds it.
 fn entry_name(container: &[u8]) -> Option<&str> {
     const END: &[u8] = b"_Wrapped";
     let end = container.windows(END.len()).position(|w| w == END)? + END.len();
@@ -545,6 +545,61 @@ fn entry_name(container: &[u8]) -> Option<&str> {
         .rposition(|b| !(b.is_ascii_alphanumeric() || *b == b'_'))
         .map_or(0, |i| i + 1);
     std::str::from_utf8(&container[start..end]).ok()
+}
+
+/// Entry-name prefixes of pixel/vertex shaders used by the in-game phone,
+/// Gallery, Snapmatic, photo mode, and UI overlay/footage passes.
+///
+/// These passes are non-depth-tested (`graphics_no_depth`), so their first
+/// draw stalls the title thread synchronously (`wait_for`) if the PSO is not
+/// already compiled and resident in RAM. Classifying them as `TIER_DRAWN`
+/// compiles and keeps them resident during startup (both on first-time
+/// compilation and under Smart Hot-Set mode), preventing first-open phone,
+/// Gallery, and Snapmatic stutters.
+const PHONE_UI_SHADER_PREFIXES: &[&str] = &[
+    "PS_PostFXFootage_",
+    "PS_PhotoModeOverlayEntityMask_",
+    "PS_BlitHDRGameScreenshotToSRGB_",
+    "PS_FreezeFrameCapture_",
+    "PS_FreezeFrameOverlay_",
+    "VS_FreezeFrame_",
+    "PS_Overlay_",
+    "PS_BlackOverlay_",
+    "PS_TurbulentDisplaceOverlay_",
+    "PS_UIColorLUT_",
+    "PS_LensDistortion_",
+    "PS_Bink_",
+    "PS_BinkHDR_",
+    "PS_BinkHDRNoAlpha_",
+    "PS_BinkNoAlpha_",
+    "VS_Bink_",
+    "PS_EntityMask_",
+    "PS_DrawRoundedBorder_",
+    "PS_DrawRoundedMask_",
+    "PS_DrawMask_",
+    "PS_Blit_",
+    "PS_BlitColour_",
+    "PS_BlitColourAndDepth_",
+    "PS_BlitDiffuse_",
+    "PS_DirectionalWithVignette_",
+    "PS_GaussianAberrativePrePassWithVignette_",
+    "PS_GaussianPyramidFastSynthesisWithVignette_",
+    "PS_GaussianPyramidSynthesisWithVignette_",
+    "PS_GaussianSeparableHorizontalWithVignette_",
+    "PS_GaussianSeparableVerticalWithVignette_",
+    "PS_RadialWithVignette_",
+    "PS_UpsampleCopyVignette_",
+];
+
+pub(crate) fn is_phone_ui_entry_name(name: &str) -> bool {
+    PHONE_UI_SHADER_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
+}
+
+pub(crate) fn is_phone_ui_container(stage: &str, container: &[u8]) -> bool {
+    if stage != "pixel" && stage != "vertex" {
+        return false;
+    }
+    entry_name(container).is_some_and(is_phone_ui_entry_name)
 }
 
 /// A draw or dispatch with `p` was dropped while it was being made
@@ -1383,7 +1438,10 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
     if !skip_bypassed_compute && !skip_unsupported_mesh {
         let hot_only = hot_pipelines_only();
         if preload_on_creation(lazy, p.computes(), p.preload_tier())
-            && (!hot_only || p.computes() || hot_at_start().contains(&p.key))
+            && (!hot_only
+                || p.computes()
+                || p.preload_tier() == TIER_DRAWN
+                || hot_at_start().contains(&p.key))
         {
             queue(&p);
         }
@@ -1428,8 +1486,18 @@ fn listed() {
         let hot_only = hot_pipelines_only();
         let drawn_keys = hot_at_start();
         let hot_set = if hot_only { Some(drawn_keys) } else { None };
+        let phone_ui_hashes: HashSet<&str> = if hot_only {
+            containers
+                .iter()
+                .filter(|(_, bytes)| entry_name(bytes).is_some_and(is_phone_ui_entry_name))
+                .map(|(hash, _)| hash.as_str())
+                .collect()
+        } else {
+            HashSet::new()
+        };
         let skip_mesh_on_pascal = crate::pascal::software_mesh_emulation();
-        let [mut queued, mut variants, mut without_shader, mut skipped_cold, mut drawn_marked] = [0u64; 5];
+        let [mut queued, mut variants, mut without_shader, mut skipped_cold, mut drawn_marked, mut phone_ui_queued] =
+            [0u64; 6];
         for listed in &list {
             let is_compute = listed.is_compute();
             if is_compute
@@ -1445,7 +1513,16 @@ fn listed() {
                 skipped_cold += 1;
                 continue;
             }
-            let listed_key = if hot_only && !is_compute { Some(listed.key()) } else { None };
+            let is_phone_ui = hot_only
+                && !is_compute
+                && listed.shaders.iter().any(|(stage, hash)| {
+                    (*stage == "pixel" || *stage == "vertex") && phone_ui_hashes.contains(hash.as_str())
+                });
+            let listed_key = if hot_only && !is_compute && !is_phone_ui {
+                Some(listed.key())
+            } else {
+                None
+            };
             if let (Some(hot_set), Some(key)) = (hot_set, listed_key.as_deref())
                 && !should_eager_queue(false, key, true, hot_set)
             {
@@ -1466,6 +1543,8 @@ fn listed() {
             if drawn_keys.contains(p.key()) {
                 p.mark_preload_drawn();
                 drawn_marked += 1;
+            } else if p.shaders.iter().any(|s| s.phone_ui) {
+                phone_ui_queued += 1;
             }
             // Queue only exact quad-mask variants seen in `quad-pipelines.txt`
             // (instead of multiplying across all pipelines sharing a target_set):
@@ -1490,6 +1569,7 @@ fn listed() {
             skipped_cold,
             hot_only,
             drawn_preloads = drawn_marked,
+            phone_ui_preloads = phone_ui_queued,
             quad_mask_variants = variants,
             without_a_stored_shader = without_shader,
             ms = began.elapsed().as_millis() as u64,
@@ -2708,5 +2788,25 @@ mod tests {
             assert!(!preload_on_creation(true, false, tier));
             assert!(preload_on_creation(false, false, tier));
         }
+    }
+
+    #[test]
+    fn phone_gallery_snapmatic_shaders_classify_as_tier_drawn() {
+        let snapmatic = b"\0PS_PostFXFootage_Normal_TexSingleRGBA_UseEntityMask_58ae21cd_Wrapped\0";
+        let screenshot = b"\0PS_BlitHDRGameScreenshotToSRGB_020a423f_Wrapped\0";
+        let photomode = b"\0PS_PhotoModeOverlayEntityMask_47d1b543_Wrapped\0";
+        let world_geom = b"\0PS_TexturedDeferred_7095f810_Wrapped\0";
+
+        assert!(is_phone_ui_container("pixel", snapmatic));
+        assert!(is_phone_ui_container("pixel", screenshot));
+        assert!(is_phone_ui_container("pixel", photomode));
+        assert!(!is_phone_ui_container("compute", snapmatic));
+        assert!(!is_phone_ui_container("mesh", snapmatic));
+        assert!(!is_phone_ui_container("pixel", world_geom));
+
+        let ps = super::super::shader("pixel", snapmatic);
+        assert!(ps.phone_ui);
+        let pending = Pending::new(vec![ps], Some(Box::new(GraphicsState::default())));
+        assert_eq!(pending.preload_tier(), TIER_DRAWN);
     }
 }

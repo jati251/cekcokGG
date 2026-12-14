@@ -205,28 +205,108 @@ fn largest_cache_mask(caches: &[(u64, u64)], fast: u64) -> u64 {
     masks.into_iter().fold(0, |all, mask| all | mask)
 }
 
-/// The host's better cores, as a mask of their processors: of its cores of
-/// the fastest class, those under the largest third-level cache where cache
-/// sizes differ, or one sufficiently large domain when equal-sized L3 caches
-/// span multiple CCDs; otherwise all of that class. `None` where the host
-/// does not describe its cores or has several processor groups.
-fn better() -> Option<u64> {
+/// Minimum number of physical cores in the fastest efficiency class before
+/// `LARP_CORES=fast` isolates title threads strictly to that class.
+///
+/// Desktop hybrid CPUs (e.g. Intel 6P+8E, 8P+16E) meet this threshold and keep
+/// title threads strictly on P-cores. Mobile 3-tier hybrid SoCs such as Intel
+/// Core Ultra 5 135H (Meteor Lake: 4P + 8E on the Compute Tile sharing 18 MB L3,
+/// plus 2 L3-less LP E-cores on the SoC Tile) have only 4 P-cores, which would
+/// oversubscribe RAGE 9's ~14 title threads; on those SoCs, title threads span
+/// the full L3-backed Compute Tile (4P + 8E) while strictly excluding L3-less
+/// SoC LP E-cores, and background workers stay on the L3-backed E-cores.
+const MIN_FAST_CORES_FOR_ISOLATION: usize = 6;
+
+/// Full processor mask of the largest L3 cache domain(s) overlapping `fast`
+/// (without masking out lower-efficiency cores that share the same L3 cache).
+fn largest_l3_domain_overlapping(caches: &[(u64, u64)], fast: u64) -> u64 {
+    let largest = caches
+        .iter()
+        .filter(|(_, mask)| *mask & fast != 0)
+        .map(|(size, _)| *size)
+        .max();
+    let Some(largest) = largest else {
+        return 0;
+    };
+    let mut masks: Vec<u64> = caches
+        .iter()
+        .filter(|(size, mask)| *size == largest && *mask & fast != 0)
+        .map(|(_, mask)| *mask)
+        .collect();
+    masks.sort_unstable();
+    masks.dedup();
+    masks.sort_unstable_by_key(|mask| mask.trailing_zeros());
+    if masks.len() > 1
+        && let Some(mask) = masks
+            .iter()
+            .copied()
+            .find(|mask| (mask & fast).count_ones() >= CONSOLE_PROCESSORS as u32)
+    {
+        return mask;
+    }
+    masks.into_iter().fold(0, |all, mask| all | mask)
+}
+
+/// Pure topology resolver for `LARP_CORES=fast`.
+///
+/// Preserves existing desktop behavior (Ryzen X3D V-Cache CCD pinning, Intel
+/// 6P+/8P+ P-core isolation) while handling 3-tier hybrid SoCs (Meteor Lake
+/// 4P+8E+2LPE) so title threads use the full L3-backed Compute Tile instead of
+/// cramming onto 4 P-cores or spilling onto L3-less SoC LP E-cores.
+fn select_masks_for_topology(cores: &[(u8, u64)], caches: &[(u64, u64)], allowed: u64) -> Option<Masks> {
+    let fastest = cores.iter().map(|core| core.0).max()?;
+    let fast_core_count = cores.iter().filter(|core| core.0 == fastest).count();
+    let fast = cores
+        .iter()
+        .filter(|core| core.0 == fastest)
+        .fold(0, |all, core| all | core.1);
+    let l3_domain = largest_l3_domain_overlapping(caches, fast);
+    let under_fast = largest_cache_mask(caches, fast);
+
+    // Low-P-core hybrid (e.g. Core Ultra 5 135H: 4P + 8E sharing L3 + 2 L3-less LPE):
+    // let title threads span the L3-backed Compute Tile (4P + 8E) while excluding
+    // L3-less SoC LP E-cores, and isolate background workers onto Compute-Tile E-cores.
+    if fast_core_count < MIN_FAST_CORES_FOR_ISOLATION
+        && (l3_domain & fast) != 0
+        && (l3_domain & !fast & allowed) != 0
+    {
+        let wanted = l3_domain & allowed;
+        let l3_e_cores = (l3_domain & !fast) & allowed;
+        let background = (l3_e_cores.count_ones() >= 2).then_some(l3_e_cores as usize);
+        if wanted == 0 || (wanted == allowed && background.is_none()) {
+            return None;
+        }
+        return Some(Masks { title: wanted as usize, background });
+    }
+
+    let better = if under_fast & fast != 0 { under_fast & fast } else { fast };
+    let wanted = better & allowed;
+    if wanted == 0 || wanted == allowed {
+        return None;
+    }
+    // Prefer L3-backed non-fast cores (e.g. Compute-Tile E-cores on 6P+8E+2LPE
+    // Meteor Lake) over L3-less SoC LP E-cores when available; otherwise use the
+    // full complement (Ryzen X3D second CCD, desktop Intel E-cores).
+    let l3_bg = (l3_domain & !wanted) & allowed;
+    let background = if l3_bg.count_ones() >= 2 {
+        Some(l3_bg as usize)
+    } else {
+        background_mask(allowed, better)
+    };
+    Some(Masks { title: wanted as usize, background })
+}
+
+/// The host's L3 caches in processor group 0: `(size_bytes, processor_mask)`.
+fn l3_caches() -> Vec<(u64, u64)> {
     /// A cache's entry: its level at 8, its size at 12, its processors'
     /// mask at 40 and their group at 48.
     const ENTRY: usize = 56;
-    let cores = classed_cores().ok()?;
-    let fastest = cores.iter().map(|core| core.0).max()?;
-    let fast = cores.iter().filter(|core| core.0 == fastest).fold(0, |all, core| all | core.1);
-    // (size, the processors under it) of each third-level cache over them.
-    let caches: Vec<(u64, u64)> = described(CACHE)
+    described(CACHE)
         .unwrap_or_default()
         .iter()
         .filter(|entry| entry.len() >= ENTRY && entry[8] == 3 && word(entry, 48, 2) == 0)
         .map(|entry| (word(entry, 12, 4), word(entry, 40, 8)))
-        .filter(|cache| cache.1 & fast != 0)
-        .collect();
-    let under = largest_cache_mask(&caches, fast);
-    Some(if under & fast != 0 { under & fast } else { fast })
+        .collect()
 }
 
 /// What `LARP_CORES` asks for (the module's text).
@@ -314,23 +394,21 @@ fn chosen() -> Option<Masks> {
         tracing::warn!("thread placement: the host would not say the process's processors; nothing is bound");
         return None;
     }
-    let Some(better) = better() else {
+    let Ok(cores) = classed_cores() else {
         tracing::info!("thread placement: the host does not describe its cores in one group; nothing is bound");
         return None;
     };
-    // (Inside what the process was started with.)
-    let wanted = better & allowed as u64;
-    if wanted == 0 || wanted == allowed as u64 {
+    let caches = l3_caches();
+    let Some(masks) = select_masks_for_topology(&cores, &caches, allowed as u64) else {
         tracing::info!(
             processors = listed(allowed as u64),
             "thread placement: the host's cores are all alike to the process; nothing is bound"
         );
         return None;
-    }
-    let background = background_mask(allowed as u64, better);
-    if let Some(bg) = background {
+    };
+    if let Some(bg) = masks.background {
         tracing::info!(
-            bound = listed(wanted),
+            bound = listed(masks.title as u64),
             background = listed(bg as u64),
             free = listed(allowed as u64),
             "thread placement: the title's threads and the layer's frame threads are bound to the host's better cores \
@@ -338,14 +416,14 @@ fn chosen() -> Option<Masks> {
         );
     } else {
         tracing::info!(
-            bound = listed(wanted),
+            bound = listed(masks.title as u64),
             free = listed(allowed as u64),
             "thread placement: the title's threads and the layer's frame threads are bound to the host's better cores \
              as each starts; every other thread (pipeline compiles, the layer's writers, storage and XMA, the host \
              libraries' threads) runs on all of the process's processors"
         );
     }
-    Some(Masks { title: wanted as usize, background })
+    Some(masks)
 }
 
 /// Whose a bound thread is.
@@ -792,7 +870,7 @@ pub(crate) fn module() -> HleModule {
 
 #[cfg(test)]
 mod tests {
-    use super::{CONSOLE_PROCESSORS, background_mask, largest_cache_mask};
+    use super::{CONSOLE_PROCESSORS, background_mask, largest_cache_mask, select_masks_for_topology};
 
     #[test]
     fn symmetric_l3_domains_choose_one_console_sized_domain() {
@@ -901,5 +979,64 @@ mod tests {
         // Uniform CPU (complement empty) or disjoint better mask -> None.
         assert_eq!(background_mask(p_cores, p_cores), None);
         assert_eq!(background_mask(p_cores, e_cores), None);
+    }
+
+    #[test]
+    fn meteor_lake_135h_uses_compute_tile_for_title_and_excludes_l3less_lpe_cores() {
+        // Intel Core Ultra 5 135H (MSI Claw A1M):
+        // - 4 P-cores (8T, bits 0..7, EfficiencyClass 2)
+        // - 8 E-cores (8T, bits 8..15, EfficiencyClass 1) sharing 18 MB L3 with P-cores
+        // - 2 LP E-cores (2T, bits 16..17, EfficiencyClass 0) on SoC tile with NO L3
+        let mut cores = Vec::new();
+        for p in 0..4 {
+            cores.push((2u8, 0b11u64 << (p * 2)));
+        }
+        for e in 0..8 {
+            cores.push((1u8, 1u64 << (8 + e)));
+        }
+        for lpe in 0..2 {
+            cores.push((0u8, 1u64 << (16 + lpe)));
+        }
+        let compute_tile = 0x0000_ffffu64; // 4P (8T) + 8E (8T)
+        let e_cores = 0x0000_ff00u64;
+        let allowed = 0x0003_ffffu64; // all 18 logical CPUs
+        let caches = [(18 << 20, compute_tile)];
+
+        let masks = select_masks_for_topology(&cores, &caches, allowed).expect("135H should produce masks");
+        // Title gets full Compute Tile (4P + 8E), strictly excluding L3-less LP E-cores.
+        assert_eq!(masks.title, compute_tile as usize);
+        // Background DirectStorage workers stay on Compute-Tile E-cores (not P-cores, not LPE).
+        assert_eq!(masks.background, Some(e_cores as usize));
+    }
+
+    #[test]
+    fn desktop_hybrid_and_x3d_topologies_are_unchanged() {
+        // Desktop Intel 8P/16T + 8E/8T sharing 30 MB L3: title stays on 8 P-cores only.
+        let mut intel_desktop = Vec::new();
+        for p in 0..8 {
+            intel_desktop.push((1u8, 0b11u64 << (p * 2)));
+        }
+        for e in 0..8 {
+            intel_desktop.push((0u8, 1u64 << (16 + e)));
+        }
+        let p_mask = 0x0000_ffffu64;
+        let e_mask = 0x00ff_0000u64;
+        let all_desktop = p_mask | e_mask;
+        let desktop_masks = select_masks_for_topology(&intel_desktop, &[(30 << 20, all_desktop)], all_desktop)
+            .expect("desktop hybrid should isolate P-cores");
+        assert_eq!(desktop_masks.title, p_mask as usize);
+        assert_eq!(desktop_masks.background, Some(e_mask as usize));
+
+        // Ryzen 9 X3D: 8C/16T V-Cache CCD0 (96 MB) + 8C/16T CCD1 (32 MB), uniform class.
+        let mut x3d = Vec::new();
+        for c in 0..16 {
+            x3d.push((0u8, 0b11u64 << (c * 2)));
+        }
+        let ccd0 = 0x0000_ffffu64;
+        let ccd1 = 0xffff_0000u64;
+        let x3d_masks = select_masks_for_topology(&x3d, &[(96 << 20, ccd0), (32 << 20, ccd1)], ccd0 | ccd1)
+            .expect("X3D should pin to V-Cache CCD0");
+        assert_eq!(x3d_masks.title, ccd0 as usize);
+        assert_eq!(x3d_masks.background, Some(ccd1 as usize));
     }
 }

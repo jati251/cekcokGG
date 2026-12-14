@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.6.3 — Phone/Gallery/Snapmatic Startup Pipeline Precompile, Handheld/UMA Tuning & Launcher Home Console Drawer
+
+### Pipeline & Memory Optimizations
+- **Phone, Gallery & Snapmatic Startup Precompile (`crates/larp-gpu/src/pipeline.rs`, `pipeline/make.rs`):** Classified phone, Gallery, Snapmatic, photo mode, and UI overlay/footage shaders (`PHONE_UI_SHADER_PREFIXES`) as `TIER_DRAWN` via `Shader::phone_ui` so they are compiled and kept resident in RAM during startup (both first-time compile and Smart Hot-Set mode), eliminating first-open stutter.
+- **UMA / Handheld Working-Set Trim Gating (`crates/larp-gpu/src/drivercache.rs`):** Gated `LARP_RAM_TRIM=auto` on UMA and handheld systems behind a 2 GiB available physical RAM pressure threshold (`RAM_TRIM_PRESSURE_AVAIL_BYTES`) to prevent periodic page-fault storms on 16 GB UMA handhelds.
+
+### Handheld Controls, CPU Topology & Runtime Selection
+- **Gamepad Overlay Chords (`crates/larp-hle/src/modules/gameinput.rs`):** Added `VIEW + MENU` (F10 settings overlay) and `LB + RB + VIEW` (F9 performance HUD) gamepad chords (opt-out via `LARP_GAMEPAD_CHORDS=0`) with button masking so presses do not leak to the title.
+- **Hybrid SoC Core Placement (`crates/larp-hle/src/modules/placement.rs`):** Updated `LARP_CORES=fast` (`MIN_FAST_CORES_FOR_ISOLATION = 6`) so low-P-core 3-tier hybrid SoCs (e.g., Meteor Lake 4P+8E+2LPE) span the L3-backed Compute Tile while excluding L3-less SoC LP E-cores.
+- **Handheld Runtime Selection (`launcher/src-tauri/src/runtimes.rs`):** Honored `handheld_mode` alongside `console == "handheld"` when selecting required runtime components (ensuring Intel XeSS is selected instead of DLSS/Streamline/MFG).
+
+### Launcher UI & Settings
+- **Home Console Drawer (`launcher/src/main.ts`, `redesign.css`, `types.ts`):** Replaced the separate `Console` tab with an integrated Home console drawer (`#home-console-drawer`) and disabled settings/action controls while a game process is active.
+- **Live Resolution Setting (`launcher/src-tauri/src/settings.rs`, `launcher/src/main.ts`, `preview-mock.ts`):** Promoted `resolution` to a live-configurable setting (`data-setting="resolution"`) instead of launch-only.
+
 ## 0.6.2 — AMD Radeon & Linux Support, 566,857-Entry Indonesian (`id-ID`) Localization, Shader/GPU & Launcher Updates
 
 ### AMD Radeon Support (Ported from VODKA v0.7.0–v0.7.1)
