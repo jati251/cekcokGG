@@ -101,16 +101,22 @@ const SYNC_RENDER_TARGET: u32 = 0x40;
 const SYNC_SPLIT: u32 = 0x8000_0000;
 pub(crate) const SYNC_COMPUTE_SHADING: u32 = 0x80;
 pub(crate) const SYNC_COPY: u32 = 0x200;
+const SYNC_RESOLVE: u32 = 0x400;
+const SYNC_CLEAR_UAV: u32 = 0x8000;
 pub(crate) const SYNC_EXECUTE_INDIRECT: u32 = 0x800;
 pub(crate) const SYNC_ALL_SHADING: u32 = 0x1000;
 // D3D12_BARRIER_ACCESS bits.
 pub(crate) const ACCESS_COMMON: u32 = 0;
+const ACCESS_RENDER_TARGET: u32 = 0x8;
 pub(crate) const ACCESS_UNORDERED_ACCESS: u32 = 0x10;
 const ACCESS_DEPTH_STENCIL_WRITE: u32 = 0x20;
+const ACCESS_DEPTH_STENCIL_READ: u32 = 0x40;
 pub(crate) const ACCESS_SHADER_RESOURCE: u32 = 0x80;
 pub(crate) const ACCESS_INDIRECT_ARGUMENT: u32 = 0x200;
 pub(crate) const ACCESS_COPY_DEST: u32 = 0x400;
 pub(crate) const ACCESS_COPY_SOURCE: u32 = 0x800;
+const ACCESS_RESOLVE_DEST: u32 = 0x1000;
+const ACCESS_RESOLVE_SOURCE: u32 = 0x2000;
 const ACCESS_NO_ACCESS: u32 = 0x8000_0000;
 // D3D12_BARRIER_LAYOUT values; 31 is the console's for a back buffer handed
 // to the display.
@@ -447,21 +453,49 @@ pub(crate) fn bracket_copy_dest(
     (there, back)
 }
 
+/// Adapted from @frizzynero's Whiskey v0.1.2. Runtime recording only.
+/// Keep the experiment outside the pipeline manifest's LARP_/VKD3D_ inputs.
+pub(crate) fn scoped_barriers() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VODKA_SCOPED_BARRIERS").is_some_and(|v| v == "1"))
+}
+
+fn resting_scope(layout: u32, scoped: bool) -> (u32, u32) {
+    match layout {
+        LAYOUT_UNDEFINED => (SYNC_NONE, ACCESS_NO_ACCESS),
+        _ if !scoped => (SYNC_ALL, ACCESS_COMMON),
+        LAYOUT_RENDER_TARGET => (SYNC_RENDER_TARGET, ACCESS_RENDER_TARGET),
+        LAYOUT_UNORDERED_ACCESS | 20 | 26 => (SYNC_ALL_SHADING | SYNC_CLEAR_UAV, ACCESS_UNORDERED_ACCESS),
+        LAYOUT_DEPTH_STENCIL_WRITE => (SYNC_DEPTH_STENCIL, ACCESS_DEPTH_STENCIL_WRITE | ACCESS_DEPTH_STENCIL_READ),
+        LAYOUT_DEPTH_STENCIL_READ => (SYNC_DEPTH_STENCIL, ACCESS_DEPTH_STENCIL_READ),
+        LAYOUT_SHADER_RESOURCE | 21 | 27 => (SYNC_ALL_SHADING, ACCESS_SHADER_RESOURCE),
+        LAYOUT_COPY_SOURCE | 22 | 28 => (SYNC_COPY, ACCESS_COPY_SOURCE),
+        LAYOUT_COPY_DEST | 23 | 29 => (SYNC_COPY, ACCESS_COPY_DEST),
+        LAYOUT_RESOLVE_SOURCE => (SYNC_RESOLVE, ACCESS_RESOLVE_SOURCE),
+        LAYOUT_RESOLVE_DEST => (SYNC_RESOLVE, ACCESS_RESOLVE_DEST),
+        _ => (SYNC_ALL, ACCESS_COMMON),
+    }
+}
+
 /// The two barriers that take the subresources `sub` of `texture` from
 /// `layout` to the layout of `access` ([`ACCESS_COPY_SOURCE`],
 /// [`ACCESS_COPY_DEST`] or [`ACCESS_SHADER_RESOURCE`]) and back.
 pub(crate) fn around(texture: &ID3D12Resource, sub: [u32; 6], layout: u32, access: u32) -> [Texture; 2] {
-    use windows::core::Interface;
+    around_resource(texture.as_raw(), sub, layout, access)
+}
+
+fn around_resource(resource: *mut core::ffi::c_void, sub: [u32; 6], layout: u32, access: u32) -> [Texture; 2] {
     let (to, used) = match access {
         ACCESS_COPY_DEST => (LAYOUT_COPY_DEST, SYNC_COPY),
         ACCESS_SHADER_RESOURCE => (LAYOUT_SHADER_RESOURCE, SYNC_ALL_SHADING),
         _ => (LAYOUT_COPY_SOURCE, SYNC_COPY),
     };
-    let resource = texture.as_raw();
-    // (UNDEFINED holds no access, and is left and entered with no sync.)
-    let (sync, held) = if layout == LAYOUT_UNDEFINED { (SYNC_NONE, ACCESS_NO_ACCESS) } else { (SYNC_ALL, ACCESS_COMMON) };
+    let (sync, held) = resting_scope(layout, scoped_barriers());
+    // A layout doesn't tell us the preceding barrier's SyncAfter. The
+    // incoming sync must cover it even if the only legal access is narrow.
+    let before = if layout == LAYOUT_UNDEFINED { SYNC_NONE } else { SYNC_ALL };
     [
-        Texture { sync: [sync, used], access: [held, access], layout: [layout, to], resource, sub, flags: 0 },
+        Texture { sync: [before, used], access: [held, access], layout: [layout, to], resource, sub, flags: 0 },
         Texture { sync: [used, sync], access: [access, held], layout: [to, layout], resource, sub, flags: 0 },
     ]
 }
@@ -994,10 +1028,8 @@ fn dedup_globals_with(kept: &mut Vec<Global>, merge_enabled: bool) {
         if kept.contains(&FULL) {
             // `FULL` covers every non-split entry; split halves keep
             // their pairing beside it.
-            let splits: Vec<Global> = kept.iter().copied().filter(|&g| has_split(g)).collect();
-            kept.clear();
-            kept.push(FULL);
-            kept.extend(splits);
+            kept.retain(|&g| has_split(g));
+            kept.insert(0, FULL);
             return;
         }
         // 1. Merge non-split entries on the stack (zero heap alloc up to 16):
@@ -1374,14 +1406,68 @@ pub(crate) fn clamp_after(list: &HostList, dst: &ID3D12Resource) {
         offset: 0,
         size: u64::MAX,
     };
+    record_buffers(list, &[barrier]);
+}
+
+fn record_buffers(list: &HostList, barriers: &[Buffer]) {
     let group = D3D12_BARRIER_GROUP {
         Type: D3D12_BARRIER_TYPE_BUFFER,
-        NumBarriers: 1,
-        Anonymous: D3D12_BARRIER_GROUP_0 { pBufferBarriers: (&barrier as *const Buffer).cast() },
+        NumBarriers: barriers.len() as u32,
+        Anonymous: D3D12_BARRIER_GROUP_0 { pBufferBarriers: barriers.as_ptr().cast() },
     };
-    // SAFETY: an open list; `Buffer` has `D3D12_BUFFER_BARRIER`'s layout,
-    // `barrier` outlives the call, and `dst` is borrowed from the caller.
+    // SAFETY: Buffer matches D3D12_BUFFER_BARRIER. Callers hold the
+    // resources and the slice through this call on an open list.
     unsafe { list.list7.Barrier(&[group]) };
+}
+
+/// Only the copy side is known. Keep ALL/COMMON on the other side so
+/// earlier uploads and clears, and later indirect reads, stay ordered on
+/// both queue types. A self copy still uses the original three global waits.
+fn copy_scope(
+    phase: Wait,
+    src: *mut core::ffi::c_void,
+    dst: Option<*mut core::ffi::c_void>,
+) -> Option<([Buffer; 2], usize)> {
+    if dst == Some(src) || !matches!(phase, Wait::CopyBefore | Wait::CopyAfter) {
+        return None;
+    }
+    let barrier = |resource, access| {
+        let mut b = Buffer {
+            sync: [SYNC_ALL, SYNC_COPY],
+            access: [ACCESS_COMMON, access],
+            resource,
+            offset: 0,
+            size: u64::MAX,
+        };
+        if phase == Wait::CopyAfter {
+            b.sync.reverse();
+            b.access.reverse();
+        }
+        b
+    };
+    let read = barrier(src, ACCESS_COPY_SOURCE);
+    Some(match dst {
+        Some(dst) => ([read, barrier(dst, ACCESS_COPY_DEST)], 2),
+        None => ([read, read], 1),
+    })
+}
+
+pub(crate) fn wait_for_copy(list: &HostList, phase: Wait, src: &ID3D12Resource, dst: Option<&ID3D12Resource>) {
+    if scoped_barriers()
+        && let Some((barriers, count)) = copy_scope(phase, src.as_raw(), dst.map(Interface::as_raw))
+    {
+        #[cfg(feature = "diagnostics")]
+        {
+            list.note_op(|| format!("wait (ours, {}): {count} scoped buffer barriers", phase.name()));
+            recorded(list, phase.site());
+            crate::passes::by(phase.site());
+        }
+        list.note_gpu_barrier_work();
+        list.bump_indirect_epoch();
+        record_buffers(list, &barriers[..count]);
+    } else {
+        wait(list, phase);
+    }
 }
 
 /// Records the wait `wait` of the layer's own into `list`: its global

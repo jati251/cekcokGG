@@ -140,6 +140,11 @@ impl Figures {
     pub(crate) fn reserve(&self) -> u64 {
         (self.budget / 16).clamp(RESERVE_LEAST, RESERVE_MOST)
     }
+
+    /// Respect a lower launch budget. A zero DXGI budget gives no usable limit.
+    pub(crate) fn over_budget(&self) -> bool {
+        self.budget != 0 && self.used > self.budget
+    }
 }
 
 /// The least margin between the budget and the target.
@@ -620,6 +625,17 @@ fn placement_cap(budget: u64, upscaler: bool) -> u64 {
 /// memory of its own ([`placement_cap`]).
 fn upscaler_on() -> bool {
     crate::rr::ready() || crate::dlssfg::generated_each() > 0 || crate::xefg::presents()
+}
+
+/// The card memory use at which fragmented texture heaps begin compacting:
+/// at the copy placement cap, or sooner if the card is within 256 MiB of its
+/// target. Adapted from Arkenoz's VODKA #1008.
+pub(crate) fn compaction_threshold(f: Figures) -> u64 {
+    compaction_threshold_for(f, upscaler_on())
+}
+
+pub(crate) fn compaction_threshold_for(f: Figures, upscaler: bool) -> u64 {
+    f.target().saturating_sub(256 << 20).min(placement_cap(f.budget, upscaler))
 }
 
 fn placement_room() -> u64 {

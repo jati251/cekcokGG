@@ -255,8 +255,26 @@ const UPLOAD_IDLE_MS: u64 = 10_000;
 static PRESSURE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn needs_room(pool: &Pool) -> bool {
-    pool.growth == Growth::Ready && !PRESSURE.load(Ordering::Relaxed)
-        && pool.heaps.iter().flatten().flat_map(|h| h.free.values()).map(|n| n / MOST).sum::<u64>() < 2
+    if pool.growth != Growth::Ready || PRESSURE.load(Ordering::Relaxed) {
+        return false;
+    }
+    let mut chunks = 0u64;
+    for h in pool.heaps.iter().flatten() {
+        if h.free_bytes < MOST {
+            continue;
+        }
+        for &n in h.free.values() {
+            chunks += n / MOST;
+            if chunks >= 2 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn should_prefill_upload(one: bool, kind: Kind, pool: &Pool) -> bool {
+    one && kind == Kind::Upload && needs_room(pool)
 }
 
 fn request_growth(device: &ID3D12Device) {
@@ -294,6 +312,7 @@ pub(crate) fn second() {
     let pressure = crate::host::host().and_then(|h| h.video_memory())
         .is_some_and(|[_, _, budget, used]| budget > 0 && used > budget / 4 * 3);
     PRESSURE.store(pressure, Ordering::Relaxed);
+    crate::detile_gpu::trim_idle();
     if !crate::perf_flags::upload_heap_retain() {
         return;
     }
@@ -305,7 +324,9 @@ pub(crate) fn second() {
         let empty = pool.heaps.iter().flatten().filter(|h| h.empty()).count();
         for slot in &mut pool.heaps {
             if slot.as_ref().is_some_and(|h| h.empty() && trim_upload(empty, h.empty_since, now, pressure)) {
-                retired.extend(slot.take());
+                if let Some(heap) = slot.take() {
+                    retired.push((Kind::Upload, heap));
+                }
                 if !pressure {
                     break;
                 }
@@ -313,31 +334,84 @@ pub(crate) fn second() {
         }
     }
     if !retired.is_empty() {
-        retire_uploads(retired);
+        retire_heaps(retired);
     }
 }
 
-/// Releasing a 128 MiB heap may block in the driver. Keep the sweep off the
-/// presentation thread, with a bounded backlog and a synchronous fallback.
-fn retire_uploads(heaps: Vec<Heap>) {
-    use std::sync::{OnceLock, mpsc};
-    static REAPER: OnceLock<Option<mpsc::SyncSender<Vec<Heap>>>> = OnceLock::new();
-    let release_all = |batch: Vec<Heap>| {
-        for heap in batch {
-            release(Kind::Upload, Some(heap));
+// Charge the entire batch, including the one in the driver, until destruction
+// finishes. A queue slot alone can hold several 128 MiB heaps.
+const MAX_DEFERRED_BYTES: u64 = 256 << 20;
+
+struct DeferredBytes<'a> {
+    pending: &'a AtomicU64,
+    bytes: u64,
+}
+
+fn reserve_release(
+    pending: &AtomicU64,
+    bytes: u64,
+    pressure: bool,
+    card: Option<crate::cardmem::Figures>,
+) -> Option<DeferredBytes<'_>> {
+    if pressure || card.is_some_and(|f| f.budget != 0 && f.used >= f.target()) {
+        return None;
+    }
+    pending.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+        used.checked_add(bytes).filter(|&total| total <= MAX_DEFERRED_BYTES)
+    }).ok()?;
+    Some(DeferredBytes { pending, bytes })
+}
+
+impl Drop for DeferredBytes<'_> {
+    fn drop(&mut self) {
+        self.pending.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
+}
+
+struct ReleaseBatch {
+    heaps: Vec<(Kind, Heap)>,
+    reservation: Option<DeferredBytes<'static>>,
+}
+
+impl Drop for ReleaseBatch {
+    fn drop(&mut self) {
+        for (kind, heap) in self.heaps.drain(..) {
+            release(kind, Some(heap));
         }
-    };
+        // The reservation drops after every driver release, including on
+        // worker startup failure, queue overflow or disconnection.
+    }
+}
+
+/// WDDM destruction can block a translator for tens of milliseconds. Defer
+/// only while there is headroom. Every fallback drops the batch off-lock.
+fn retire_heaps(heaps: Vec<(Kind, Heap)>) {
+    use std::sync::{OnceLock, mpsc};
+    const REAPER_QUEUE: usize = 8;
+    static REAPER: OnceLock<Option<mpsc::SyncSender<ReleaseBatch>>> = OnceLock::new();
+    static PENDING: AtomicU64 = AtomicU64::new(0);
+    let bytes = heaps.iter().map(|(_, heap)| heap.size).sum();
+    let reservation = reserve_release(&PENDING, bytes, PRESSURE.load(Ordering::Relaxed), crate::cardmem::figures());
+    let batch = ReleaseBatch { heaps, reservation };
+    if batch.reservation.is_none() {
+        return;
+    }
     let worker = REAPER.get_or_init(|| {
-        let (tx, rx) = mpsc::sync_channel(1);
-        std::thread::Builder::new().name("larp-upload-release".into())
-            .spawn(move || rx.into_iter().for_each(release_all)).ok().map(|_| tx)
+        let (tx, rx) = mpsc::sync_channel(REAPER_QUEUE);
+        std::thread::Builder::new().name("larp-heap-release".into()).spawn(move || {
+            // SAFETY: lowers only this background reaper thread's priority so
+            // WDDM teardown never preempts title or list-translator threads.
+            unsafe {
+                use windows::Win32::System::Threading::{
+                    GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+                };
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+            }
+            rx.into_iter().for_each(drop);
+        }).ok().map(|_| tx)
     });
-    match worker {
-        Some(tx) => match tx.try_send(heaps) {
-            Ok(()) => {}
-            Err(mpsc::TrySendError::Full(batch) | mpsc::TrySendError::Disconnected(batch)) => release_all(batch),
-        },
-        None => release_all(heaps),
+    if let Some(tx) = worker {
+        let _ = tx.try_send(batch);
     }
 }
 
@@ -380,14 +454,17 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
             h.free_bytes -= len;
             h.empty_since = None;
             let result = (h.heap.clone(), i, at);
-            let ahead = one && kind == Kind::Upload && len >= MOST / 2 && needs_room(pool);
+            // Trigger background upload refill for any allocation size so small
+            // command-list scratch chunks cannot drain the pool to zero and hit
+            // a synchronous 128 MiB CreateHeap stall on a translator thread.
+            let ahead = should_prefill_upload(one, kind, pool);
             return Some(Some((result, ahead)));
         }
         (pool.growth != Growth::Ready && !pool.growth.allowed(crate::host::now_ms())).then_some(None)
     };
     let make = || {
         let made = grow(device, kind, len)?;
-        let ahead = one && kind == Kind::Upload && len >= MOST / 2 && heap_size_of(kind) - len < 2 * MOST;
+        let ahead = one && kind == Kind::Upload && heap_size_of(kind) - len < 2 * MOST;
         Some((made, ahead))
     };
     let (piece, ahead) = take_or_grow(kind, one, available, make)?;
@@ -534,8 +611,10 @@ fn put_back(kind: Kind, heap: usize, mut at: u64, mut len: u64) {
             None
         }
     };
-    // Dropped outside the lock: the host's release of the heap.
-    release(kind, released);
+    // The pool lock is gone before either deferred or immediate destruction.
+    if let Some(heap) = released {
+        retire_heaps(vec![(kind, heap)]);
+    }
 }
 
 fn release(kind: Kind, released: Option<Heap>) {
