@@ -1,17 +1,19 @@
 ![cekcokGG Banner](assets/banner.png)
 
-# cekcokGG v0.6.1
+# cekcokGG v0.6.2
 
 > [!WARNING]
 > **Experimental Project:** `cekcokGG` is an experimental fork of **VODKA** (`larp`) built around **aggressive PC performance & RAM/VRAM optimizations** (`Low`, `Xbox S`, `Xbox X` profiles, hardware VRS, DXIL shedding, RT/shader optimizations, and Indonesian localization mod). `Xbox S` is the default.
 
-**cekcokGG** (`v0.6.1`) is a high-efficiency Windows x64 Xbox Series compatibility layer (forked from **VODKA** / `larp`) engineered for maximum frame rates, brutal RAM/VRAM efficiency, entry-level RTX & 4 GB non-DXR GPUs, Intel Arc 16 GB UMA handhelds, flicker-free PC gameplay, and built-in Bahasa Indonesia (`id-ID`) localization.
+**cekcokGG** (`v0.6.2`) is a high-efficiency Windows x64 Xbox Series compatibility layer (forked from **VODKA** / `larp`) engineered for maximum frame rates, brutal RAM/VRAM efficiency, entry-level RTX & 4 GB non-DXR GPUs, AMD Radeon, Intel Arc 16 GB UMA handhelds, experimental Linux (Proton/Wine), flicker-free PC gameplay, and built-in Bahasa Indonesia (`id-ID`) localization.
 
 > **No game files included.** This repository and its release archives contain no original game files, game code, game assets, saves, caches, or proprietary SDK binaries. Supply your own copy of the Xbox Series title. This project is independent of the game's developer and publisher. Replacement HLSL shaders are written by hand or adapted from the layer's own translation output — see [`shaders/replace/README.md`](shaders/replace/README.md).
 
-## What's New in v0.6.1
+## What's New in v0.6.2
 
-- **100% Full Indonesian (`id-ID`) Localization (`220,239` Entries):** Completed Swarm Waves 7–13 across 40 modular files in [`lang/id-ID/`](lang/id-ID), covering multi-page `0DRP` Tips/Help/Phone UI, Phone SMS & Snapmatic/social posts, and all open-world ambient NPC/police dialogue (`0` RAGE token errors).
+- **AMD Radeon & Experimental Linux Support (Ported from VODKA v0.7.0–v0.7.1):** Added AMD Radeon shader/pipeline policies (`LARP_PLAIN_INTS`, `LARP_COHERENT_VIEWS`, `LARP_BVH_FENCES`, `LARP_HEAP_FIRST_LANE`, `LARP_NO_LIVE_QUADS`, `LARP_KILLS_GO_ON`, `LARP_AMD_FAST_FP`, `LARP_CLASSIFIER_UINT`, `LARP_HEAP_NONUNIFORM`, RDNA 2 / RX 9000 car glass prepass skip, `amdxc64.dll` SEH compiler guard, Wave64→Wave32 fallback, and Wave64 Proton/Wine facial animation shader) alongside the Linux Python/Tk desktop launcher, Proton/Wine CLI wrappers (`linux/`), and `--prepare-mode` (`full` / `balanced` / `fast`).
+- **Massive Indonesian (`id-ID`) Localization Expansion (`566,857` Entries):** Hooked `CTextObject::SetResolvedText` (`0x00C3FA80`) for Help Tips & action prompts and expanded [`lang/id-ID/`](lang/id-ID) to 86 modular files (`566,857` total entries across `story000` & `story_extra`).
+- **Engine, Shader, FSR & Launcher Polish:** Added `LARP_TEXTURE_AT_CACHE`, `LARP_RECORD_PRIORITY`, `fog_tile_bounds`, `fold_scaled_integer_guards`, `share_view_shift_bounds`, FSR reset tracking, and updated Launcher setup/UI.
 
 - **3-Tier Console Profiles (`Low`, `Xbox S` [Default], `Xbox X`) + Core PC Optimizations:** `Xbox S` and `Xbox X` now preserve 100% original console visuals while all proven PC engine/VRAM/RT/DXCache optimizations run across all 3 profiles. `Low` adds lightweight RAGE 9 cuts with live in-game profile switching.
 - **Full Indonesian (`id-ID`) Localization Mod (38,387 Entries):** Runtime `CTextDatabase::Lookup` + Scaleform `string_assign` hooks with case-insensitive ALL-CAPS preservation, 8 modular dictionaries under `lang/id-ID/*.json` (100% HUD/mission objectives, 100% Story subtitles, UI/menus, items, and minigames), auto-packaged in releases, and selectable directly from Launcher Home & First-Time Setup.
@@ -38,7 +40,7 @@ Explicit settings in F10 / `settings.ini` always win over tier defaults. Low-VRA
 
 | Variable | Values | Purpose |
 | --- | --- | --- |
-| `LARP_PROFILE` | `super-low` / `low` / `balanced` / `high` | Pick the performance tier without touching `settings.ini` |
+| `LARP_PROFILE` | `low` / `xbox-s` / `xbox-x` | Pick the console profile without touching `settings.ini` (aliases: `balanced`→`xbox-s`, `high`→`xbox-x`) |
 | `LARP_DRS` | unset / `<fps>` / `off` | Closed-loop HyperDRS (default OFF on desktop; opt-in via `LARP_DRS=<fps>`) |
 | `LARP_INTERLEAVED_PHASES` | `off` / `smart` / `safe` / `all` / `super-low` | Off-screen RenderPhase cadence (auto `super-low` on the Super Low tier) |
 | `LARP_IMPOSTER_SCALE` | `0.35`–`2.0` | Tree imposter switch distance scale |
@@ -68,33 +70,61 @@ Explicit settings in F10 / `settings.ini` always win over tier defaults. Low-VRA
   - **4 GB / Legacy GPUs** (automatic low-VRAM / non-DXR fallback).
 - **Direct3D 12 Agility SDK 1.620.2** & optional upscaler/input DLLs beside `cekcokgg.exe` — auto-downloaded before launch via `cekcokgg.exe`, the GUI Launcher, or `scripts/get-runtimes.ps1` (opt-out with `LARP_NO_AUTO_RUNTIMES=1`).
 
-## Quick Start
+## How to Setup Properly
 
-### Standalone (GUI Launcher)
+### 1. Extract & Prepare Folder
 
-1. Download `cekcokgg-win64.zip` and `SHA256SUMS.txt` from the release (or build from source below), verify with `Get-FileHash -Algorithm SHA256 .\cekcokgg-win64.zip`, and extract outside your game directory.
-2. Open `cekcokgg-launcher.exe` (requires Microsoft Edge WebView2) and point it to your game folder.
-3. Run **PC Setup** to check pagefile/driver/GPU settings and install verified runtimes (D3D12, DLSS, Streamline, MFG-Unlocker, XeSS, FSR, SDL3).
-4. Pick your profile (**Low**, **Balanced [Default]**, or **High**), optionally click **Prepare Shaders**, and click **Play**. Saves and settings live in `%LOCALAPPDATA%\cekcokgg\data` (shared by the launcher and `cekcokgg.exe`); existing LarpCity saves can be imported from the Setup tab.
+1. Download `cekcokgg-win64.zip` and `SHA256SUMS.txt` from the release (or build from source below).
+2. Verify the archive hash in PowerShell:
+   ```powershell
+   Get-FileHash -Algorithm SHA256 .\cekcokgg-win64.zip
+   ```
+3. Extract `cekcokgg-win64.zip` to a **dedicated folder outside your game directory** (e.g. `C:\Games\cekcokGG\`). **Never** extract directly into your GTA VI game folder or overwrite original game files.
+4. Make sure the extracted folder keeps `shader-replace\`, `lang\id-ID\`, and `scripts\get-runtimes.ps1` alongside `cekcokgg.exe` and `cekcokgg-launcher.exe`.
 
-> **Mods:** Place trusted `.dll` / `.asi` mods in a `mods\` folder beside `cekcokgg.exe` (or set `LARP_MODS_DIR`; set `LARP_NO_MODS=1` to disable). `.asi` files beside `vicehook.dll` are left to ViceHook.
+### 2. Option A — GUI Launcher (`cekcokgg-launcher.exe`, Recommended)
 
-### Standalone (Command Line)
+1. Open `cekcokgg-launcher.exe`.
+2. In **First-Time Setup** (or **Settings**), select your game folder containing `game_scarlett_master.exe` (for example `C:\Games\Grand Theft Auto VI\game`).
+3. Open the **Setup** tab (**PC Setup**) and fix any flagged items (such as Windows pagefile / virtual memory size or GPU driver checks).
+4. Open **Runtimes** (or use **PC Setup**) to download and verify required DLLs beside `cekcokgg.exe`:
+   - **D3D12 Agility SDK (`1.620.2`)** *(required)*
+   - **SDL3** *(input)*
+   - **Upscalers / Frame Gen:** **DLSS** / **Streamline** / **MFG** (NVIDIA RTX), **FSR** (AMD Radeon), or **XeSS** (Intel Arc)
+5. Pick your **Game Language** (`English` or `Bahasa Indonesia (Mod)` powered by `lang\id-ID\*.json`).
+   > [!NOTE]
+   > **Launcher-only feature:** Game Language selection (`Bahasa Indonesia (Mod)` / `id-ID`) **only works when launching through `cekcokgg-launcher.exe`** (it is not active when running `cekcokgg.exe` directly from CLI or Americas Launcher).
+6. Pick your **Console Profile**:
+   - **`Low`**: Best for `<= 4.5 GB` VRAM GPUs and Intel Arc / UMA handhelds.
+   - **`Xbox S`** *(Default)*: Recommended for most PCs (`< 11 GB` VRAM); preserves original Series S visuals with core PC optimizations.
+   - **`Xbox X`**: Recommended for `11+ GB` VRAM GPUs wanting original Series X visuals.
+7. *(Optional, recommended before first play)* Click **Prepare Shaders** to pre-translate/compile shaders and minimize in-game stutter.
+8. Click **Play**.
 
-```powershell
-.\scripts\get-runtimes.ps1 -Components D3D12,DLSS,Streamline,MFG,XeSS,FSR,SDL3
-.\cekcokgg.exe run 'C:\Games\Grand Theft Auto VI\game\game_scarlett_master.exe' --execute
-```
+### 3. Option B — Command Line (`cekcokgg.exe`)
 
-- **Default profile:** `--console balanced` (omit `--console` to use default; follows `LARP_PROFILE` / `performance_profile` when set).
-- **Experimental Low:** `--console low`.
-- **High (1:1 Console):** `--console high`.
-- **Offline shader prewarm:** `.\cekcokgg.exe prepare-shaders 'C:\Games\Grand Theft Auto VI\game' --pipelines`
-- **Inspect active paths:** `.\cekcokgg.exe config` (defaults to `%LOCALAPPDATA%\cekcokgg\data` and `%LOCALAPPDATA%\cekcokgg\cache`; override with `LARP_DATA_DIR` / `LARP_CACHE_DIR`).
+1. Install the verified runtime DLLs into the build folder:
+   ```powershell
+   .\scripts\get-runtimes.ps1 -Components D3D12,DLSS,Streamline,MFG,XeSS,FSR,SDL3
+   ```
+   *(If skipped, `cekcokgg.exe` auto-downloads missing runtimes before launch unless `LARP_NO_AUTO_RUNTIMES=1` is set.)*
+2. *(Optional)* Pre-warm shaders offline:
+   ```powershell
+   .\cekcokgg.exe prepare-shaders 'C:\Games\Grand Theft Auto VI\game' --pipelines
+   ```
+3. Launch the game:
+   ```powershell
+   .\cekcokgg.exe run 'C:\Games\Grand Theft Auto VI\game\game_scarlett_master.exe' --execute
+   ```
+   - **Default profile:** `--console xbox-s` (omit `--console` to use default; follows `LARP_PROFILE` / `performance_profile` when set).
+   - **Low profile:** `--console low`
+   - **Xbox X profile:** `--console xbox-x`
+   - **Inspect active paths:** `.\cekcokgg.exe config`
+   - **Language note:** `Bahasa Indonesia (Mod)` (`id-ID`) **only works when launched via `cekcokgg-launcher.exe`**; direct CLI / Americas Launcher launches run in the default game language.
 
-### Americas Launcher / Shortcut Deploy
+### 4. Option C — Americas Launcher / Local Deploy
 
-Deploy `cekcokgg.exe` and `shader-replace\` directly into the Americas Launcher runner slot (`%LOCALAPPDATA%\AmericasLauncher\sources\custom\target\release`):
+Deploy `cekcokgg.exe`, `shader-replace\`, `lang\id-ID\`, and `README.md` directly into the Americas Launcher runner slot (`%LOCALAPPDATA%\AmericasLauncher\sources\custom\target\release`):
 
 ```powershell
 # Compile fresh x86-64-v3 release and deploy
@@ -109,6 +139,15 @@ Deploy `cekcokgg.exe` and `shader-replace\` directly into the Americas Launcher 
 .\scripts\deploy-americas.ps1 -PgoUse target\pgo-data -NativeCpu
 ```
 
+Or deploy both CLI + Launcher to local portable/shortcut targets using `npm run deploy:all` (`scripts\deploy.ps1 -Launcher`).
+
+### 5. Recommended In-Game Setup, Saves & Mods
+
+- **In-Game Controls Preset:** Set **Pause → Settings → Controls** to **`Classic`** so `Shift` = Sprint, `Ctrl` = Crouch, `Space` = Jump/Handbrake, `R` = Reload, `Q` = Cover, and PC key-cap prompts align out of the box.
+- **Overlays:** Press **`F9`** to cycle the performance HUD and **`F10`** to open the in-game settings & live keybind editor.
+- **Saves, Settings & Caches:** Stored in `%LOCALAPPDATA%\cekcokgg\data` and `%LOCALAPPDATA%\cekcokgg\cache` (shared by the launcher and `cekcokgg.exe`; override with `LARP_DATA_DIR` / `LARP_CACHE_DIR`). Existing LarpCity saves can be imported from the Launcher **Setup** tab.
+- **Mods:** Place trusted `.dll` / `.asi` mods in a `mods\` folder beside `cekcokgg.exe` (or set `LARP_MODS_DIR`; set `LARP_NO_MODS=1` to disable). `.asi` files beside `vicehook.dll` are left to ViceHook.
+
 ## Build from Source
 
 ### Prerequisites
@@ -116,7 +155,7 @@ Deploy `cekcokgg.exe` and `shader-replace\` directly into the Americas Launcher 
 - **Rust** via `rustup` (toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml))
 - **Visual Studio Build Tools** with the C++ x64 workload and Windows SDK
 - **x64 DirectX Shader Compiler (`dxc.exe`)** — auto-detected from `$env:DXC`, Windows Kits, `C:\VulkanSDK`, or `PATH`
-- **Node.js**, **pnpm** (or `corepack`), and **WebView2** (for `cekcokgg-launcher.exe`)
+- **Node.js** and **pnpm** (or `corepack`) for `cekcokgg-launcher.exe`
 
 ### Build & Package
 
@@ -135,7 +174,7 @@ cekcokGG includes native 1:1 raw mouse aiming, context-aware per-seat driving/bo
 | Key | Action |
 | --- | --- |
 | **`F9`** | Cycle performance HUD: **Off → Simple** (FPS, FG rate, frametime, 1% low) **→ Full** (frametime graph, GPU/CPU/busiest thread, RAM/VRAM pools, pipelines) **→ Off** |
-| **`F10`** | Open in-game **cekcokGG v0.5** settings & live **Controls** rebind editor (resolution, profiles, upscaler/sharpener, HDR, post-processing, keybinds) |
+| **`F10`** | Open in-game **cekcokGG v0.6.2** settings & live **Controls** rebind editor (resolution, profiles, upscaler/sharpener, HDR, post-processing, keybinds) |
 | **`F5`** | Force On-Foot control context toggle |
 | **`F6`** | Cursor lock / unlock |
 | **`F7`** | First-Person View toggle |

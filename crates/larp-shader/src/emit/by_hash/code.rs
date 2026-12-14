@@ -907,5 +907,53 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
             0x041D_0506,
         ],
     },
+    // CS_GenerateRayCoords (022eb4531da1421b): partial 2x2 groups on the right and bottom edges
+    // can run with out-of-bounds lanes, so keep only tiles inside the fog grid so padded
+    // lanes never take list slots needed by visible tiles.
+    Code {
+        len: 2240,
+        fnv: 0x344d_95a2_00f6_26b7,
+        from: 0x708,
+        to: 0x718,
+        every_host: true,
+        words: &[
+            0xBF88_002A, // 708 s_cbranch_execz 0x7b4 (the same exit, after the last barrier)
+            0xF424_0318, // 70c s_buffer_load_dwordx2 s[12:13], s[48:51], 0xb90 (width, height)
+            0xFA00_0B90, // 710
+            0xBF8C_C07F, // 714 s_waitcnt lgkmcnt(0)
+        ],
+    },
+    Code {
+        len: 2240,
+        fnv: 0x344d_95a2_00f6_26b7,
+        from: 0x750,
+        to: 0x75c,
+        every_host: true,
+        words: include!("fog_tile_bounds.rs"),
+    },
+    Code {
+        len: 2240,
+        fnv: 0x344d_95a2_00f6_26b7,
+        from: 0x76c,
+        to: 0x780,
+        every_host: true,
+        words: &[
+            0xD501_0002, // 76c v_cndmask_b32 v2, 1, 0, s4 (folds the list-select XOR)
+            0x0011_0081, // 770
+            0xD76F_0000, // 774 v_lshl_or_b32 v0, v0, 16, v5 (packs x:y)
+            0x0415_2100, // 778
+            0x7E02_0280, // 77c v_mov_b32 v1, 0 (an unused output channel)
+        ],
+    },
+    Code {
+        len: 2240,
+        fnv: 0x344d_95a2_00f6_26b7,
+        from: 0x798,
+        to: 0x79c,
+        every_host: true,
+        words: &[
+            0x9304_0D0C, // 798 s_mul_i32 s4, s12, s13 (the list stride)
+        ],
+    },
 ]
 }

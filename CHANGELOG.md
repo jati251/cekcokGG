@@ -1,3 +1,23 @@
+## 0.6.2 — AMD Radeon & Linux Support, 566,857-Entry Indonesian (`id-ID`) Localization, Shader/GPU & Launcher Updates
+
+### AMD Radeon Support (Ported from VODKA v0.7.0–v0.7.1)
+- **Radeon Shader & Pipeline Policies (`crates/larp-shader` & `crates/larp-gpu`):** Added `host_is_amd`, `rdna2_device`, and `set_host_rx_9000` adapter detection with AMD-specific defaults (`LARP_PLAIN_INTS`, `LARP_COHERENT_VIEWS`, `LARP_BVH_FENCES`, `LARP_HEAP_FIRST_LANE`, `LARP_NO_LIVE_QUADS`, `LARP_KILLS_GO_ON`, `LARP_AMD_FAST_FP`, `LARP_CLASSIFIER_UINT` `R32_UINT` classifier tile flags, and `LARP_HEAP_NONUNIFORM` per-lane resource selection on RDNA 2).
+- **Compiler & Hang Mitigations:** Added `amdxc64.dll` SEH compiler guard (`seh_guard.c` / `compiler_guard.rs` / `LARP_COMPILER_GUARD`), skipped the car glass prepass (`cad3ecfdcdcf2a7d`) on RDNA 2 / RX 9000 / unrecognized Radeon GPUs (retaining Navi 31/32/33 including RX 7600M XT `0x73F0`, override via `LARP_AMD_GLASS_PREPASS`), capped default AMD pipeline workers at 8, and added `AmdBranches` (`branch_on_plain_conditions`, `fold_ped_search`) plus Wave64→Wave32 fallback and `shaders/replace/0aa7934094794dbf.compute.hlsl` for Wave64 Proton/Wine facial animation.
+- **Cache Key & Slab Opt-Out:** Included RDNA 2 and effective `LARP_KILLS_GO_ON` policy in the shader translation cache key (`shader_cache.rs`), and added `LARP_COPY_SLAB` opt-out in `ownedslab.rs`.
+
+### Experimental Linux Support (Ported from VODKA v0.7.0–v0.7.1)
+- **Linux Launcher & Wrappers (`linux/` & `.github/workflows/linux.yml`):** Added the Python/Tk desktop launcher (`linux/launcher.py`), Proton (umu) and Wine CLI wrappers (`linux/run.sh`, `linux/setup.sh`, `linux/common.sh`, `linux/build.sh`, `linux/package.py`), unit tests (`linux/tests/`), and Linux CI workflow adapted for `cekcokgg.exe`.
+- **Offline Shader Preparation Modes:** Added `--prepare-mode <full|balanced|fast>` to `cekcokgg prepare-shaders` (`apps/larp/src/main.rs` & `translate.rs`).
+
+### Indonesian (`id-ID`) Localization Expansion (`220,239 → 566,857` Entries)
+- **Help Tips & Action Prompt Hook:** Hooked `CTextObject::SetResolvedText` (`0x00C3FA80`) with `Tip:` and trim fallbacks (`af27ba4`).
+- **Swarm Waves 14–46 (`lang/id-ID/*.json`):** Expanded the modular Indonesian dictionary from 40 files (`220,239` entries) to **86 files (`566,857` entries)** covering `story000` and `story_extra` dialogue/subtitles.
+
+### Engine, GPU, Shader & Launcher Improvements
+- **CPU & GPU Runtime:** Added `LARP_TEXTURE_AT_CACHE` (`crates/larp-gpu/src/resource/texture_at_cache.rs`), `LARP_RECORD_PRIORITY` (`crates/larp-hle/src/modules/placement.rs`), FSR reset/gap tracking (`crates/larp-gpu/src/fsr.rs`), and updates to `fillclose.rs`, `mips.rs`, `texevents.rs`, `barriers.rs`, `rt.rs`, and `host/sweepfree.rs`.
+- **DXIL Optimizer:** Added `fog_tile_bounds` (`crates/larp-shader/src/emit/by_hash/fog_tile_bounds.rs` + `tests/fog_tile_bounds.rs`), `fold_scaled_integer_guards`, and `share_view_shift_bounds` (`opt.rs`).
+- **Launcher & Docs:** Updated Launcher UI/setup (`launcher/src/main.ts`, `redesign.css`, `setup-view.ts`, `launcher/src-tauri/src/main.rs`), `README.md`, `docs/game/README.md`, and `scripts/deploy*.ps1`.
+
 ## 0.6.1 — Complete 220,239-Entry Indonesian (`id-ID`) Localization (100% UI, Tips, Phone/Snapmatic & Ambient NPCs)
 
 - **100% Full `0DRP` Coverage (`220,239` Entries across 40 Modular Files):** Completed **Swarm Waves 7–13** (`+181,852` verified entries, `0` RAGE token errors), covering multi-page `0DRP` UI/Tips/Help pools (`Tip: Threat Indicators...`, `Tip: Openly carrying a weapon...`, `View Comments`, `Scroll`), Phone SMS/Snapmatic/social media posts, and all open-world ambient NPC/pedestrian/police chatter.

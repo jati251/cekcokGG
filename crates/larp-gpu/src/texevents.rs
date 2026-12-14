@@ -2892,38 +2892,87 @@ pub(crate) fn handle_shows(handle: u64, key: [u32; 14], first: u32, shape: Arc<S
 /// ([`handle_shows`]), it is the entry from now on, and those that waited
 /// before it, exchanged earlier and never shown, are passed over. One
 /// that waits behind it stays, for the drain that sends it.
-pub(crate) fn handle_sent(handle: u64, hosted: &Arc<Hosted>) {
-    let made = with_registry(|r| {
-        let Some(waiting) = r.waiting.get_mut(&handle) else { return false };
-        let Some(at) = waiting.iter().position(|e| Arc::ptr_eq(&e.hosted, hosted)) else { return false };
-        let mut ahead: Vec<Entry> = waiting.drain(..=at).collect();
-        if waiting.is_empty() {
-            r.waiting.remove(&handle);
+pub(crate) fn handles_sent(sent: &[(u64, Arc<Hosted>)]) {
+    if sent.is_empty() {
+        return;
+    }
+    let mut changed = with_registry(|r| {
+        let mut changed = Vec::with_capacity(sent.len().min(r.waiting.len()));
+        for (handle, hosted) in sent {
+            if r.waiting.is_empty() {
+                break;
+            }
+            if handle_sent_in(r, *handle, hosted) {
+                changed.push(*handle);
+            }
         }
-        let Some(entry) = ahead.pop() else { return false };
-        add(HANDLE_PASSED, ahead.len() as u64);
-        for e in ahead {
-            e.hosted.leave();
-        }
-        // (The handle's entry leaves only at its release, which takes
-        // those waiting with it.)
-        let Some(shown) = r.entries.get_mut(&handle) else {
-            entry.hosted.leave();
-            return false;
-        };
-        std::mem::replace(shown, entry).hosted.leave();
-        add(HANDLE_SENT, 1);
-        true
+        changed
     });
-    if made {
+    distinct_handles(&mut changed, None);
+    for handle in changed {
         told(handle);
     }
 }
 
+fn handle_sent_in(r: &mut Registry, handle: u64, hosted: &Arc<Hosted>) -> bool {
+    let Some(waiting) = r.waiting.get_mut(&handle) else { return false };
+    let Some(at) = waiting.iter().position(|e| Arc::ptr_eq(&e.hosted, hosted)) else { return false };
+    let mut ahead: Vec<Entry> = waiting.drain(..=at).collect();
+    if waiting.is_empty() {
+        r.waiting.remove(&handle);
+    }
+    let Some(entry) = ahead.pop() else { return false };
+    add(HANDLE_PASSED, ahead.len() as u64);
+    for e in ahead {
+        e.hosted.leave();
+    }
+    // (The handle's entry leaves only at its release, which takes
+    // those waiting with it.)
+    let Some(shown) = r.entries.get_mut(&handle) else {
+        entry.hosted.leave();
+        return false;
+    };
+    std::mem::replace(shown, entry).hosted.leave();
+    add(HANDLE_SENT, 1);
+    true
+}
+
 /// The title slots whose host slot shows a texture of the entry at
 /// `address` (a mip handle's, `crate::mips`).
+#[allow(dead_code)]
 pub(crate) fn slots_showing(address: u64) -> Vec<u64> {
     with_registry(|r| r.by_address.get(&address).map(|v| v.iter().map(|(h, _)| *h).collect()).unwrap_or_default())
+}
+
+/// All distinct title slots whose host slot shows a texture for any of
+/// `addresses`, gathered under one registry lock (larpcity/larp#5399).
+pub(crate) fn slots_showing_batch(addresses: &[u64]) -> Vec<u64> {
+    if addresses.is_empty() {
+        return Vec::new();
+    }
+    with_registry(|r| collect_slots_showing(addresses, &r.by_address))
+}
+
+fn collect_slots_showing<T>(
+    addresses: &[u64],
+    by_address: &std::collections::BTreeMap<u64, Vec<(u64, T)>>,
+) -> Vec<u64> {
+    let mut seen_addrs = crate::host::FastSet::default();
+    let mut seen_slots = crate::host::FastSet::default();
+    let mut out = Vec::new();
+    for &address in addresses {
+        if !seen_addrs.insert(address) {
+            continue;
+        }
+        if let Some(entries) = by_address.get(&address) {
+            for &(slot, _) in entries {
+                if seen_slots.insert(slot) {
+                    out.push(slot);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// `len` bytes of the upload memory the registry's copies are cut from: the
@@ -3937,6 +3986,41 @@ impl Upload {
     }
 }
 
+/// First occurrence in drain order. The small case needs no hash table.
+/// No slot or address is remembered across a drain or a publication.
+fn distinct_handles(first: &mut Vec<u64>, second: Option<&mut Vec<u64>>) {
+    let total = first.len() + second.as_ref().map_or(0, |v| v.len());
+    if total <= 1 {
+        return;
+    }
+    if second.as_ref().is_none_or(|v| v.is_empty()) && first.is_sorted() {
+        first.dedup();
+        return;
+    }
+    if total <= 8 {
+        let mut seen = [0; 8];
+        let mut n = 0;
+        let mut unique = |h: &u64| {
+            if seen[..n].contains(h) {
+                return false;
+            }
+            seen[n] = *h;
+            n += 1;
+            true
+        };
+        first.retain(&mut unique);
+        if let Some(second) = second {
+            second.retain(unique);
+        }
+        return;
+    }
+    let mut seen = crate::host::FastSet::with_capacity_and_hasher(total, Default::default());
+    first.retain(|&h| seen.insert(h));
+    if let Some(second) = second {
+        second.retain(|&h| seen.insert(h));
+    }
+}
+
 /// What a submission puts ahead of its lists ([`take`]).
 pub(crate) struct Drained {
     /// Slots showing that texture, whose memory the title released: made
@@ -3972,7 +4056,7 @@ pub(crate) fn take() -> Option<Drained> {
     if filled_on() {
         filled_watch();
     }
-    let (pending, mirrors, unbind, remakes) = loop {
+    let (pending, mut mirrors, unbind, mut remakes) = loop {
         let taken = with_queue(|q| {
             let unread: Vec<_> = q.uploads.iter()
                 .filter(|p| matches!(*p.late.state(), Bytes::Waiting | Bytes::Reading))
@@ -4002,6 +4086,7 @@ pub(crate) fn take() -> Option<Drained> {
         }
     };
     add(DRAINS, 1);
+    distinct_handles(&mut mirrors, Some(&mut remakes));
     let mut uploads = Vec::with_capacity(pending.len());
     #[cfg(feature = "diagnostics")]
     let now = crate::frame::current();

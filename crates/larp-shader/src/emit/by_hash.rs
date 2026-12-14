@@ -382,11 +382,15 @@ fn lowering_of(h: u64) -> Lowering {
     }
 }
 
-/// Whether the classifiers' packed tile flags are typed R32_UINT
-/// (`LARP_CLASSIFIER_UINT`): off unless asked, see [`lowering_of`].
-fn classifier_uint() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_CLASSIFIER_UINT").is_some())
+/// Whether the classifiers use R32_UINT for packed tile flags. Adapted from
+/// VGLALALA/vodka-rdna 6b35050 and iceboerg00/larp-amd 526e909. This loses
+/// tiled shadows on RTX 5060, so only AMD uses it by default.
+pub fn classifier_uint() -> bool {
+    static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    let asked = ASKED.get_or_init(|| {
+        super::lighting_override(std::env::var("LARP_CLASSIFIER_UINT").ok().as_deref())
+    });
+    asked.unwrap_or_else(super::host_is_amd)
 }
 
 thread_local! {

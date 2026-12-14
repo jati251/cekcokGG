@@ -38,3 +38,13 @@ Dokumentasi lengkap hasil inspeksi folder game (`C:\Games\Grand Theft Auto VI\ga
 - **[../SERIES_S_CALLERS_AUDIT.md](../SERIES_S_CALLERS_AUDIT.md)** — Audit caller mode Series S (`0x60`) di dalam binary game.
 - **[../PC_OPTIMIZED_ROADMAP.md](../PC_OPTIMIZED_ROADMAP.md)** — Sejarah riset dan roadmap optimasi PC.
 - **[../PASCAL_1050TI_ARCHITECTURE.md](../PASCAL_1050TI_ARCHITECTURE.md)** — Arsitektur fallback hardware untuk GPU non-DXR / 4 GB VRAM.
+
+---
+
+## Cara Setup yang Benar (How to Setup Properly)
+
+Untuk panduan instalasi lengkap, lihat **[README.md (How to Setup Properly)](../../README.md#how-to-setup-properly)**:
+1. Ekstrak `cekcokgg-win64.zip` ke folder terpisah **di luar** folder game (jangan menimpa file asli game).
+2. Buka `cekcokgg-launcher.exe`, arahkan ke folder game (`game_scarlett_master.exe`), lalu jalankan **PC Setup** & unduh **Runtimes** (`D3D12` Agility SDK `1.620.2`, `SDL3`, serta `DLSS`/`FSR`/`XeSS`).
+3. Pilih **Language** (`English` atau `Bahasa Indonesia (Mod)` dari `lang/id-ID/` — **catatan: pilihan bahasa hanya berfungsi jika dijalankan melalui `cekcokgg-launcher.exe`**) dan **Console Profile** (`Low`, `Xbox S` [Default], atau `Xbox X`), lalu klik **Prepare Shaders** sebelum **Play**.
+4. Di dalam game, atur **Pause → Settings → Controls** ke **`Classic`**, dan gunakan **`F9`** / **`F10`** untuk HUD performa & pengaturan cekcokGG.

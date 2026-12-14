@@ -200,10 +200,23 @@ static SLABS: Mutex<Slabs<ID3D12Heap>> = Mutex::new(Slabs {
     now: None,
 });
 
+/// Whether owned-copy slab placement is enabled (`LARP_COPY_SLAB`, default on).
+fn enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        !std::env::var("LARP_COPY_SLAB")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+    })
+}
+
 /// A heap and an offset in it, never placed before, for a buffer of
 /// `size` bytes, and the place to keep with the copy; `None` for a copy to
 /// commit on its own.
 pub(crate) fn place(size: u64) -> Option<(ID3D12Heap, u64, Placed)> {
+    if !enabled() {
+        return None;
+    }
     let (heap_size, slack) = slab_limits(
         crate::cardmem::ultra_tight_budget(),
         true,

@@ -332,6 +332,27 @@ body {
   right: 4px !important;
 }
 
+.launcher-promo-pill {
+  position: absolute;
+  top: 20px;
+  left: 32px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: rgba(10, 18, 24, 0.72);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(45, 212, 191, 0.32);
+  color: #a7f3d0;
+  font-size: 12px;
+  letter-spacing: 0.01em;
+}
+.launcher-promo-pill[hidden] {
+  display: none;
+}
+
 .launcher-cta-row {
   display: flex;
   align-items: center;

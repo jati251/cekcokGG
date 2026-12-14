@@ -120,6 +120,8 @@ export function renderSetup(state: SetupRenderState): string {
           <div class="runtimes-dir"><span class="runtimes-dir-text">${needsAdmin ? 'Some fixes ask for administrator approval once. ' : ''}Nothing changes until you press a button.</span></div>
         </div>
         <div class="runtimes-top-actions">
+          <button type="button" class="btn sm" data-action="add-to-desktop" title="Create Desktop Shortcut">${icons.download}<span>Add to Desktop</span></button>
+          <button type="button" class="btn sm" data-action="open-appdata" title="Open AppData Folder">${icons.folder}<span>AppData</span></button>
           <button type="button" class="btn sm" data-action="setup-recheck"${setupLoading ? ' disabled' : ''}>${icons.refresh}<span>Recheck</span></button>
           <button type="button" class="btn primary" data-action="setup-apply-all"${!fixable.length || setupBusy || setupLoading ? ' disabled' : ''}>
             ${icons.check}<span>${fixable.length ? `Apply all recommended (${fixable.length})` : 'Nothing to fix'}</span>

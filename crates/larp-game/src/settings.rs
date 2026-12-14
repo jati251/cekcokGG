@@ -424,7 +424,7 @@ pub const SETTINGS: &[Setting] = &[
         about: "Profile preset: low, xbox-s (original Xbox S), or xbox-x (original Xbox X).",
         target: Target::PerformanceProfile,
         choices: &[c("low", 0.0), c("xbox-s", 1.0), c("xbox-x", 2.0)],
-        when: When::Now,
+        when: When::Start("the console profile is chosen once at startup"),
         env: Some("LARP_PROFILE"),
     },
     Setting {

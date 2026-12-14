@@ -19,6 +19,9 @@ use windows::core::{Interface, PCSTR};
 use super::{Shader, Translated};
 use crate::host::host;
 
+#[path = "compiler_guard.rs"]
+pub(crate) mod compiler_guard;
+
 /// A stream's graphics state, owned (the title's stream lives only for the
 /// creation call). Subobjects the stream leaves out keep D3D12's defaults.
 pub(crate) struct GraphicsState {
@@ -1131,7 +1134,14 @@ impl HostPipeline {
                 // SAFETY: the description points at live data; the cached
                 // blob outlives the call.
                 |cached| unsafe {
-                    host.device.CreateComputePipelineState(&*with_cached(&desc, cached, |d, c| d.CachedPSO = c))
+                    compiler_guard::create(
+                        compiler_guard::PipelineDesc::Compute(
+                            &host.device,
+                            &*with_cached(&desc, cached, |d, c| d.CachedPSO = c),
+                        ),
+                        &name,
+                        "compute",
+                    )
                 },
             );
             let pso = match made {
@@ -1356,7 +1366,14 @@ impl HostPipeline {
                 // SAFETY: the description points at live data; the cached
                 // blob outlives the call.
                 |cached| unsafe {
-                    host.device.CreateGraphicsPipelineState(&*with_cached(desc, cached, |d, c| d.CachedPSO = c))
+                    compiler_guard::create(
+                        compiler_guard::PipelineDesc::Graphics(
+                            &host.device,
+                            &*with_cached(desc, cached, |d, c| d.CachedPSO = c),
+                        ),
+                        name,
+                        "graphics",
+                    )
                 },
             )
         };
@@ -1515,7 +1532,13 @@ fn stream_pipeline<S>(
         kind,
         |cached| match cached {
             // SAFETY: the stream holds whole subobjects pointing at live data.
-            None => unsafe { device.CreatePipelineState(&desc) },
+            None => unsafe {
+                compiler_guard::create(
+                    compiler_guard::PipelineDesc::Stream(&device, &desc),
+                    name,
+                    kind,
+                )
+            },
             Some(_) => {
                 let mut with = Cached {
                     // SAFETY: subobjects of plain data and borrowed
@@ -1528,7 +1551,13 @@ fn stream_pipeline<S>(
                     pPipelineStateSubobjectStream: std::ptr::from_mut(&mut with).cast(),
                 };
                 // SAFETY: as above; the cached blob outlives the call.
-                unsafe { device.CreatePipelineState(&desc) }
+                unsafe {
+                    compiler_guard::create(
+                        compiler_guard::PipelineDesc::Stream(&device, &desc),
+                        name,
+                        kind,
+                    )
+                }
             }
         },
     )

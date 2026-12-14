@@ -1942,6 +1942,14 @@ fn create() -> windows::core::Result<Host> {
         let nvidia = vendor_id == 0x10de;
         let amd = vendor_id == 0x1002;
         let intel = vendor_id == 0x8086;
+        let device_id = adapter_desc.map_or(0, |d| d.DeviceId);
+        let rdna2 = amd && larp_shader::emit::rdna2_device(device_id);
+        larp_shader::emit::set_host_amd(amd);
+        larp_shader::emit::set_host_rdna2(rdna2);
+        let rx_9000 = larp_shader::emit::set_host_rx_9000(vendor_id, device_id);
+        if amd {
+            crate::pipeline::set_glass_safe_device(device_id);
+        }
         let mut arch1 = D3D12_FEATURE_DATA_ARCHITECTURE1::default();
         let uma = device
             .CheckFeatureSupport(
@@ -2111,6 +2119,33 @@ fn create() -> windows::core::Result<Host> {
             tracing::info!(
                 bits = larp_shader::emit::host_float_bits(),
                 "NVIDIA float forms enabled (LARP_HOST_FLOAT: FMax/FMin, med3 clamp, legacy_mul)"
+            );
+        }
+        if amd {
+            tracing::info!(
+                rdna2,
+                rx_9000,
+                bvh_fences = larp_shader::emit::bvh_fences_enabled(),
+                heap_first_lane = larp_shader::emit::heap_first_lane_enabled(),
+                coherent_views = larp_shader::emit::coherent_views_enabled(),
+                no_live_quads = larp_shader::emit::no_live_quads(),
+                kills_go_on = larp_shader::emit::kills_go_on_key().as_deref().unwrap_or("off"),
+                shader_opt = larp_shader::emit::shader_opt(),
+                classifier_uint = larp_shader::emit::classifier_uint(),
+                "host device: AMD card, its workarounds are on"
+            );
+        }
+        if let Some(programs) = larp_shader::emit::kills_go_on_elsewhere() {
+            tracing::warn!(
+                programs,
+                "LARP_KILLS_GO_ON: not applied: it is for AMD cards, and this host is not one"
+            );
+        }
+        let unread = larp_shader::emit::kills_go_on_unread();
+        if !unread.is_empty() {
+            tracing::warn!(
+                ?unread,
+                "LARP_KILLS_GO_ON: entries that are no 16-digit shader hash (nor all, nor 0); the value is read as unset unless all is in it"
             );
         }
         tracing::info!("host device: D3D12 device made");
@@ -7138,9 +7173,8 @@ impl PreludeSends {
         if let Some(scatter) = self.heap_scatter.take() {
             scatter.signal(host);
         }
-        for handle in self.mips_sent.drain(..) {
-            crate::mips::sent(handle);
-        }
+        crate::mips::sent(&self.mips_sent);
+        self.mips_sent.clear();
     }
 
     fn prepend_into(&mut self, target: &mut Vec<Option<ID3D12CommandList>>, ends: &mut [usize]) {
@@ -8223,6 +8257,7 @@ impl Host {
             return;
         }
         let _zone = larp_tracy::zone!("mips: the handles' copies");
+        crate::mips::prepare_burst(&ops);
         struct Seen {
             hosted: std::sync::Arc<Hosted>,
             texture: ID3D12Resource,
@@ -8415,20 +8450,21 @@ impl Host {
         for s in &seen {
             s.hosted.drained();
         }
-        for (handle, hosted) in &shows {
+        for (_handle, hosted) in &shows {
             hosted.set_sent(number);
-            // One exchanged with no drain's copies behind it waited behind
-            // the handle's entry: it is the entry from here on, before the
-            // handle's slots are made again below.
-            crate::texevents::handle_sent(*handle, hosted);
-            // A loaded handle's upload is on the queue ahead of anything
-            // sent from here on (`crate::mips::level_image`). When coalesced,
-            // notify once `ExecuteCommandLists` has submitted the batch.
-            if let Some(batch) = coalesce.as_deref_mut() {
-                batch.mips_sent.push(*handle);
-            } else {
-                crate::mips::sent(*handle);
-            }
+        }
+        // One exchanged with no drain's copies behind it waited behind
+        // the handle's entry: it is the entry from here on, before the
+        // handle's slots are made again below.
+        crate::texevents::handles_sent(&shows);
+        // A loaded handle's upload is on the queue ahead of anything
+        // sent from here on (`crate::mips::level_image`). When coalesced,
+        // notify once `ExecuteCommandLists` has submitted the batch.
+        if let Some(batch) = coalesce.as_deref_mut() {
+            batch.mips_sent.extend(shows.iter().map(|(handle, _)| *handle));
+        } else {
+            let handles: Vec<u64> = shows.iter().map(|(handle, _)| *handle).collect();
+            crate::mips::sent(&handles);
         }
         if ahead {
             self.card_sent(crate::queues::GRAPHICS);
@@ -8442,12 +8478,11 @@ impl Host {
         }
         drop(seen);
         drop(ops);
-        for (handle, _) in shows {
-            let slots = crate::texevents::slots_showing(handle);
-            crate::mips::remade(slots.len() as u64);
-            for slot in slots {
-                crate::descriptor::remake(slot, crate::descriptor::host::By::Drain);
-            }
+        let addresses: Vec<u64> = shows.into_iter().map(|(handle, _)| handle).collect();
+        let slots = crate::texevents::slots_showing_batch(&addresses);
+        crate::mips::remade(slots.len() as u64);
+        for slot in slots {
+            crate::descriptor::remake(slot, crate::descriptor::host::By::Drain);
         }
     }
 

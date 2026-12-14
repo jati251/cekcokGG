@@ -560,9 +560,7 @@ fn act_on(s: &mut State, act: u32) {
     } else if act & (RIGHT | NEXT_PAGE) != 0 {
         s.menu.page = (page + 1) % PAGE_COUNT;
     } else if act & CONFIRM != 0 {
-        let env_locked = s.opts[o].def.target != Target::PerformanceProfile
-            && s.opts[o].def.env.is_some()
-            && s.opts[o].env.is_some();
+        let env_locked = s.opts[o].def.env.is_some() && s.opts[o].env.is_some();
         if env_locked {
             if let Some(var) = s.opts[o].def.env {
                 s.menu.note = Some(format!(
@@ -570,14 +568,7 @@ fn act_on(s: &mut State, act: u32) {
                 ));
             }
         } else {
-            let current = if s.opts[o].def.target == Target::PerformanceProfile {
-                s.opts[o].running.or(s.opts[o].wanted).or_else(|| {
-                    s.opts[o].env.as_ref().map(|(_, v)| v.round() as usize)
-                })
-            } else {
-                s.opts[o].wanted
-            };
-            s.menu.edit = Some(index(current));
+            s.menu.edit = Some(index(s.opts[o].wanted));
         }
     } else if act & BACK != 0 {
         close(s);
@@ -597,8 +588,7 @@ fn act_on(s: &mut State, act: u32) {
 /// once, and given to the title at once or at the next start.
 fn change(s: &mut State, o: usize, to: Pick) {
     let opt = &mut s.opts[o];
-    let is_profile = opt.def.target == Target::PerformanceProfile;
-    if !is_profile && opt.wanted == to {
+    if opt.wanted == to {
         return;
     }
     let (was, def) = (opt.text(opt.running.or(opt.wanted)), opt.def);
@@ -609,16 +599,7 @@ fn change(s: &mut State, o: usize, to: Pick) {
         Ok(()) => format!("written to {}", s.path.display()),
         Err(e) => format!("not written to {} ({e})", s.path.display()),
     };
-    let when = if is_profile {
-        s.opts[o].running = to;
-        let choice = to.unwrap_or(1);
-        let queued = super::apply_profile_live(s, choice);
-        if s.live {
-            format!("at once ({queued} live RAGE settings queued)")
-        } else {
-            "at the next start (no live settings hook)".to_owned()
-        }
-    } else {
+    let when = {
         let opt = &mut s.opts[o];
         match opt.when(s.live) {
             w @ (When::Now | When::Reset) if !def.target.in_block() => {

@@ -697,6 +697,66 @@ pub extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> 
     host!("kernel32.dll", "SetThreadPriority": extern "system" fn(*mut c_void, i32) -> i32)(thread, clamped)
 }
 
+fn recording_opt_in(value: Option<&str>) -> bool {
+    value.is_some_and(|s| {
+        let s = s.trim();
+        s == "1" || s.eq_ignore_ascii_case("on") || s.eq_ignore_ascii_case("true")
+    })
+}
+
+/// Opt-in pending timing on this runtime. Adapted from ka1qux/clancy-larp
+/// 9be9ccf (GPL-3.0-or-later). Here list resets can be replayed by helpers,
+/// so the runner scopes the boost to the title's actual render phases.
+pub fn recording_priority_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| recording_opt_in(std::env::var("LARP_RECORD_PRIORITY").ok().as_deref()))
+}
+
+/// Preserve the title's priority cap and any priority change during a phase.
+/// In particular, a serial phase can run on a thread with other duties.
+pub fn with_recording_priority<T>(record: impl FnOnce() -> T) -> T {
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadPriority, SetThreadPriority};
+    if !recording_priority_enabled() {
+        return record();
+    }
+    // SAFETY: the pseudo-handle is used synchronously on the calling thread.
+    let thread = unsafe { GetCurrentThread() };
+    record_at_priority(
+        title_priority_max(),
+        || unsafe { GetThreadPriority(thread) },
+        |priority| unsafe { SetThreadPriority(thread, priority) != 0 },
+        record,
+    )
+}
+
+fn record_at_priority<T>(
+    cap: Option<i32>,
+    get: impl Fn() -> i32,
+    set: impl Fn(i32) -> bool,
+    record: impl FnOnce() -> T,
+) -> T {
+    use windows_sys::Win32::System::Threading::THREAD_PRIORITY_HIGHEST;
+    let target = cap.map_or(THREAD_PRIORITY_HIGHEST, |max| max.min(THREAD_PRIORITY_HIGHEST));
+    let before = get();
+    // GetThreadPriority returns i32::MAX on failure, which also skips the raise.
+    if before >= target || !set(target) {
+        return record();
+    }
+    struct Restore<F: Fn()>(F);
+    impl<F: Fn()> Drop for Restore<F> {
+        fn drop(&mut self) {
+            (self.0)();
+        }
+    }
+    let _restore = Restore(|| {
+        if get() == target && !set(before) {
+            static WARNED: OnceLock<()> = OnceLock::new();
+            WARNED.get_or_init(|| tracing::warn!("thread placement: could not restore priority after recording"));
+        }
+    });
+    record()
+}
+
 /// Keeps Windows wake boosts active when the title tries to disable them.
 pub extern "system" fn SetProcessPriorityBoost(process: *mut c_void, disable: i32) -> i32 {
     static KEEP: OnceLock<bool> = OnceLock::new();

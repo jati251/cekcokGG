@@ -232,7 +232,7 @@ pub(crate) fn label(text: String) {
 }
 
 /// The pipeline this thread is making ([`label`]).
-fn label_now() -> String {
+pub(super) fn label_now() -> String {
     LABEL.with(|l| l.borrow().clone())
 }
 

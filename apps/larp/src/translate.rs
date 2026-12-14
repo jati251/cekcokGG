@@ -199,7 +199,13 @@ pub fn run(
     }
     let device = open_host(pipelines, Host::new)?.map(|h| (h, host::stub_ps()));
     let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
-    let threads = worker_threads(jobs, logical, pipelines, larp_gpu::pipeline::compile_slots);
+    let threads = worker_threads(
+        jobs,
+        logical,
+        pipelines,
+        larp_shader::emit::host_is_amd(),
+        larp_gpu::pipeline::compile_slots,
+    );
     let seen = Mutex::new(HashSet::new());
     let total = Mutex::new(Tally::default());
     for root in &paths {
@@ -850,12 +856,14 @@ fn worker_threads(
     jobs: Option<usize>,
     logical: usize,
     pipelines: bool,
+    amd: bool,
     slots: impl Fn(usize) -> usize,
 ) -> usize {
     if !pipelines {
         return jobs.unwrap_or(logical).max(1);
     }
-    let wanted = jobs.map_or_else(|| (logical * 3 / 4).clamp(2, 24), |j| j.clamp(1, 24));
+    let cap = if amd { 8 } else { 24 };
+    let wanted = jobs.map_or_else(|| (logical * 3 / 4).clamp(2, cap), |j| j.clamp(1, 24));
     slots(wanted).clamp(1, wanted)
 }
 
@@ -914,15 +922,27 @@ fn each_container(paths: &[PathBuf], mut f: impl FnMut(std::borrow::Cow<'_, [u8]
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum PrepareMode {
+    /// Warm host pipelines for all translated shaders.
+    Full,
+    /// Warm compute and previously used pipelines.
+    Balanced,
+    /// Translate shaders only without compiling host pipelines.
+    Fast,
+}
+
 /// Pre-warms the gameplay disk shader cache (`LARP_CACHE_DIR/shaders`) using
 /// the exact same host device limits, wave width, and BLAKE3 cache key as
 /// `larp run`, emitting `PROGRESS <done>/<total>` lines for the launcher.
 pub fn prepare_shaders(
     paths: Vec<PathBuf>,
-    pipelines: bool,
+    mode: PrepareMode,
     jobs: Option<usize>,
 ) -> Result<()> {
     use std::io::Write as _;
+
+    let pipelines = mode != PrepareMode::Fast;
 
     let paths = crate::default_paths(paths)?;
     let cfg = larp_core::Config::load()?;
@@ -958,7 +978,13 @@ pub fn prepare_shaders(
     }
 
     let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
-    let threads = worker_threads(jobs, logical, pipelines, larp_gpu::pipeline::compile_slots);
+    let threads = worker_threads(
+        jobs,
+        logical,
+        pipelines,
+        larp_shader::emit::host_is_amd(),
+        larp_gpu::pipeline::compile_slots,
+    );
     let done = AtomicUsize::new(0);
     let ok_count = AtomicUsize::new(0);
     let pipe_count = AtomicUsize::new(0);

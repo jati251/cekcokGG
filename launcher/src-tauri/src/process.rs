@@ -572,13 +572,6 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         child.env("LARP_DSTORAGE_CACHE_GB", cap.to_string());
     }
 
-    if matches!(
-        launch.console.as_str(),
-        "low" | "xbox-s" | "xbox-x" | "balanced" | "high"
-    ) {
-        child.env("LARP_PROFILE", &launch.console);
-    }
-
     child
         .arg("run")
         .arg(paths.game_dir.join(GAME_EXE))

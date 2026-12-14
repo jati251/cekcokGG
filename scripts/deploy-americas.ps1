@@ -169,6 +169,12 @@ if (Test-Path -LiteralPath $srcLang -PathType Container) {
     New-Item -ItemType Directory -Path $destLang -Force | Out-Null
     Copy-Item -Path (Join-Path $srcLang '*.json') -Destination $destLang -Force
 }
+foreach ($docFile in @('README.md', 'CHANGELOG.md', 'LICENSE')) {
+    $srcDoc = Join-Path $repo $docFile
+    if (Test-Path -LiteralPath $srcDoc -PathType Leaf) {
+        Copy-Item -LiteralPath $srcDoc -Destination (Join-Path $destRelease $docFile) -Force
+    }
+}
 
 # Seed runtime DLLs/folders (SDL3, D3D12, DLSS, FSR, XeSS, Streamline, MFG) if missing
 $runtimeItems = @('SDL3.dll', 'sdl3-license.txt', 'D3D12', 'dlss', 'dlss-int8', 'fsr', 'mfg', 'streamline', 'xess')

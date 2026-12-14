@@ -1139,6 +1139,72 @@ pub fn landed(into: Destination, ok: bool) {
     });
 }
 
+/// The drain still resolves every reference and owns the command order.
+/// Adapted from larpcity/larp#5698, including VODKA's GPU detile ops.
+pub(crate) fn prepare_burst(ops: &[Op]) {
+    const MIN_BATCH: usize = 64;
+    if ops.len() < MIN_BATCH {
+        return;
+    }
+    let mut seen = crate::host::FastSet::default();
+    let mut pending = Vec::new();
+    let mut note = |h: &Arc<Hosted>| {
+        if h.made().is_none() && !h.unmade() && seen.insert(Arc::as_ptr(h) as usize) {
+            pending.push(h.clone());
+        }
+    };
+    for op in ops.iter().rev() {
+        match op {
+            Op::Copy { from, into, .. } => {
+                note(into);
+                note(from);
+            }
+            Op::Upload { into, .. } => note(into),
+            Op::Shows { hosted, .. } => note(hosted),
+        }
+    }
+    if pending.len() < MIN_BATCH {
+        return;
+    }
+
+    // One bounded queue per helper. On a small CPU, a full queue or a
+    // failed thread start, normal inline resolution covers the remainder.
+    static HELPERS: OnceLock<Vec<Ahead<Vec<Arc<Hosted>>>>> = OnceLock::new();
+    let helpers = HELPERS.get_or_init(|| {
+        let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
+        (0..burst_workers(cpus))
+            .filter_map(|_| {
+                Ahead::start("larp-mips-burst", 1, |batch: Vec<Arc<Hosted>>| {
+                    for h in batch {
+                        let _ = h.texture(crate::texevents::Maker::Drain);
+                    }
+                })
+            })
+            .collect()
+    });
+    if helpers.is_empty() {
+        return;
+    }
+    let share = pending.len().div_ceil(helpers.len() + 1);
+    for (helper, chunk) in helpers.iter().zip(pending.chunks(share)) {
+        let _ = helper.give(chunk.to_vec());
+    }
+}
+
+fn burst_workers(cpus: usize) -> usize {
+    (cpus / 2).saturating_sub(1).min(3)
+}
+
+#[test]
+fn burst_workers_leave_capacity_for_gameplay_and_the_drain() {
+    assert_eq!(burst_workers(1), 0);
+    assert_eq!(burst_workers(2), 0);
+    assert_eq!(burst_workers(4), 1);
+    assert_eq!(burst_workers(6), 2);
+    assert_eq!(burst_workers(12), 3);
+    assert_eq!(burst_workers(64), 3);
+}
+
 /// Has `hosted`'s host texture made ahead of the drain that records its
 /// upload (`Host::mips_send`), on one dedicated thread (`Ahead`).
 fn made_ahead(hosted: &Arc<Hosted>) {
@@ -2539,17 +2605,21 @@ thread_local! {
         const { std::cell::RefCell::new(VecDeque::new()) };
 }
 
-/// The drain sent the uploads queued ahead of `handle`'s exchange
-/// (`Host::mips_send`, after its list is on the graphics queue): a loaded
-/// handle's levels are read on the card from here on ([`level_image`]),
-/// and its upload memory goes.
-pub(crate) fn sent(handle: u64) {
+/// Uploaded levels can be read on the card after their command list
+/// is submitted. Apply the exchanges in order under one lock per batch
+/// (larpcity/larp#5698), without deferring a mark past a later upload.
+pub(crate) fn sent(handles: &[u64]) {
+    if handles.is_empty() {
+        return;
+    }
     with_mips(|m| {
-        if let Ok(r) = record(m, handle)
-            && let Some(l) = r.loaded.as_mut()
-        {
-            l.unsent = None;
-            l.sent = true;
+        for &handle in handles {
+            if let Ok(r) = record(m, handle)
+                && let Some(l) = r.loaded.as_mut()
+            {
+                l.unsent = None;
+                l.sent = true;
+            }
         }
     });
 }

@@ -1205,6 +1205,8 @@ pub(crate) mod samplers;
 mod make;
 mod manifest;
 
+pub use host::compiler_guard::with_offline_shader;
+pub(crate) use make::set_glass_safe_device;
 pub use make::progress_panel;
 
 /// Has the blobs' writer append to the lists of the title's creations

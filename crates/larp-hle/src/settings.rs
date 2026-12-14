@@ -648,6 +648,7 @@ fn pc_opt_rage_tuning_enabled(env_val: Option<&str>) -> bool {
 /// queues every un-overridden block field (`env.is_none() && wanted.is_none()`)
 /// so the title's settings manager receives the new profile on the next frame
 /// via [`asking`]. Returns the number of live fields queued.
+#[cfg(test)]
 fn apply_profile_live(s: &mut State, profile_choice: usize) -> usize {
     let profile_name = match profile_choice {
         0 => "low",

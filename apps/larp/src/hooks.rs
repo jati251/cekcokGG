@@ -1064,13 +1064,14 @@ extern "system" fn phase_invoke(phase: usize) -> u64 {
             return 0;
         }
     }
+    let record = || larp_hle::modules::placement::with_recording_priority(|| original(phase));
     if !larp_tracy::ON {
-        return original(phase);
+        return record();
     }
     let names = PHASE_NAMES.get().and_then(|names| names.get(id as usize)).copied();
     let _zone = larp_tracy::Zone::named(names.map_or("title records a phase", |n| n.1));
     let before = larp_hle::cardzones::title_records(names.map(|n| n.0));
-    let result = original(phase);
+    let result = record();
     larp_hle::cardzones::title_records(before);
     result
 }

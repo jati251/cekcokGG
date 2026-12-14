@@ -35,6 +35,17 @@ try {
         }
     }
 
+    foreach ($docFile in @('README.md', 'CHANGELOG.md', 'LICENSE')) {
+        $srcDoc = Join-Path $repo $docFile
+        if (Test-Path -LiteralPath $srcDoc -PathType Leaf) {
+            foreach ($docBase in @($portableDir, $shortcutDir)) {
+                if (Test-Path -LiteralPath $docBase -PathType Container) {
+                    Copy-Item -LiteralPath $srcDoc -Destination (Join-Path $docBase $docFile) -Force
+                }
+            }
+        }
+    }
+
     if ($Launcher) {
         Push-Location -LiteralPath (Join-Path $repo 'launcher')
         try {

@@ -374,6 +374,43 @@ fn open_logs(state: State<'_, Launcher>) -> Reply<()> {
     })())
 }
 
+#[tauri::command]
+fn open_appdata_folder(state: State<'_, Launcher>) -> Reply<()> {
+    reply((|| {
+        fs::create_dir_all(&state.base).context("Creating the launcher data folder")?;
+        open_in_explorer(&state.base, "Opening the AppData folder")
+    })())
+}
+
+#[tauri::command]
+fn create_desktop_shortcut() -> Reply<()> {
+    reply((|| {
+        let exe = std::env::current_exe().context("Locating the launcher executable")?;
+        let exe_dir = exe.parent().context("Locating the launcher folder")?;
+        let ico = exe_dir.join("cekcokgg.ico");
+        let icon_path = if ico.is_file() { ico } else { exe.clone() };
+        let exe_str = exe.to_string_lossy().replace('\'', "''");
+        let dir_str = exe_dir.to_string_lossy().replace('\'', "''");
+        let icon_str = icon_path.to_string_lossy().replace('\'', "''");
+        let ps_script = format!(
+            "$ws = New-Object -ComObject WScript.Shell; \
+             $lnk = $ws.CreateShortcut((Join-Path ([Environment]::GetFolderPath('Desktop')) 'cekcokGG Launcher.lnk')); \
+             $lnk.TargetPath = '{exe_str}'; \
+             $lnk.WorkingDirectory = '{dir_str}'; \
+             $lnk.IconLocation = '{icon_str},0'; \
+             $lnk.Save()"
+        );
+        let status = process::command("powershell")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps_script])
+            .status()
+            .context("Running PowerShell to create desktop shortcut")?;
+        if !status.success() {
+            anyhow::bail!("Failed to create desktop shortcut (exit {status})");
+        }
+        Ok(())
+    })())
+}
+
 /// The build's identity (`build.rs`), kept in the executable as
 /// `CEKCOKGG-BUILD-ID:<id>;` for scripts/build-release.ps1 to check.
 #[used]
@@ -434,6 +471,8 @@ fn main() {
             check_update,
             install_update,
             open_logs,
+            open_appdata_folder,
+            create_desktop_shortcut,
             open_link,
             pc_checks,
             pc_fix,

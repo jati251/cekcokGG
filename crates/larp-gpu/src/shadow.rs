@@ -4087,9 +4087,7 @@ pub(crate) fn let_go_object(object: &Arc<crate::bufobj::Object>) {
             })
             .collect()
     };
-    for shadow in gone {
-        crate::host::retire(shadow);
-    }
+    crate::host::Host::retire_idle_shadows(gone);
 }
 
 /// A write lock on the buffer object `object` (`crate::bufobj`) closed:

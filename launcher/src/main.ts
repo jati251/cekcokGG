@@ -620,6 +620,8 @@ function getTopbarSubtitle(): string {
 }
 
 function updateTopbarLiveChip(): void {
+  const promo = el('id-lang-promo')
+  if (promo) promo.hidden = !!process?.active
   const chip = el('topbar-live-chip')
   if (!chip) return
   if (process?.active) {
@@ -1149,9 +1151,23 @@ function renderFactsBarInner(): string {
     </button>`
 }
 
+function renderTelemetryCardInner(): string {
+  const gpuName = hardware?.gpu ? compactGpuName(hardware.gpu, true) : 'Detecting GPU…'
+  const vramGb = hardware?.vramBytes ? hardware.vramBytes / 1024 ** 3 : 0
+  const vramText = vramGb > 0 ? `${Math.round(vramGb)} GB VRAM` : ''
+  const ramText = hardware?.ramBytes ? `${Math.round(hardware.ramBytes / 1024 ** 3)} GB RAM` : ''
+  const coresText = hardware?.logicalCores ? `${hardware.logicalCores}T CPU` : ''
+  const hwSub = [vramText, ramText, coresText].filter(Boolean).join(' · ')
+  return `
+    <div class="telemetry-card-gpu">${esc(gpuName)}</div>
+    ${hwSub ? `<div class="telemetry-card-meta">${esc(hwSub)}</div>` : ''}`
+}
+
 function updateFactsBar(): void {
   const bar = el('play-facts')
   if (bar) bar.innerHTML = renderFactsBarInner()
+  const card = el('play-telemetry-card')
+  if (card) card.innerHTML = renderTelemetryCardInner()
 }
 
 function renderPlay(): string {
@@ -1163,12 +1179,6 @@ function renderPlay(): string {
       </div>`
   }
 
-  const gpuName = hardware?.gpu ? compactGpuName(hardware.gpu, true) : 'Detecting GPU…'
-  const vramGb = hardware?.vramBytes ? hardware.vramBytes / 1024 ** 3 : 0
-  const vramText = vramGb > 0 ? `${Math.round(vramGb)} GB VRAM` : ''
-  const ramText = hardware?.ramBytes ? `${Math.round(hardware.ramBytes / 1024 ** 3)} GB RAM` : ''
-  const coresText = hardware?.logicalCores ? `${hardware.logicalCores}T CPU` : ''
-  const hwSub = [vramText, ramText, coresText].filter(Boolean).join(' · ')
   const ver = boot?.appVersion || pkg.version
 
   return `
@@ -1240,9 +1250,13 @@ function renderPlay(): string {
           </div>
         </div>
 
-        <div class="telemetry-card" title="Detected Hardware">
-          <div class="telemetry-card-gpu">${esc(gpuName)}</div>
-          ${hwSub ? `<div class="telemetry-card-meta">${esc(hwSub)}</div>` : ''}
+        <div class="launcher-promo-pill" id="id-lang-promo"${process?.active ? ' hidden' : ''}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+          <span>New: <strong>Bahasa Indonesia</strong> — full in-game subtitles &amp; UI! Select <strong>Indonesian</strong> in the <strong>Language</strong> dropdown below.</span>
+        </div>
+
+        <div class="telemetry-card" id="play-telemetry-card" title="Detected Hardware">
+          ${renderTelemetryCardInner()}
         </div>
       </div>
     </div>`
@@ -2754,6 +2768,20 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'open-logs':
       await invoke<void>('open_logs')
       break
+    case 'open-appdata':
+      await invoke<void>('open_appdata_folder')
+      break
+    case 'add-to-desktop': {
+      await invoke<void>('create_desktop_shortcut')
+      if (triggerBtn) {
+        const prev = triggerBtn.innerHTML
+        triggerBtn.innerHTML = `${icons.check}<span>Added!</span>`
+        window.setTimeout(() => {
+          triggerBtn.innerHTML = prev
+        }, 1600)
+      }
+      break
+    }
     case 'open-link':
       await invoke<void>('open_link', { name: triggerBtn?.dataset.link ?? '' })
       break

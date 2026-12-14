@@ -3772,11 +3772,12 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     if decoded > 0
         && let Some(out) = buffer(decoded, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "ray tracing decoded inputs")
     {
-        // The decoders can read title shader writes, just like the builds.
+        // The decoders can read title shader writes, just like the builds: a global
+        // UAV barrier orders prior title compute writes to input vertex/index buffers
+        // (and any reused build destinations) before the preparation passes run.
         // SAFETY: an open list and a live buffer.
         let base = unsafe {
-            // Scoped to the decoded-inputs buffer the passes below write.
-            l.list.ResourceBarrier(&[resource_uav_barrier(&out)]);
+            l.list.ResourceBarrier(&[uav_barrier()]);
             out.GetGPUVirtualAddress()
         };
         let mut at = 0u64;
@@ -3904,11 +3905,10 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             l.list.SetComputeRootUnorderedAccessView(6, array_gpu);
             match synchronize {
                 InstanceWait::None => {}
-                // Scoped to this dispatch's writes: the pool instance array, the
-                // instances buffer, and (bound on the first dispatch) the counts.
-                InstanceWait::PriorWork => {
-                    l.list.ResourceBarrier(&scoped_uav_barriers([&ready.copies._pool, &out, &ready.counts]))
-                }
+                // `INSTANCES` reads the title's instance descriptors (which may have been
+                // written by prior title compute shaders) and sets `passes = true`, so
+                // order all prior UAV work globally once before the first pass in the batch.
+                InstanceWait::PriorWork => l.list.ResourceBarrier(&[uav_barrier()]),
                 InstanceWait::SameArray => l.list.ResourceBarrier(&[pool_uav_barrier(&ready.copies._pool)]),
             }
             l.list.Dispatch(job.count.div_ceil(64), 1, 1);
@@ -4251,13 +4251,14 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     };
     // SAFETY: a live buffer.
     let base = scratch.as_ref().map_or(0, |s| unsafe { s.GetGPUVirtualAddress() });
-    // If a preparation pass started this batch, it already ordered prior
-    // title work. The output transitions above order the decoded build inputs.
+    // If a preparation pass started this batch, its global UAV barrier already
+    // ordered prior title work (inputs, destinations, scratch). Otherwise emit
+    // one global UAV barrier so prior title compute writes (e.g. GPU skinning
+    // into vertex buffers) and prior RT work complete before `write_copies` and
+    // `BuildRaytracingAccelerationStructure` read them.
     let mut before = Vec::new();
     if !passes {
-        // Scoped to the destination resources the builds write (and to the
-        // layer's scratch, when it is ours); global only if none is known.
-        before.extend(uav_barriers_or_global(build_resources.iter().chain(scratch.iter())));
+        before.push(uav_barrier());
     }
     if let Some(p) = &post {
         before.push(transition(&p.resource, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
@@ -4305,9 +4306,20 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             });
             l4.BuildRaytracingAccelerationStructure(desc, info.as_ref().map(std::slice::from_ref));
         }
-        // Scoped to the built structures (and the layer's scratch, when ours):
-        // their writes are what later ray tracing and copies read.
-        let mut after = uav_barriers_or_global(build_resources.iter().chain(scratch.iter()));
+        // Scoped to every resource written by this batch: the built acceleration
+        // structures, scratch, and (when `INSTANCES` or `write_copies` ran) the
+        // positions/instance-array pool (`u248..u251`, `u254`) and counts (`u252`)
+        // so immediately following ScreenProbes/IrradianceCache ray-tracing passes
+        // never read stale or half-written triangle positions / instance arrays.
+        let pool_written = !instances_prepared.arrays.is_empty() || !writes.is_empty();
+        let counts_written = !instances_prepared.arrays.is_empty();
+        let mut after = uav_barriers_or_global(
+            build_resources
+                .iter()
+                .chain(scratch.iter())
+                .chain(pool_written.then_some(&ready.copies._pool))
+                .chain(counts_written.then_some(&ready.counts)),
+        );
         if let Some(p) = &post {
             after.push(transition(&p.resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE));
         }

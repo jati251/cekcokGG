@@ -308,6 +308,10 @@ impl Pending {
             return;
         }
         let host = || match &self.base {
+            _ if self.shaders.iter().any(|shader| left_out_on_amd(&shader.hash)) => {
+                tracing::info!(pipeline = %self.key, "skipping AMD glass prepass (LARP_AMD_GLASS_PREPASS=1 forces compilation)");
+                None
+            }
             None => HostPipeline::new(&self.shaders, self.graphics.as_deref(), false),
             Some(base) => {
                 let made = HostPipeline::new(&self.shaders, base.graphics.as_deref(), true);
@@ -1991,6 +1995,71 @@ fn memory_cap(ram_gib: Option<u64>) -> usize {
     }
 }
 
+struct GlassPolicy {
+    device: std::sync::atomic::AtomicU32,
+    asked: OnceLock<Option<bool>>,
+}
+
+static GLASS: GlassPolicy = GlassPolicy {
+    device: std::sync::atomic::AtomicU32::new(0),
+    asked: OnceLock::new(),
+};
+
+/// Called for the selected AMD adapter before starting pipeline workers.
+pub(crate) fn set_glass_safe_device(device: u32) {
+    GLASS.device.store(device, Ordering::Relaxed);
+}
+
+fn glass_safe_device(device: u32) -> bool {
+    matches!(
+        device,
+        0x744C // Navi 31
+        | 0x747E // Navi 32
+        | 0x73F0 | 0x7480 | 0x7483 | 0x7499 | 0x749F // Navi 33
+    )
+}
+
+fn glass_override(value: Result<String, std::env::VarError>) -> (Option<bool>, &'static str) {
+    match value.as_deref().map(str::trim) {
+        Ok("1") => (Some(true), "1"),
+        Ok("0") => (Some(false), "0"),
+        Err(std::env::VarError::NotPresent) => (None, "absent"),
+        _ => (None, "invalid"),
+    }
+}
+
+impl GlassPolicy {
+    fn skip(
+        &self,
+        hash: &str,
+        amd: bool,
+        read: impl FnOnce() -> Result<String, std::env::VarError>,
+    ) -> bool {
+        if !amd || !hash.eq_ignore_ascii_case("cad3ecfdcdcf2a7d") {
+            return false;
+        }
+        let device = self.device.load(Ordering::Relaxed);
+        let safe = glass_safe_device(device);
+        let asked = self.asked.get_or_init(|| {
+            let (asked, setting) = glass_override(read());
+            let action = |compile| if compile { "compile" } else { "skip" };
+            tracing::info!(
+                device = format_args!("{device:#06x}"),
+                default = action(safe),
+                LARP_AMD_GLASS_PREPASS = setting,
+                effective = action(asked.unwrap_or(safe)),
+                "pipelines: AMD glass prepass policy"
+            );
+            asked
+        });
+        !asked.unwrap_or(safe)
+    }
+}
+
+pub(crate) fn left_out_on_amd(hash: &str) -> bool {
+    GLASS.skip(hash, larp_shader::emit::host_is_amd(), || std::env::var("LARP_AMD_GLASS_PREPASS"))
+}
+
 /// Steady worker count: three quarters of logical processors, capped by RAM.
 fn default_workers_for(logical: usize, ram_gib: Option<u64>) -> usize {
     (logical * 3 / 4).clamp(2, 24).min(memory_cap(ram_gib)).max(2)
@@ -2047,7 +2116,14 @@ fn worker_count() -> (usize, usize) {
     };
     let (workers, while_held) = match asked {
         Some(n) => (n, n),
-        None => default_worker_counts(logical, ram_gib, avail_phys, true),
+        None => {
+            let (steady, held) = default_worker_counts(logical, ram_gib, avail_phys, true);
+            if larp_shader::emit::host_is_amd() {
+                (steady.min(8), held.min(8))
+            } else {
+                (steady, held)
+            }
+        }
     };
     tracing::info!(
         workers,
