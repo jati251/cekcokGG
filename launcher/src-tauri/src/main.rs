@@ -446,7 +446,36 @@ fn show_window_error(error: &tauri::Error) {
     }
 }
 
+#[cfg(windows)]
+fn acquire_single_instance() -> Option<windows::Win32::Foundation::HANDLE> {
+    use windows::{
+        Win32::{
+            Foundation::{ERROR_ALREADY_EXISTS, GetLastError},
+            System::Threading::CreateMutexW,
+            UI::WindowsAndMessaging::{FindWindowW, SW_RESTORE, SetForegroundWindow, ShowWindow},
+        },
+        core::w,
+    };
+    unsafe {
+        let handle = CreateMutexW(None, false, w!("Local\\cekcokGG-Launcher-SingleInstance")).ok()?;
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            if let Ok(hwnd) = FindWindowW(None, w!("cekcokGG"))
+                && !hwnd.is_invalid()
+            {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+                let _ = SetForegroundWindow(hwnd);
+            }
+            return None;
+        }
+        Some(handle)
+    }
+}
+
 fn main() {
+    #[cfg(windows)]
+    let Some(_instance_guard) = acquire_single_instance() else {
+        return;
+    };
     std::hint::black_box(BUILD_ID);
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())

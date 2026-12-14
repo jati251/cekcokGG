@@ -153,6 +153,10 @@ struct Noted {
     shaders: HashSet<String>,
     // The shared shader already owns its immutable container until the end of the run.
     fresh_shaders: Vec<Arc<Shader>>,
+    /// Shader hashes currently being flushed to `SHADERS_FILE` in [`save`];
+    /// kept pinned across the lock release so `pipeline::shed_dxil` cannot
+    /// drop their raw container bytes mid-save.
+    in_flight_shaders: HashSet<String>,
     quads: HashSet<String>,
     fresh_quads: Vec<String>,
     hots: HashSet<String>,
@@ -326,13 +330,19 @@ fn read_keys(path: &Path) -> HashSet<String> {
     BufReader::new(file).lines().map_while(Result::ok).filter(|line| !line.is_empty()).collect()
 }
 
-/// Snapshot of shader hashes still queued in `NOTED.fresh_shaders` waiting to be
-/// appended to `SHADERS_FILE` (so their raw containers must not be shed yet).
+/// Snapshot of shader hashes still queued in `NOTED.fresh_shaders` or actively
+/// being flushed in [`save`] (so their raw containers must not be shed yet).
 pub(super) fn queued_shader_hashes() -> HashSet<String> {
     let noted = NOTED.lock().unwrap_or_else(|e| e.into_inner());
     noted
         .as_ref()
-        .map(|n| n.fresh_shaders.iter().map(|s| s.hash.clone()).collect())
+        .map(|n| {
+            n.fresh_shaders
+                .iter()
+                .map(|s| s.hash.clone())
+                .chain(n.in_flight_shaders.iter().cloned())
+                .collect()
+        })
         .unwrap_or_default()
 }
 /// so that the list names no shader the store has not. How many creations
@@ -351,16 +361,29 @@ pub(crate) fn save() -> Option<std::io::Result<(usize, usize)>> {
             Err(e) => return Some(Err(e)),
         },
     };
+    struct ClearInFlight;
+    impl Drop for ClearInFlight {
+        fn drop(&mut self) {
+            if let Some(noted) = NOTED.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                noted.in_flight_shaders.clear();
+            }
+        }
+    }
     let (fresh, fresh_shaders, fresh_quads, fresh_hots) = {
         let mut noted = NOTED.lock().unwrap_or_else(|e| e.into_inner());
         let noted = noted.as_mut()?;
+        let fresh_shaders = std::mem::take(&mut noted.fresh_shaders);
+        noted
+            .in_flight_shaders
+            .extend(fresh_shaders.iter().map(|s| s.hash.clone()));
         (
             std::mem::take(&mut noted.fresh),
-            std::mem::take(&mut noted.fresh_shaders),
+            fresh_shaders,
             std::mem::take(&mut noted.fresh_quads),
             std::mem::take(&mut noted.fresh_hots),
         )
     };
+    let _clear_in_flight = ClearInFlight;
     if fresh.is_empty() && fresh_shaders.is_empty() && fresh_quads.is_empty() && fresh_hots.is_empty() {
         return None;
     }
@@ -381,12 +404,18 @@ pub(crate) fn save() -> Option<std::io::Result<(usize, usize)>> {
             .iter()
             .map(|s| s.container.lock().unwrap_or_else(|e| e.into_inner()))
             .collect();
+        let written_hashes: Vec<String> = new_shaders
+            .iter()
+            .zip(locked.iter())
+            .filter(|(_, g)| !g.is_empty())
+            .map(|(s, _)| s.hash.clone())
+            .collect();
         let bodies = locked.iter().map(|g| g.as_slice()).filter(|b| !b.is_empty());
         match append(&dir.join(SHADERS_FILE), disk.shaders_whole, SHADERS_TAG, bodies) {
             Ok(whole) => {
                 drop(locked);
                 disk.shaders_whole = whole;
-                disk.shaders.extend(new_shaders.into_iter().map(|s| s.hash.clone()));
+                disk.shaders.extend(written_hashes);
             }
             Err(e) => {
                 drop(locked);

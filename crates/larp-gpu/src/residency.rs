@@ -32,6 +32,7 @@ use windows::Win32::Graphics::Direct3D12::{
 };
 use windows::core::Interface;
 
+#[cfg(test)]
 use crate::hostmem::Pool;
 
 /// Environment variable controlling explicit DX12 residency priority hints.
@@ -150,6 +151,7 @@ pub fn classify_resource_desc(desc: &D3D12_RESOURCE_DESC, under_pressure: bool) 
 
 /// Pure classifier mapping a `hostmem::Pool` and pressure state onto a
 /// [`ResidencyClass`].
+#[cfg(test)]
 #[inline]
 pub(crate) const fn classify_pool(pool: Pool, _under_pressure: bool) -> ResidencyClass {
     match pool {

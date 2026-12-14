@@ -1646,8 +1646,8 @@ impl Batch {
         self.textures.is_empty() && self.globals == [FULL]
     }
 
-    pub(crate) fn record(&self, list: &ID3D12GraphicsCommandList7) {
-        record(list, &self.globals, &self.textures);
+    pub(crate) fn record_on(&self, list: &ID3D12GraphicsCommandList7, on_compute: bool) {
+        record_typed(list, on_compute, &self.globals, &self.textures);
     }
 }
 

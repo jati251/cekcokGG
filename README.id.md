@@ -2,7 +2,7 @@
 
 ![cekcokGG Banner](assets/banner.png)
 
-# cekcokGG `v0.6.7`
+# cekcokGG `v0.6.8`
 
 <p>
   <a href="README.md"><img src="https://img.shields.io/badge/EN-334155?style=for-the-badge" alt="EN" /></a>
@@ -11,7 +11,7 @@
 
 **Compatibility layer Xbox Series untuk Windows x64** (fork dari **VODKA** / `larp`) yang berfokus pada frame rate mulus, penggunaan RAM/VRAM lebih hemat, dukungan NVIDIA RTX, AMD Radeon, handheld Intel Arc UMA, dukungan eksperimental Linux (Proton/Wine), serta lokalisasi bawaan **Bahasa Indonesia (`id-ID`)**.
 
-[![Versi](https://img.shields.io/badge/versi-v0.6.7-6366f1?style=flat-square)](CHANGELOG.md)
+[![Versi](https://img.shields.io/badge/versi-v0.6.8-6366f1?style=flat-square)](CHANGELOG.md)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20Linux%20(Proton%2FWine)-0ea5e9?style=flat-square)](#spesifikasi-minimum)
 [![GPU](https://img.shields.io/badge/GPU-NVIDIA%20%7C%20AMD%20Radeon%20%7C%20Intel%20Arc-10b981?style=flat-square)](#spesifikasi-minimum)
 [![Lokalisasi](https://img.shields.io/badge/id--ID-650%2C331%20entri-f59e0b?style=flat-square)](CHANGELOG.md)
@@ -56,15 +56,23 @@
    - **Bahasa:** `English` atau `Bahasa Indonesia (Mod)` *(sudah tertanam langsung di `cekcokgg.exe` — berjalan offline tanpa perlu file JSON tambahan)*.
    - *(Disarankan sebelum main pertama kali)* Klik **Prepare Shaders** untuk mengurangi stutter saat bermain.
 
-[↑ Atas](#cekcokgg-v067)
+[↑ Atas](#cekcokgg-v068)
 
 ---
 
-## Yang Baru di v0.6.7
+## Yang Baru di v0.6.8
 
-- **Motion Blur Default Off:** `motion_blur` kini otomatis `off` di semua profil (`Low`, `Xbox S`, dan `Xbox X`) untuk visual lebih bersih dan FPS lebih baik saat kamera bergerak (tetap bisa diubah lewat `settings.ini`, Launcher, atau F10).
+- **Single-Instance Guard & Reset Tampilan Home Saat Exit:** Menambahkan single-instance mutex Windows di `cekcokgg-launcher.exe` (mencegah munculnya 2 jendela launcher saat game keluar) serta otomatis mengembalikan tampilan Home & tombol seperti sebelum Play saat game exit normal.
+- **Penyempurnaan Core GPU, HLE & Lokalisasi:** Polesan tambahan pada barrier D3D12, `cardmem`, `descriptor/host`, `draw`, `drs`, `mip_bias`, `residency`, `sharpen`, pengaturan HLE, hook, dan lokalisasi.
+
+<details>
+<summary>Sorotan Versi Sebelumnya (v0.6.7)</summary>
+
+- **Motion Blur Default Off:** `motion_blur` otomatis `off` di semua profil (`Low`, `Xbox S`, dan `Xbox X`) untuk visual lebih bersih dan FPS lebih baik saat kamera bergerak.
 - **Audit Performa Core GPU, DXIL & Engine:** Penambahan subsistem `async_residency`, `detile_gpu`, `perf_flags`, dan `refill`, penyempurnaan barrier/queue/cardmem/rt/shader-cache D3D12, pembaruan pass optimizer DXIL & shader pengganti, serta polesan HLE, ultrawide, dan launcher.
 - **Hook Lokalisasi ke-5 & Dokumentasi:** Penambahan hook `LookupTextToAtString`, pencegahan revert `SAPA`/`EJEK`, penambahan [`README.id.md`](README.id.md), panduan ekstrak ke subfolder game, dan dokumentasi workflow GitHub Actions.
+
+</details>
 
 <details>
 <summary>Sorotan Versi Sebelumnya (v0.6.5)</summary>
@@ -83,7 +91,7 @@
 
 </details>
 
-Lihat [`CHANGELOG.md`](CHANGELOG.md) untuk riwayat versi lengkap. &nbsp;|&nbsp; [↑ Atas](#cekcokgg-v067)
+Lihat [`CHANGELOG.md`](CHANGELOG.md) untuk riwayat versi lengkap. &nbsp;|&nbsp; [↑ Atas](#cekcokgg-v068)
 
 ---
 
@@ -102,7 +110,7 @@ Mode CLI khusus **`--console handheld`** (Intel Arc / handheld UMA) dan **`--con
 > [!NOTE]
 > Jebakan visual/FPS yang sudah diketahui (`LARP_RAM_TRIM`, `LARP_RTGI_ONLY`, Foveated `VRS+` di desktop, dll.) didokumentasikan di [`docs/THINGS_THAT_DONT_WORK.md`](docs/THINGS_THAT_DONT_WORK.md).
 
-[↑ Atas](#cekcokgg-v067)
+[↑ Atas](#cekcokgg-v068)
 
 ---
 
@@ -118,7 +126,7 @@ Mode CLI khusus **`--console handheld`** (Intel Arc / handheld UMA) dan **`--con
 - **Runtime:** Direct3D 12 Agility SDK `1.620.2`, SDL3, dan DLL upscaler GPU Anda — diunduh otomatis sebelum bermain oleh `cekcokgg-launcher.exe`, `cekcokgg.exe`, atau `scripts\get-runtimes.ps1`.
 - **Memori:** Disarankan 16 GB RAM (Windows pagefile aktif — tab **Setup** di Launcher akan memeriksanya untuk Anda).
 
-[↑ Atas](#cekcokgg-v067)
+[↑ Atas](#cekcokgg-v068)
 
 ---
 
@@ -168,7 +176,7 @@ Linux x86-64 berjalan secara eksperimental via **Proton (umu-launcher)** atau **
 - **Impor Save LarpCity:** Tersedia di tab **Setup** pada Launcher.
 - **Mod:** Letakkan mod `.dll` / `.asi` tepercaya di dalam folder `mods\` di samping `cekcokgg.exe` (atau atur `LARP_MODS_DIR`; nonaktifkan semua mod dengan `LARP_NO_MODS=1`).
 
-[↑ Atas](#cekcokgg-v067)
+[↑ Atas](#cekcokgg-v068)
 
 ---
 
@@ -179,7 +187,7 @@ Mendukung raw mouse aiming 1:1 native, kontrol mengemudi/perahu/pesawat yang kon
 | Tombol | Fungsi |
 | --- | --- |
 | **`F9`** | Ganti mode HUD performa: **Off → Simple** (FPS, FG, frametime, 1% low) **→ Full** (grafik, GPU/CPU, RAM/VRAM, pipeline) **→ Off** |
-| **`F10`** | Buka menu pengaturan in-game **cekcokGG v0.6.7** & editor **Controls** langsung (resolusi, profil, upscaler, HDR, post-FX, keybind) |
+| **`F10`** | Buka menu pengaturan in-game **cekcokGG v0.6.8** & editor **Controls** langsung (resolusi, profil, upscaler, HDR, post-FX, keybind) |
 | **`F5`** | Paksa toggle konteks kontrol Berjalan Kaki (On-Foot) |
 | **`F6`** | Kunci / buka kunci kursor |
 | **`F7`** | Toggle Kamera Orang Pertama (First-Person View) |
@@ -187,7 +195,7 @@ Mendukung raw mouse aiming 1:1 native, kontrol mengemudi/perahu/pesawat yang kon
 | **`[` / `]`** | Ubah `AimSensitivity` secara langsung |
 | **`Alt+Enter`** | Toggle Borderless Fullscreen / Windowed |
 
-[↑ Atas](#cekcokgg-v067)
+[↑ Atas](#cekcokgg-v068)
 
 ---
 
@@ -238,7 +246,7 @@ Periksa `%LOCALAPPDATA%\cekcokgg\data\<TITLE_ID>\crashes.log` serta laci **Conso
 
 </details>
 
-[↑ Atas](#cekcokgg-v067)
+[↑ Atas](#cekcokgg-v068)
 
 ---
 
@@ -294,7 +302,7 @@ Untuk cross-build CLI Windows di Linux, lihat [`linux/README.md`](linux/README.m
 
 </details>
 
-[↑ Atas](#cekcokgg-v067)
+[↑ Atas](#cekcokgg-v068)
 
 ---
 
@@ -333,7 +341,7 @@ Untuk cross-build CLI Windows di Linux, lihat [`linux/README.md`](linux/README.m
 
 </details>
 
-[↑ Atas](#cekcokgg-v067)
+[↑ Atas](#cekcokgg-v068)
 
 ---
 
@@ -366,7 +374,7 @@ flowchart LR
 
 </details>
 
-[↑ Atas](#cekcokgg-v067)
+[↑ Atas](#cekcokgg-v068)
 
 ---
 

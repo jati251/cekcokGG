@@ -549,14 +549,30 @@ pub(crate) fn record_from(
     output: *mut c_void,
     hdr: bool,
 ) {
+    // `dlss.rs` defers `state.after_foreign(list)` to us after `ngx.evaluate`,
+    // so ensure foreign NGX descriptor heaps / root signatures are ALWAYS
+    // invalidated even if sharpening bails out early.
     if GIVEN_UP.get().is_some() {
+        state.after_foreign(list);
         return;
     }
     // SAFETY: the host texture of the title's output, alive through this call.
-    let Some(output) = (unsafe { ID3D12Resource::from_raw_borrowed(&output) }) else { return };
-    let Some(host) = crate::host::host() else { return };
-    let Some(pass) = pass(&host.device) else { return };
-    let Some(pipeline) = pass.pipeline(&host.device, prepared.mode, hdr) else { return };
+    let Some(output) = (unsafe { ID3D12Resource::from_raw_borrowed(&output) }) else {
+        state.after_foreign(list);
+        return;
+    };
+    let Some(host) = crate::host::host() else {
+        state.after_foreign(list);
+        return;
+    };
+    let Some(pass) = pass(&host.device) else {
+        state.after_foreign(list);
+        return;
+    };
+    let Some(pipeline) = pass.pipeline(&host.device, prepared.mode, hdr) else {
+        state.after_foreign(list);
+        return;
+    };
     let (width, height, format, strength, mode) =
         (prepared.width, prepared.height, prepared.format, prepared.strength, prepared.mode);
     let src = &prepared.src;

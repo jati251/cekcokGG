@@ -1906,7 +1906,7 @@ function drawRuntimeProgress(): void {
 function updateHomeConsoleVisibility(): void {
   const drawer = el('home-console-drawer')
   if (!drawer) return
-  drawer.hidden = !process?.active && !process?.failed && logLines.length === 0
+  drawer.hidden = !process?.active && !process?.failed
 }
 
 function updateConsoleFilterCounts(): void {

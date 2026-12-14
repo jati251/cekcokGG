@@ -1559,13 +1559,27 @@ fn push_json_escaped(out: &mut String, s: &str) {
     }
 }
 
-fn collect_lang_dir(lang_root: &Path, out: &mut Vec<PathBuf>) {
+/// Returns `true` when `path` is one of the stock numbered split files
+/// (`01_*.json`..`99_*.json`) that are already compiled into `EMBEDDED_ID_ID`.
+fn is_stock_split_json(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let b = name.as_bytes();
+    b.len() > 8 && b[0].is_ascii_digit() && b[1].is_ascii_digit() && b[2] == b'_'
+}
+
+fn collect_lang_dir(lang_root: &Path, skip_stock_splits: bool, out: &mut Vec<PathBuf>) {
     let split_dir = lang_root.join("id-ID");
     if let Ok(entries) = std::fs::read_dir(&split_dir) {
         let mut files: Vec<PathBuf> = entries
             .filter_map(Result::ok)
             .map(|e| e.path())
-            .filter(|p| p.is_file() && p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("json")))
+            .filter(|p| {
+                p.is_file()
+                    && p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+                    && !(skip_stock_splits && is_stock_split_json(p))
+            })
             .collect();
         files.sort();
         out.extend(files);
@@ -1576,16 +1590,42 @@ fn collect_lang_dir(lang_root: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Helper returning candidate paths for external `lang/id-ID/*.json` split
+/// Helper returning candidate paths for external `lang/id-ID/*.json` overlay
 /// modules and `lang/id-ID.json` (beside executable first, then user data dir
 /// which overrides).
+///
+/// When the embedded `id-ID` pack is compiled in and `LARP_EXTERNAL_LANG=1` is
+/// not set, skips the stock numbered `01..99_*.json` split files (already
+/// unpacked from `EMBEDDED_ID_ID`) and deduplicates identical `(filename, size)`
+/// copies between `exe_dir` and `data_dir` so startup does not parse 172
+/// redundant JSON files (~1.1 s stall). Custom overrides (`id-ID.json` or any
+/// non-numbered `lang/id-ID/*.json`) are always loaded.
 pub fn dictionary_paths(exe_dir: Option<&Path>, data_dir: &Path) -> Vec<PathBuf> {
-    let mut paths = Vec::new();
+    let force_external = std::env::var("LARP_EXTERNAL_LANG")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"));
+    let skip_stock_splits = !crate::lpack::EMBEDDED_ID_ID.is_empty() && !force_external;
+    let mut raw = Vec::new();
     if let Some(dir) = exe_dir {
-        collect_lang_dir(&dir.join("lang"), &mut paths);
+        collect_lang_dir(&dir.join("lang"), skip_stock_splits, &mut raw);
     }
-    collect_lang_dir(&data_dir.join("lang"), &mut paths);
-    paths
+    collect_lang_dir(&data_dir.join("lang"), skip_stock_splits, &mut raw);
+    let mut seen: std::collections::HashSet<(String, u64)> = std::collections::HashSet::with_capacity(raw.len());
+    let mut deduped = Vec::with_capacity(raw.len());
+    for path in raw {
+        let key = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n.to_ascii_lowercase())
+            .zip(std::fs::metadata(&path).ok().map(|m| m.len()));
+        if let Some(k) = key
+            && !seen.insert(k)
+        {
+            continue;
+        }
+        deduped.push(path);
+    }
+    deduped
 }
 
 #[cfg(test)]
@@ -1659,9 +1699,14 @@ mod tests {
 
     #[test]
     fn repo_id_id_dictionaries_parse_cleanly_with_rust_parser() {
+        assert!(is_stock_split_json(Path::new("01_ui_and_prompts.json")));
+        assert!(is_stock_split_json(Path::new("86_story_extra_part46.json")));
+        assert!(!is_stock_split_json(Path::new("custom_override.json")));
+        assert!(!is_stock_split_json(Path::new("id-ID.json")));
+
         let lang_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lang");
         let mut paths = Vec::new();
-        collect_lang_dir(&lang_root, &mut paths);
+        collect_lang_dir(&lang_root, false, &mut paths);
         if !paths.is_empty() {
             let dict = build_dictionary(&paths);
             assert!(dict.len() >= 2000, "expected >= 2000 entries, got {}", dict.len());

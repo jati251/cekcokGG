@@ -7,17 +7,12 @@
 //! plus a `0.45` emergency floor tier on `pascal-4gb`) to hold a smooth target base
 //! frame rate without oscillation or frame-reset stutter.
 //!
-//! Also provides [`velocity_scale_relief`] for smooth, up-to-10% render-scale
-//! trimming during fast camera turns / high-speed motion with clean recovery
-//! when stationary.
-//!
 //! Configuration (`LARP_DRS`):
 //! - Unset / `"auto"`: enabled at `30` FPS target on `Console::Pascal4Gb` (floor `0.45`),
-//!   `35` FPS on `Console::Handheld` (floor `0.50`), `15` FPS emergency floor on
-//!   `Console::UltraLight` (floor `0.50`, only steps down when FPS drops to ~15 FPS),
-//!   and OFF on other desktop profiles.
+//!   `35` FPS on `Console::Handheld` (floor `0.50`), and OFF on desktop profiles
+//!   (`Series X`, `Xbox S`, `UltraLight`) to avoid frame-reset stutters.
 //! - `"0"` / `"off"` / `"false"` / `"no"`: disabled everywhere.
-//! - `"<fps>"` (integer `10..=120`, e.g. `LARP_DRS=15` or `LARP_DRS=60`): enabled with
+//! - `"<fps>"` (integer `10..=120`, e.g. `LARP_DRS=60`): enabled with
 //!   that target base FPS on any profile.
 
 use std::sync::atomic::{AtomicU32, AtomicU8, Ordering::Relaxed};
@@ -191,15 +186,6 @@ const STEP_UP_HOLD_SECS: f32 = 6.0;
 /// Initial warmup seconds after launch before DRS can adjust scale.
 const WARMUP_SECS: f32 = 10.0;
 
-/// Angular velocity (rad/s) below which velocity-aware DRS applies zero trim.
-pub const VEL_RELIEF_DEADZONE_RAD_S: f32 = 0.35;
-
-/// Angular velocity (rad/s) at or above which full 10% velocity relief is applied.
-pub const VEL_RELIEF_SATURATION_RAD_S: f32 = 3.0;
-
-/// Maximum fractional render-scale trim (10%) during high-speed camera motion.
-pub const VEL_RELIEF_MAX_TRIM: f32 = 0.10;
-
 /// Profile-tuned DRS floor and hysteresis timing parameters.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DrsPolicy {
@@ -273,41 +259,9 @@ pub fn active_policy() -> DrsPolicy {
     )
 }
 
-/// Smoothly trims `base_scale` by up to 10% during fast camera turns or
-/// high-speed motion, clamped safely to `[floor, base_scale]`, and recovers
-/// cleanly to `base_scale` when stationary.
-///
-/// Guards against `NaN`, `±Infinity`, and negative inputs:
-/// - Non-finite or negative/deadzone `angular_vel_rad_s` applies zero trim.
-/// - Non-finite or non-positive `base_scale` falls back safely to `floor`.
-/// - Non-finite `floor` falls back to [`DEFAULT_SCALE_FLOOR`]; valid `floor`
-///   is clamped to `[0.25, 1.0]`.
-pub fn velocity_scale_relief(angular_vel_rad_s: f32, base_scale: f32, floor: f32) -> f32 {
-    let safe_floor = if floor.is_finite() {
-        floor.clamp(0.25, 1.0)
-    } else {
-        DEFAULT_SCALE_FLOOR
-    };
-    if !base_scale.is_finite() || base_scale <= 0.0 {
-        return safe_floor;
-    }
-    let safe_base = base_scale.clamp(safe_floor, 1.0);
-    if !angular_vel_rad_s.is_finite() || angular_vel_rad_s <= VEL_RELIEF_DEADZONE_RAD_S {
-        return safe_base;
-    }
-    let t = ((angular_vel_rad_s - VEL_RELIEF_DEADZONE_RAD_S)
-        / (VEL_RELIEF_SATURATION_RAD_S - VEL_RELIEF_DEADZONE_RAD_S))
-        .clamp(0.0, 1.0);
-    // Cubic smoothstep for C1-continuous onset and recovery.
-    let smooth = t * t * (3.0 - 2.0 * t);
-    let factor = 1.0 - VEL_RELIEF_MAX_TRIM * smooth;
-    (safe_base * factor).clamp(safe_floor, safe_base)
-}
-
-/// Parses `LARP_DRS` into an optional target base FPS (`20..=120`) for all profiles.
 /// Parses `LARP_DRS` into an optional target base FPS (`10..=120`).
-/// Defaults to `30` FPS on `pascal-4gb`, `35` FPS on `handheld`, and `15` FPS
-/// emergency rescue on `ultra-light`. Explicit `LARP_DRS` overrides always take precedence.
+/// Defaults to `30` FPS on `pascal-4gb`, `35` FPS on `handheld`, and OFF on
+/// desktop profiles. Explicit `LARP_DRS` overrides always take precedence.
 pub fn parse_target_fps_for_profile(
     raw: Option<&str>,
     handheld: bool,
@@ -623,10 +577,9 @@ pub(crate) fn on_frame() {
 #[cfg(test)]
 mod tests {
     use super::{
-        Controller, DEFAULT_SCALE_FLOOR, PASCAL_4GB_SCALE_FLOOR, TIERS,
-        ULTRA_LIGHT_SCALE_FLOOR, VEL_RELIEF_DEADZONE_RAD_S,
-        VEL_RELIEF_SATURATION_RAD_S, parse_target_fps, parse_target_fps_for,
-        parse_target_fps_for_profile, policy_for, velocity_scale_relief,
+        Controller, PASCAL_4GB_SCALE_FLOOR, TIERS,
+        ULTRA_LIGHT_SCALE_FLOOR, parse_target_fps, parse_target_fps_for,
+        parse_target_fps_for_profile, policy_for,
     };
 
     #[test]
@@ -703,79 +656,6 @@ mod tests {
                 None,
                 "desktop fallback failed for {bad:?}"
             );
-        }
-    }
-
-    #[test]
-    fn velocity_scale_relief_trims_smoothly_clamps_to_floor_and_recovers() {
-        // Stationary and within deadzone: exact base_scale (clean recovery).
-        assert_eq!(velocity_scale_relief(0.0, 0.67, ULTRA_LIGHT_SCALE_FLOOR), 0.67);
-        assert_eq!(
-            velocity_scale_relief(VEL_RELIEF_DEADZONE_RAD_S, 0.67, ULTRA_LIGHT_SCALE_FLOOR),
-            0.67
-        );
-
-        // Midpoint angular velocity trims smoothly by 5% (half of 10%).
-        let mid_vel = 0.5 * (VEL_RELIEF_DEADZONE_RAD_S + VEL_RELIEF_SATURATION_RAD_S);
-        let mid_scale = velocity_scale_relief(mid_vel, 0.67, ULTRA_LIGHT_SCALE_FLOOR);
-        assert!((mid_scale - 0.67 * 0.95).abs() < 1e-5, "got {mid_scale}");
-
-        // Saturated fast turn trims by full 10%.
-        let fast_scale = velocity_scale_relief(
-            VEL_RELIEF_SATURATION_RAD_S + 2.0,
-            0.67,
-            ULTRA_LIGHT_SCALE_FLOOR,
-        );
-        assert!((fast_scale - 0.67 * 0.90).abs() < 1e-5, "got {fast_scale}");
-
-        // Monotonically non-increasing with velocity and recovers smoothly when slowing down.
-        let mut prev = 1.0f32;
-        for step in 0..=40 {
-            let vel = step as f32 * 0.1;
-            let s = velocity_scale_relief(vel, 0.67, PASCAL_4GB_SCALE_FLOOR);
-            assert!(s <= prev + 1e-6, "non-monotonic at vel={vel}: {s} > {prev}");
-            prev = s;
-        }
-        assert_eq!(velocity_scale_relief(0.0, 0.67, PASCAL_4GB_SCALE_FLOOR), 0.67);
-
-        // Clamped strictly to profile floors (0.45 in pascal-4gb, 0.50 in ultra-light).
-        assert_eq!(
-            velocity_scale_relief(5.0, 0.50, PASCAL_4GB_SCALE_FLOOR),
-            PASCAL_4GB_SCALE_FLOOR
-        );
-        assert_eq!(
-            velocity_scale_relief(5.0, 0.46, PASCAL_4GB_SCALE_FLOOR),
-            PASCAL_4GB_SCALE_FLOOR
-        );
-        assert_eq!(
-            velocity_scale_relief(5.0, 0.50, ULTRA_LIGHT_SCALE_FLOOR),
-            ULTRA_LIGHT_SCALE_FLOOR
-        );
-        assert_eq!(
-            velocity_scale_relief(5.0, 0.52, ULTRA_LIGHT_SCALE_FLOOR),
-            ULTRA_LIGHT_SCALE_FLOOR
-        );
-    }
-
-    #[test]
-    fn velocity_scale_relief_guards_nan_inf_and_negative_inputs() {
-        for bad_vel in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.01, -100.0] {
-            let s = velocity_scale_relief(bad_vel, 0.67, PASCAL_4GB_SCALE_FLOOR);
-            assert!(s.is_finite(), "non-finite output for vel={bad_vel:?}");
-            assert_eq!(s, 0.67, "invalid vel={bad_vel:?} must apply zero trim");
-        }
-
-        for bad_base in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -0.5] {
-            let s = velocity_scale_relief(2.0, bad_base, PASCAL_4GB_SCALE_FLOOR);
-            assert!(s.is_finite());
-            assert_eq!(s, PASCAL_4GB_SCALE_FLOOR);
-        }
-
-        // Bad floor falls back to DEFAULT_SCALE_FLOOR and still stays finite & clamped.
-        for bad_floor in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-            let s = velocity_scale_relief(5.0, 0.50, bad_floor);
-            assert!(s.is_finite());
-            assert_eq!(s, DEFAULT_SCALE_FLOOR);
         }
     }
 

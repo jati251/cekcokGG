@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.8 — Launcher Single-Instance Guard, Clean Exit Restore & GPU/HLE Refinements
+
+### Launcher
+- **Single-Instance Guard (`launcher/src-tauri/src/main.rs`, `Cargo.toml`):** Added a Windows named mutex (`Local\cekcokGG-Launcher-SingleInstance`) so launching `cekcokgg-launcher.exe` while already open (or on game exit from an external wrapper) restores and focuses the existing window instead of opening a duplicate instance.
+- **Auto-Restore Home View on Exit (`launcher/src/main.ts`):** `updateHomeConsoleVisibility()` now hides the Home console drawer and restores the pre-Play hero/quick-strip view and controls automatically when the game exits cleanly (keeping logs visible only while active or on failure).
+
+### GPU, HLE & Localization
+- **Core Refinements (`crates/larp-gpu/`, `crates/larp-hle/src/settings.rs`, `crates/larp-game/src/localize.rs`, `apps/larp/src/hooks.rs`, `launcher/src-tauri/src/process.rs`):** Additional polish to D3D12 barriers, `cardmem`, `descriptor/host`, `draw`, `drs`, `list`, `mip_bias`, `residency`, `sharpen`, `pipeline/created`, HLE settings, hooks, localization, and launcher process handling.
+
 ## 0.6.7 — Core GPU/DXIL Audit Passes, Motion Blur Default Off, Localization & Docs Polish
 
 ### Settings & Visuals

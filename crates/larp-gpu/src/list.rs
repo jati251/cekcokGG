@@ -1727,6 +1727,9 @@ extern "system" fn resolve(
             return;
         }
         uses(list, dst, RESOLVE_DEST);
+        if list.compute {
+            return;
+        }
         uses(list, src, RESOLVE_SOURCE);
         crate::texture::host_written(dst);
         #[cfg(feature = "diagnostics")]
@@ -1784,6 +1787,9 @@ extern "system" fn clear_rtv(
     else {
         return;
     };
+    if list.compute {
+        return;
+    }
     let (Some(texture), Some(host)) = (
         crate::resource::host_resource(record.resource),
         crate::host::host(),
@@ -1837,6 +1843,9 @@ extern "system" fn clear_dsv(
     else {
         return;
     };
+    if list.compute {
+        return;
+    }
     let (Some(texture), Some(host)) = (
         crate::resource::host_resource(record.resource),
         crate::host::host(),

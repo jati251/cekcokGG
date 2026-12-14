@@ -26,7 +26,7 @@
 //! or 256 samplers, a second logs the histogram of incoming title biases and
 //! changed/kept counts, after which the enabled path is lock-free.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering::{Acquire, Relaxed, Release}};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -52,6 +52,13 @@ pub(crate) const RELIEF_CLAMP_MAX: f32 = 2.0;
 /// The scene's width over the display's width while DLSS/FSR is active, as f32
 /// bits (`0`: upscaler off or unknown). Updated by `crate::dlss` via [`set_scale`].
 static RENDER_RATIO: AtomicU32 = AtomicU32::new(0);
+/// Monotonic epoch bumped whenever the effective quantized mip-LOD offset
+/// changes (so cached sampler slots in `descriptor::host` automatically
+/// recreate with the updated bias on first bind after upscaler scale changes).
+static BIAS_EPOCH: AtomicU32 = AtomicU32::new(1);
+/// Last published quantized offset (`round(offset * 100)`), initialized to
+/// sentinel `i32::MIN` so the first real scale change bumps [`BIAS_EPOCH`].
+static QUANTIZED_OFFSET: AtomicI32 = AtomicI32::new(i32::MIN);
 /// Set once the one-time histogram summary has been logged so steady-state
 /// sampler creation never touches the stats mutex.
 static SUMMARISED: AtomicBool = AtomicBool::new(false);
@@ -154,12 +161,26 @@ fn mode() -> Mode {
     })
 }
 
+/// Current mip-LOD bias epoch for sampler descriptor cache invalidation.
+#[inline]
+pub(crate) fn epoch() -> u32 {
+    BIAS_EPOCH.load(Acquire)
+}
+
 /// Updates the render-to-display width ratio used by `LARP_MIP_BIAS=auto`
 /// and `auto-soft`. Pass `Some(render_width / display_width)` while an
-/// upscaler is active, or `None` when off.
+/// upscaler is active, or `None` when off. Bumps [`epoch`] when the effective
+/// quantized bias changes so previously cached sampler slots recreate.
 pub(crate) fn set_scale(ratio: Option<f32>) {
-    let bits = ratio.filter(|r| r.is_finite() && *r > 0.0).map_or(0, f32::to_bits);
-    RENDER_RATIO.store(bits, Relaxed);
+    let clean = ratio.filter(|r| r.is_finite() && *r > 0.0);
+    let bits = clean.map_or(0, f32::to_bits);
+    let prev_bits = RENDER_RATIO.swap(bits, Relaxed);
+    if prev_bits != bits {
+        let q = (offset(mode(), clean) * 100.0).round() as i32;
+        if QUANTIZED_OFFSET.swap(q, Relaxed) != q {
+            BIAS_EPOCH.fetch_add(1, Release);
+        }
+    }
 }
 
 fn render_ratio() -> Option<f32> {

@@ -391,7 +391,7 @@ const TURBO_SOFT_DEFAULTS: &[(&str, &str)] = &[
     ("directional_shadow_quality", "low"),
     ("local_shadow_quality", "low"),
     ("shadow_soft_shadows", "low"),
-    ("shadow_alpha_shadow_quality", "low"),
+    ("shadow_alpha_shadow_quality", "medium"),
     ("shadow_alpha_tinted_shadows", "off"),
     ("shadow_grass_shadows", "low"),
     ("shadow_long_shadows", "off"),
@@ -420,12 +420,12 @@ const TURBO_SOFT_DEFAULTS: &[(&str, &str)] = &[
     ("water_reflection_ssr", "off"),
     ("water_reflection_res_x", "256"),
     ("water_reflection_res_y", "128"),
-    ("ssro_sample_count", "1"),
+    ("ssro_sample_count", "4"),
     ("map_msaa", "off"),
-    ("draw_scale", "85%"),
+    ("draw_scale", "100%"),
     ("crowd_density", "75%"),
     ("traffic_density", "75%"),
-    ("deepsurface_quality", "low"),
+    ("deepsurface_quality", "medium"),
     ("imposter_quality", "low"),
     ("decal_quality", "low"),
     ("particle_quality", "low"),
@@ -2375,12 +2375,12 @@ volumetrics_quality = high
         // Unset keys still get their soft defaults across all 3 layers.
         assert_eq!(opt_by_key(&opts, "shadow_particle_shadows").written(), Some(0.0));
         assert_eq!(opt_by_key(&opts, "bvh_quality").written(), Some(0.0));
-        assert_eq!(opt_by_key(&opts, "ssro_sample_count").written(), Some(1.0));
+        assert_eq!(opt_by_key(&opts, "ssro_sample_count").written(), Some(4.0));
         assert_eq!(opt_by_key(&opts, "water_reflection_res_y").written(), Some(128.0));
         assert_eq!(opt_by_key(&opts, "vehicle_hd_count").written(), Some(3.0));
         assert_eq!(opt_by_key(&opts, "shadow_grass_shadows").written(), Some(0.0));
         assert_eq!(opt_by_key(&opts, "hair_simulation_quality").written(), Some(0.0));
-        assert_eq!(opt_by_key(&opts, "deepsurface_quality").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "deepsurface_quality").written(), Some(1.0));
         assert_eq!(opt_by_key(&opts, "imposter_quality").written(), Some(0.0));
         assert_eq!(opt_by_key(&opts, "decal_quality").written(), Some(0.0));
 
@@ -2490,14 +2490,18 @@ volumetrics_quality = high
         assert_eq!(applied.rt_lite.len(), RT_LITE_SOFT_DEFAULTS.len());
         assert_eq!(applied.turbo.len(), TURBO_SOFT_DEFAULTS.len());
 
-        // Layer 3 Turbo soft defaults.
+        // Layer 3 Turbo soft defaults (enforcing THINGS_THAT_DONT_WORK safe floors:
+        // draw_scale = 100%, deepsurface_quality = medium, ssro_sample_count = 4,
+        // shadow_alpha_shadow_quality = medium).
         assert_eq!(opt_by_key(&opts, "tree_tessellation_enabled").written(), Some(0.0));
         assert_eq!(opt_by_key(&opts, "shadow_grass_shadows").written(), Some(0.0));
-        assert_eq!(opt_by_key(&opts, "draw_scale").written(), Some(0.85));
-        assert_eq!(opt_by_key(&opts, "draw_scale").text(None), "default (85%)");
+        assert_eq!(opt_by_key(&opts, "shadow_alpha_shadow_quality").written(), Some(1.0));
+        assert_eq!(opt_by_key(&opts, "ssro_sample_count").written(), Some(4.0));
+        assert_eq!(opt_by_key(&opts, "draw_scale").written(), Some(1.0));
+        assert_eq!(opt_by_key(&opts, "draw_scale").text(None), "default (100%)");
         assert_eq!(opt_by_key(&opts, "volumetrics_quality").written(), Some(0.0));
         assert_eq!(opt_by_key(&opts, "hair_simulation_quality").written(), Some(0.0));
-        assert_eq!(opt_by_key(&opts, "deepsurface_quality").written(), Some(0.0));
+        assert_eq!(opt_by_key(&opts, "deepsurface_quality").written(), Some(1.0));
         assert_eq!(opt_by_key(&opts, "imposter_quality").written(), Some(0.0));
         assert_eq!(opt_by_key(&opts, "decal_quality").written(), Some(0.0));
         assert_eq!(opt_by_key(&opts, "particle_quality").written(), Some(0.0));
@@ -2536,14 +2540,14 @@ volumetrics_quality = high
             write(b, 0x518, Kind::F32, 1.0); // grass_lod
             write(b, 0x55c, Kind::F32, 0.0); // small_cull_threshold
             let scale = draw_scale_value(&opts);
-            assert_eq!(scale, Some(0.85));
+            assert_eq!(scale, Some(1.0));
             apply_opts_to_block(b, &mut opts, true, scale);
             apply_draw_scale(b, &opts, scale);
             assert_eq!(read(b, 0x5cc, Kind::Bool), 0.0);
             assert_eq!(read(b, 0x5a4, Kind::I32), 0.0);
             assert_eq!(read(b, 0x4d8, Kind::I32), 0.0);
             assert_eq!(read(b, 0x520, Kind::I32), 0.0);
-            assert_eq!(read(b, 0x508, Kind::I32), 0.0);
+            assert_eq!(read(b, 0x508, Kind::I32), 1.0);
             assert_eq!(read(b, 0x5d0, Kind::I32), 0.0);
             assert_eq!(read(b, 0x500, Kind::I32), 0.0);
             assert_eq!(read(b, 0x4c0, Kind::I32), 0.0);
@@ -2552,13 +2556,13 @@ volumetrics_quality = high
             assert!((read(b, 0x55c, Kind::F32) - 2.0).abs() < 1e-4);
         }
 
-        // Verify explicit LARP_DRAW_SCALE=100% env override wins over Turbo's 85% soft default.
+        // Verify explicit LARP_DRAW_SCALE=85% env override wins over Turbo's 100% soft default.
         let (opts_env, applied_env) = build_opts(
             &f,
             Path::new("settings.ini"),
             |def| {
                 if def.key == "draw_scale" {
-                    Some(("100%".to_owned(), 1.0))
+                    Some(("85%".to_owned(), 0.85))
                 } else {
                     None
                 }
@@ -2569,7 +2573,7 @@ volumetrics_quality = high
             true,
             false,
         );
-        assert_eq!(draw_scale_value(&opts_env), Some(1.0));
+        assert_eq!(draw_scale_value(&opts_env), Some(0.85));
         assert!(!applied_env.turbo.contains(&"draw_scale"));
     }
 
@@ -2604,7 +2608,7 @@ volumetrics_quality = high
         assert_eq!(opt_by_key(&opts, "water_reflection_res_x").written(), Some(256.0));
         assert_eq!(opt_by_key(&opts, "water_reflection_res_y").written(), Some(128.0));
         assert_eq!(opt_by_key(&opts, "vehicle_hd_count").written(), Some(1.0));
-        assert_eq!(opt_by_key(&opts, "ssro_sample_count").written(), Some(1.0));
+        assert_eq!(opt_by_key(&opts, "ssro_sample_count").written(), Some(4.0));
         assert_eq!(opt_by_key(&opts, "shadow_long_shadows").written(), Some(0.0));
 
         // Inherits Layer 2 Hybrid RT Lite (`global_illumination_quality = low` = 0.0 stays ON!)
@@ -2638,7 +2642,7 @@ volumetrics_quality = high
             assert_eq!(read(b, 0x5f0, Kind::I32), 256.0);
             assert_eq!(read(b, 0x5f4, Kind::I32), 128.0);
             assert_eq!(read(b, 0x5dc, Kind::I32), 1.0);
-            assert_eq!(read(b, 0x5b8, Kind::I32), 1.0);
+            assert_eq!(read(b, 0x5b8, Kind::I32), 4.0);
             assert_eq!(read(b, 0x5a8, Kind::Bool), 0.0);
             assert_eq!(read(b, 0x4a8, Kind::I32), 0.0);
             assert!((read(b, 0x524, Kind::F32) - 0.50).abs() < 1e-4);
@@ -2694,7 +2698,7 @@ shadow_long_shadows = on
         assert_eq!(opt_by_key(&opts_overridden, "shadow_long_shadows").written(), Some(1.0));
         // Un-overridden Layer 4 keys still apply.
         assert_eq!(opt_by_key(&opts_overridden, "water_reflection_res_y").written(), Some(128.0));
-        assert_eq!(opt_by_key(&opts_overridden, "ssro_sample_count").written(), Some(1.0));
+        assert_eq!(opt_by_key(&opts_overridden, "ssro_sample_count").written(), Some(4.0));
         assert_eq!(
             applied_overridden.handheld,
             vec![

@@ -379,25 +379,12 @@ pub(crate) fn under_pressure() -> bool {
 }
 
 /// Maps a [`Pool`] and current VRAM pressure state to a DX12 residency class.
+#[cfg(test)]
 pub(crate) const fn residency_class_for_pool(
     pool: Pool,
     under_pressure: bool,
 ) -> crate::residency::ResidencyClass {
     crate::residency::classify_pool(pool, under_pressure)
-}
-
-/// Demotes a committed streaming/copy resource to `LOW` residency priority
-/// when VRAM usage is above target and `LARP_RESIDENCY_PRIORITY` is enabled.
-/// Gracefully no-ops otherwise.
-pub fn demote_resource_under_pressure(
-    device: &windows::Win32::Graphics::Direct3D12::ID3D12Device,
-    resource: &windows::Win32::Graphics::Direct3D12::ID3D12Resource,
-) -> bool {
-    if !under_pressure() {
-        return false;
-    }
-    let class = residency_class_for_pool(Pool::Copies, true);
-    crate::residency::set_resource_priority(device, resource, class)
 }
 
 /// The texture detail the player asked for (`larp_game` `settings.rs`

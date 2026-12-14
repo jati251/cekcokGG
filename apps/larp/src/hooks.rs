@@ -1023,7 +1023,6 @@ fn should_skip_interleaved_phase_smart(
     id: u32,
     frame: u64,
     is_night: bool,
-    _gear: larp_gpu::drs::HyperGear,
 ) -> bool {
     if mode == InterleavedPhasesMode::Smart {
         if frame < INTERLEAVED_WARMUP_FRAMES {
@@ -1058,7 +1057,6 @@ extern "system" fn phase_invoke(phase: usize) -> u64 {
             id,
             frame,
             crate::weather::is_night(),
-            larp_gpu::drs::current_gear(),
         ) {
             INTERLEAVED_SKIPPED.fetch_add(1, Ordering::Relaxed);
             return 0;
@@ -3337,30 +3335,19 @@ mod backbuffer_budget_tests {
             PHASE_REFLECTION_MAP,
             odd_post_warmup,
             true,
-            larp_gpu::drs::HyperGear::Overdrive,
         ));
-        // Smart mode works regardless of HyperGear (desktop without HyperDRS) and only skips
-        // PHASE_REFLECTION_MAP during daytime (never at night).
+        // Smart mode only skips PHASE_REFLECTION_MAP during daytime (never at night).
         assert!(super::should_skip_interleaved_phase_smart(
             InterleavedPhasesMode::Smart,
             PHASE_REFLECTION_MAP,
             odd_post_warmup,
             false,
-            larp_gpu::drs::HyperGear::Cruise,
-        ));
-        assert!(super::should_skip_interleaved_phase_smart(
-            InterleavedPhasesMode::Smart,
-            PHASE_REFLECTION_MAP,
-            odd_post_warmup,
-            false,
-            larp_gpu::drs::HyperGear::Relief,
         ));
         assert!(!super::should_skip_interleaved_phase_smart(
             InterleavedPhasesMode::Smart,
             PHASE_CSM_CASCADE_3,
             odd_post_warmup,
             false,
-            larp_gpu::drs::HyperGear::Overdrive,
         ));
         // Secondary phases 43 (mirror), 44 (trail map), 38 (ped damage) stagger cleanly day & night.
         let even_post_warmup = INTERLEAVED_WARMUP_FRAMES;
@@ -3369,42 +3356,30 @@ mod backbuffer_budget_tests {
             super::PHASE_MIRROR_REFLECTION,
             even_post_warmup,
             true,
-            larp_gpu::drs::HyperGear::Cruise,
         ));
         assert!(super::should_skip_interleaved_phase_smart(
             InterleavedPhasesMode::Smart,
             super::PHASE_MIRROR_REFLECTION,
             odd_post_warmup,
             true,
-            larp_gpu::drs::HyperGear::Cruise,
         ));
         assert!(super::should_skip_interleaved_phase_smart(
             InterleavedPhasesMode::Smart,
             super::PHASE_TRAIL_MAP,
             even_post_warmup,
             true,
-            larp_gpu::drs::HyperGear::Cruise,
         ));
         assert!(!super::should_skip_interleaved_phase_smart(
             InterleavedPhasesMode::Smart,
             super::PHASE_TRAIL_MAP,
             odd_post_warmup,
             true,
-            larp_gpu::drs::HyperGear::Cruise,
         ));
         assert!(super::should_skip_interleaved_phase_smart(
             InterleavedPhasesMode::Smart,
             super::PHASE_PED_DAMAGE,
             even_post_warmup,
             false,
-            larp_gpu::drs::HyperGear::Overdrive,
-        ));
-        assert!(super::should_skip_interleaved_phase_smart(
-            InterleavedPhasesMode::Smart,
-            super::PHASE_PED_DAMAGE,
-            even_post_warmup,
-            false,
-            larp_gpu::drs::HyperGear::Cruise,
         ));
 
         // Warmup frames NEVER skip any phase.

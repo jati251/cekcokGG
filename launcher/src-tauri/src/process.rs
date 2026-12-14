@@ -519,10 +519,16 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         child.env("LARP_PASCAL_MODE", "1");
     }
     if launch.subrender_workers > 0 {
-        child.env(
-            "LARP_SUBRENDER_WORKERS",
-            launch.subrender_workers.to_string(),
-        );
+        // RAGE keeps its internal async compute pass switch active only when
+        // recording workers stay <= 5 (see apps/larp/src/subrender.rs). Clamp
+        // to 5 while async_compute is on so manual worker overrides cannot
+        // silently disable title async compute.
+        let workers = if launch.async_compute {
+            launch.subrender_workers.min(5)
+        } else {
+            launch.subrender_workers
+        };
+        child.env("LARP_SUBRENDER_WORKERS", workers.to_string());
     }
     if launch.hide_pipeline_banner {
         child.env("LARP_HIDE_PIPELINE_BANNER", "1");
@@ -1403,6 +1409,15 @@ mod tests {
         }));
 
         config.launch.subrender_workers = 6;
+        assert!(config.launch.async_compute);
+        let child = prepare_command(&config, &root, Kind::Play).unwrap();
+        let env: std::collections::HashMap<_, _> = child.get_envs().collect();
+        assert_eq!(
+            env[std::ffi::OsStr::new("LARP_SUBRENDER_WORKERS")],
+            Some(std::ffi::OsStr::new("5"))
+        );
+
+        config.launch.async_compute = false;
         let child = prepare_command(&config, &root, Kind::Play).unwrap();
         let env: std::collections::HashMap<_, _> = child.get_envs().collect();
         assert_eq!(
