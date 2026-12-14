@@ -882,20 +882,32 @@ mod sampler {
             };
             rows.push(section("SYSTEM"));
             let [busy, copied] = [&BUSY, &COPIED].map(|v| f32::from_bits(v.load(Ordering::Relaxed)));
-            if !busy.is_nan() {
-                rows.push(line("GPU", format!("{busy:.0}%  {copied:.0} MB/f"), Tone::Value));
+            let gpu_busy = (!busy.is_nan()).then_some(busy);
+            if let Some(b) = gpu_busy {
+                rows.push(line("GPU", format!("{b:.0}%  {copied:.0} MB/f"), Tone::Value));
             }
             // The processors: this process's share of all of them, and the
             // whole PC's (near 100% the PC is the limit, not the card).
+            let mut cpu_pc_sample: Option<f32> = None;
+            let mut main_thread_sample: Option<f32> = None;
             if let Some((own, pc, busiest)) = super::cpu_percent() {
                 let (own, pc, busiest) = if dummy && own < 5.0 { (18.0, 34.0, 62.0) } else { (own, pc, busiest) };
+                cpu_pc_sample = Some(pc);
+                main_thread_sample = Some(busiest);
                 let tone = if pc >= 90.0 { Tone::Fixed } else { Tone::Value };
                 rows.push(line("CPU", format!("{own:.0}%  PC {pc:.0}%"), tone));
                 let tone = if busiest >= 90.0 { Tone::Fixed } else { Tone::Value };
                 rows.push(line("Main thread", format!("{busiest:.0}%"), tone));
             } else if dummy {
+                cpu_pc_sample = Some(34.0);
+                main_thread_sample = Some(62.0);
                 rows.push(line("CPU", "18%  PC 34%", Tone::Value));
                 rows.push(line("Main thread", "62%", Tone::Value));
+            }
+            if let Some((bound_label, bound_tone)) =
+                classify_bottleneck(gpu_busy, cpu_pc_sample, main_thread_sample)
+            {
+                rows.push(line("Bound", bound_label, bound_tone));
             }
             rows.push(section("MEMORY"));
             // Memory: the process's private memory in the PC's physical
@@ -971,6 +983,39 @@ mod sampler {
             }
             Panel { columns: COLUMNS, rows }
         }
+    }
+
+    /// Classifies the current frame bottleneck from GPU busy %, whole-PC CPU %,
+    /// and busiest single-core (main thread) % for the F9 Full overlay.
+    fn classify_bottleneck(
+        gpu_busy: Option<f32>,
+        cpu_pc: Option<f32>,
+        main_thread: Option<f32>,
+    ) -> Option<(&'static str, Tone)> {
+        let gpu = gpu_busy?;
+        let pc = cpu_pc.unwrap_or(0.0);
+        let main = main_thread.unwrap_or(0.0);
+        let gpu_high = gpu >= 92.0;
+        let cpu_high = pc >= 90.0 || main >= 88.0;
+        let result = match (gpu_high, cpu_high) {
+            (true, true) => ("GPU+CPU", Tone::Fixed),
+            (true, false) => ("GPU-bound", Tone::Value),
+            (false, true) => ("CPU-bound", Tone::Fixed),
+            (false, false) if gpu < 85.0 && pc < 80.0 && main < 80.0 => ("Capped / Idle", Tone::Dim),
+            (false, false) => ("Balanced", Tone::Value),
+        };
+        Some(result)
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn bottleneck_classifier_identifies_gpu_cpu_balanced_and_capped() {
+        assert_eq!(classify_bottleneck(None, Some(50.0), Some(60.0)), None);
+        assert_eq!(classify_bottleneck(Some(98.0), Some(40.0), Some(65.0)), Some(("GPU-bound", Tone::Value)));
+        assert_eq!(classify_bottleneck(Some(96.0), Some(92.0), Some(95.0)), Some(("GPU+CPU", Tone::Fixed)));
+        assert_eq!(classify_bottleneck(Some(72.0), Some(55.0), Some(91.0)), Some(("CPU-bound", Tone::Fixed)));
+        assert_eq!(classify_bottleneck(Some(60.0), Some(30.0), Some(45.0)), Some(("Capped / Idle", Tone::Dim)));
+        assert_eq!(classify_bottleneck(Some(88.0), Some(65.0), Some(82.0)), Some(("Balanced", Tone::Value)));
     }
 
     #[cfg(test)]
