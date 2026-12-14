@@ -172,6 +172,28 @@ pub fn parse_turbo(raw: Option<&str>, pc_optimized: bool) -> bool {
     parse_turbo_env(raw).unwrap_or(pc_optimized)
 }
 
+/// Sweet-Spot GPU tuning mode (`LARP_SWEET_SPOT=1|on|true|yes`):
+/// Digital Foundry-style visual-safe GPU preset for GPU-bound desktop cards
+/// (especially 10–12 GB+ GPUs running `Xbox S` / `Xbox X`):
+/// activates `VRS+` (`foveated`), half-rate volumetric local-light compute
+/// throttling, `Smart` velocity-gated interleaved phases, scoped barriers,
+/// `upload-only` ReBAR (on >= 10 GiB VRAM), and visual-safe RAGE 9 micro-cuts
+/// while keeping RTGI, `ssro_sample_count = 4`, `draw_scale = 100%`, and full
+/// textures 100% intact. Default OFF (`Xbox S`/`Xbox X` remain stock unless opted in).
+pub fn is_sweet_spot() -> bool {
+    static SWEET_ENV: OnceLock<bool> = OnceLock::new();
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    let enabled = *SWEET_ENV.get_or_init(|| {
+        parse_turbo_env(std::env::var("LARP_SWEET_SPOT").ok().as_deref()).unwrap_or(false)
+    });
+    if enabled && !LOGGED.swap(true, Ordering::Relaxed) {
+        tracing::info!(
+            "console: Sweet-Spot GPU mode enabled (LARP_SWEET_SPOT=1: VRS+, half-rate volumetrics, smart phases, scoped barriers, upload-only ReBAR, visual-safe RAGE micro-cuts)"
+        );
+    }
+    enabled
+}
+
 /// Turbo / Max-FPS mode (`LARP_TURBO`):
 /// - Defaults to `true` under `Console::PcOptimized` (and `false` on Series S/X).
 /// - Explicitly controlled via `LARP_TURBO=1|on|true|yes` or `0|off|false|no`.

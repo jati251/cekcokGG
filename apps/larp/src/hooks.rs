@@ -996,7 +996,7 @@ fn interleaved_phases_mode() -> InterleavedPhasesMode {
         let raw = std::env::var("LARP_INTERLEAVED_PHASES").ok();
         let mode = resolve_interleaved_phases(
             raw.as_deref(),
-            larp_gpu::console::is_ultra_light(),
+            larp_gpu::console::is_ultra_light() || larp_gpu::console::is_sweet_spot(),
             larp_gpu::console::is_handheld(),
         );
         if mode != InterleavedPhasesMode::Off {

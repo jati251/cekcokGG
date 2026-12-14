@@ -387,6 +387,13 @@ pub fn mode() -> Mode {
             } else if crate::console::is_handheld() && !crate::host::is_intel_gpu() {
                 // Handheld small 720p screens hide peripheral coarse shading well.
                 Mode::FoveatedAggressive
+            } else if crate::console::is_sweet_spot()
+                && !crate::console::is_ultra_light()
+                && !crate::host::is_intel_gpu()
+            {
+                // Sweet-Spot GPU mode (`LARP_SWEET_SPOT=1`): Tier-2 VelocityVRS
+                // (`VRS+`, 1x1 central 68% focus ellipse) for +8-15% pixel-shading relief.
+                Mode::Foveated
             } else {
                 // Native content-aware RAGE VRS across desktop tiers & Intel Arc
                 // (VRS Tier 2 supported on Arc): keeps `1x1` on high-contrast

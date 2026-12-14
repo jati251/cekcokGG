@@ -644,6 +644,24 @@ const XBOX_S_SOFT_DEFAULTS: &[(&str, &str)] = &[("motion_blur", "off")];
 /// (keeps all PC engine/GPU/DXIL/Zero-GS/RT layer optimizations).
 const XBOX_X_SOFT_DEFAULTS: &[(&str, &str)] = &[("motion_blur", "off")];
 
+/// Digital Foundry-style visual-safe GPU micro-cuts activated only when
+/// `LARP_SWEET_SPOT=1` is set on `Xbox S` / `Xbox X`. Keeps RTGI,
+/// `ssro_sample_count`, `rt_dynamic_shadows`, `draw_scale`, crowd/traffic
+/// density, and full texture quality 100% untouched.
+const SWEET_SPOT_SOFT_DEFAULTS: &[(&str, &str)] = &[
+    ("volumetrics_raymarch_resolution_unclamped", "off"),
+    ("volumetrics_quality", "low"),
+    ("volumetrics_raymarch_quality", "low"),
+    ("tree_tessellation_enabled", "off"),
+    ("shadow_particle_shadows", "off"),
+    ("rt_lod_light_shadows", "off"),
+    ("water_reflection_res_x", "512"),
+    ("water_reflection_res_y", "256"),
+    ("lens_flares_screen_res_div_exponent", "2"),
+    ("map_msaa", "off"),
+    ("sharpen_enabled", "off"),
+];
+
 /// Keys actively taking effect from each soft-default layer (not overridden by
 /// an explicit `settings.ini` choice or `LARP_*` environment variable).
 struct SoftDefaultsApplied {
@@ -813,10 +831,16 @@ fn apply_soft_defaults(
         Some(1) => {
             // Xbox Series S (default): 100% original Xbox Series S RAGE 9 defaults.
             apply_layer(XBOX_S_SOFT_DEFAULTS, &mut ultra_light_applied);
+            if larp_gpu::console::is_sweet_spot() {
+                apply_layer(SWEET_SPOT_SOFT_DEFAULTS, &mut ultra_light_applied);
+            }
         }
         Some(2) => {
             // Xbox Series X: 100% original Xbox Series X RAGE 9 defaults.
             apply_layer(XBOX_X_SOFT_DEFAULTS, &mut ultra_light_applied);
+            if larp_gpu::console::is_sweet_spot() {
+                apply_layer(SWEET_SPOT_SOFT_DEFAULTS, &mut ultra_light_applied);
+            }
         }
         _ => {
             // Legacy console layer flags (when no explicit `performance_profile` is set):
@@ -1037,8 +1061,18 @@ fn apply_console_soft_defaults(
                 apply_layer(PASCAL_4GB_SOFT_DEFAULTS, &mut applied.pascal_4gb);
             }
         }
-        2 => apply_layer(XBOX_X_SOFT_DEFAULTS, &mut applied.ultra_light),
-        _ => apply_layer(XBOX_S_SOFT_DEFAULTS, &mut applied.ultra_light),
+        2 => {
+            apply_layer(XBOX_X_SOFT_DEFAULTS, &mut applied.ultra_light);
+            if larp_gpu::console::is_sweet_spot() {
+                apply_layer(SWEET_SPOT_SOFT_DEFAULTS, &mut applied.ultra_light);
+            }
+        }
+        _ => {
+            apply_layer(XBOX_S_SOFT_DEFAULTS, &mut applied.ultra_light);
+            if larp_gpu::console::is_sweet_spot() {
+                apply_layer(SWEET_SPOT_SOFT_DEFAULTS, &mut applied.ultra_light);
+            }
+        }
     }
 }
 
@@ -2262,6 +2296,7 @@ mod tests {
             .chain(ULTRA_LIGHT_SOFT_DEFAULTS.iter())
             .chain(XBOX_S_SOFT_DEFAULTS.iter())
             .chain(XBOX_X_SOFT_DEFAULTS.iter())
+            .chain(SWEET_SPOT_SOFT_DEFAULTS.iter())
             .chain(PASCAL_4GB_SOFT_DEFAULTS.iter())
         {
             let def = SETTINGS

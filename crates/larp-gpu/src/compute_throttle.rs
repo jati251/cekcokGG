@@ -176,7 +176,9 @@ fn mode() -> &'static Mode {
         // Keep half-rate volumetric local-light throttling only on Handheld / Pascal 4GB
         // (opt-in on desktop RTX via LARP_COMPUTE_THROTTLE=1) so nighttime streetlights
         // never strobe on desktop GPUs.
-        let default_on = crate::console::is_handheld() || crate::console::is_pascal_4gb();
+        let default_on = crate::console::is_handheld()
+            || crate::console::is_pascal_4gb()
+            || crate::console::is_sweet_spot();
         let default_bypass = crate::console::is_pascal_4gb();
         let m = parse_mode_with_bypass(raw.as_deref(), default_on, default_bypass);
         match &m {
