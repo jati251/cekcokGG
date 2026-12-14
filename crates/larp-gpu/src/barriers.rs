@@ -460,7 +460,10 @@ pub(crate) fn bracket_copy_dest(
 /// Keep the experiment outside the pipeline manifest's LARP_/VKD3D_ inputs.
 pub(crate) fn scoped_barriers() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VODKA_SCOPED_BARRIERS").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| match std::env::var_os("VODKA_SCOPED_BARRIERS") {
+        Some(v) => v == "1",
+        None => crate::console::is_sweet_spot(),
+    })
 }
 
 fn resting_scope(layout: u32, scoped: bool) -> (u32, u32) {

@@ -1767,7 +1767,11 @@ pub(crate) fn parse_gpu_upload_mode(val: Option<&str>) -> GpuUploadMode {
 /// Cached `LARP_GPU_UPLOAD` setting.
 pub(crate) fn gpu_upload_mode() -> GpuUploadMode {
     static MODE: OnceLock<GpuUploadMode> = OnceLock::new();
-    *MODE.get_or_init(|| parse_gpu_upload_mode(std::env::var("LARP_GPU_UPLOAD").ok().as_deref()))
+    *MODE.get_or_init(|| match std::env::var("LARP_GPU_UPLOAD").ok().as_deref() {
+        Some(raw) if !raw.trim().is_empty() => parse_gpu_upload_mode(Some(raw)),
+        _ if crate::console::is_sweet_spot() => GpuUploadMode::UploadOnly,
+        _ => GpuUploadMode::ForceOff,
+    })
 }
 
 /// Resolves the upload heap kind from user preference, adapter capabilities,
