@@ -1858,6 +1858,7 @@ pub(crate) fn resolve_upload_heap(
 
 /// Whether an upload allocation of `(pool, size)` should use the direct ReBAR /
 /// UMA L0 fast path rather than the placed standard upload heap.
+#[cfg(test)]
 pub(crate) fn should_use_fast_upload(kind: UploadHeapKind, pool: Pool, size: u64) -> bool {
     should_use_fast_upload_for_mode(GpuUploadMode::Auto, kind, pool, size)
 }

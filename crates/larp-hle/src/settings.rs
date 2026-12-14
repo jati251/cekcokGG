@@ -1834,11 +1834,17 @@ pub unsafe fn updating(manager: usize) {
 /// `manager` must be the title's settings manager, at the entry of its
 /// update's condition.
 /// Minimum seconds between HyperDRS-driven `small_cull_threshold` updates.
-const DYNAMIC_CULL_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(3);
+/// Slow 10s hysteresis avoids frequent full settings-block commits during gameplay.
+const DYNAMIC_CULL_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Last applied HyperDRS gear for dynamic `small_cull_threshold` (`0 = Cruise`).
 static LAST_DYNAMIC_CULL_GEAR: std::sync::atomic::AtomicU8 =
     std::sync::atomic::AtomicU8::new(0);
+/// Last applied `small_cull_threshold` value bits (`u64::MAX` = none yet), used
+/// to suppress redundant `frame_settings_mgr_apply` commits when the clamped
+/// value did not actually change.
+static LAST_DYNAMIC_CULL_VALUE_BITS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(u64::MAX);
 static LAST_DYNAMIC_CULL_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 
 /// Enables dummy live-hook and title values for the standalone UI viewer so
@@ -1874,17 +1880,19 @@ fn dynamic_cull_enabled() -> bool {
 }
 
 /// Computes the effective `small_cull_threshold` for a given baseline value and
-/// live [`larp_gpu::drs::HyperGear`].
+/// live [`larp_gpu::drs::HyperGear`]. Clamped strictly to RAGE 9's valid
+/// `0.0..=4.0` range so out-of-range values never disturb shadow/lighting state.
 fn compute_dynamic_small_cull(base: f64, gear: larp_gpu::drs::HyperGear) -> f64 {
+    let clamped_base = base.clamp(0.0, 4.0);
     match gear {
-        larp_gpu::drs::HyperGear::Cruise => base,
-        larp_gpu::drs::HyperGear::Relief => (base + 1.0).min(5.0),
-        larp_gpu::drs::HyperGear::Overdrive => (base + 2.0).min(6.0),
+        larp_gpu::drs::HyperGear::Cruise => clamped_base,
+        larp_gpu::drs::HyperGear::Relief => (clamped_base + 1.0).min(4.0),
+        larp_gpu::drs::HyperGear::Overdrive => (clamped_base + 1.5).min(4.0),
     }
 }
 
 fn dynamic_cull_pending_gear() -> Option<larp_gpu::drs::HyperGear> {
-    if !dynamic_cull_enabled() {
+    if !dynamic_cull_enabled() || !crate::mouselook::in_world() {
         return None;
     }
     let gear = larp_gpu::drs::current_gear();
@@ -1976,9 +1984,12 @@ pub unsafe fn asking(manager: usize) {
                 .or(o.title)
         {
             let target_val = compute_dynamic_small_cull(base, gear);
-            // SAFETY: our copy, BLOCK_SIZE bytes.
-            unsafe { put(block, o.def.target, target_val) };
-            given.push(format!("small_cull_threshold(drs)={target_val:.1}"));
+            let target_bits = target_val.to_bits();
+            if LAST_DYNAMIC_CULL_VALUE_BITS.swap(target_bits, Ordering::Relaxed) != target_bits {
+                // SAFETY: our copy, BLOCK_SIZE bytes.
+                unsafe { put(block, o.def.target, target_val) };
+                given.push(format!("small_cull_threshold(drs)={target_val:.1}"));
+            }
         }
         LAST_DYNAMIC_CULL_GEAR.store(gear as u8, Ordering::Relaxed);
         *LAST_DYNAMIC_CULL_AT.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -2902,9 +2913,9 @@ shadow_long_shadows = on
 
         assert_eq!(compute_dynamic_small_cull(2.0, HyperGear::Cruise), 2.0);
         assert_eq!(compute_dynamic_small_cull(2.0, HyperGear::Relief), 3.0);
-        assert_eq!(compute_dynamic_small_cull(2.0, HyperGear::Overdrive), 4.0);
-        // Caps stay bounded even on high baselines.
-        assert_eq!(compute_dynamic_small_cull(4.5, HyperGear::Relief), 5.0);
-        assert_eq!(compute_dynamic_small_cull(5.0, HyperGear::Overdrive), 6.0);
+        assert_eq!(compute_dynamic_small_cull(2.0, HyperGear::Overdrive), 3.5);
+        // Caps stay strictly within RAGE 9's valid 0..=4 range even on high baselines.
+        assert_eq!(compute_dynamic_small_cull(4.0, HyperGear::Relief), 4.0);
+        assert_eq!(compute_dynamic_small_cull(4.5, HyperGear::Overdrive), 4.0);
     }
 }

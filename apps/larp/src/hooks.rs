@@ -930,6 +930,21 @@ const PHASE_HAIR_CASCADE: u32 = 48;
 /// guaranteeing every off-screen target is populated at least once on startup.
 const INTERLEAVED_WARMUP_FRAMES: u64 = 60;
 
+/// Fast-motion gate for `PHASE_REFLECTION_MAP` (`18`) in `Smart` mode: when
+/// the camera moves faster than ~0.35 m/frame (~75 km/h at 60 FPS) or rotates
+/// faster than ~0.06 rad/frame, keep reflections full-rate even in daytime so
+/// wet roads and car bodies never visibly lag while driving fast.
+const REFLECTION_FAST_LINEAR_MM: u32 = 350;
+const REFLECTION_FAST_ANGULAR_MRAD: u32 = 60;
+static LAST_CAM_LINEAR_MM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static LAST_CAM_ANGULAR_MRAD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+#[inline]
+fn camera_in_fast_motion() -> bool {
+    LAST_CAM_LINEAR_MM.load(Ordering::Relaxed) >= REFLECTION_FAST_LINEAR_MM
+        || LAST_CAM_ANGULAR_MRAD.load(Ordering::Relaxed) >= REFLECTION_FAST_ANGULAR_MRAD
+}
+
 /// 30 Hz interleaved off-screen render phase mode (`LARP_INTERLEAVED_PHASES`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum InterleavedPhasesMode {
@@ -1011,25 +1026,28 @@ fn should_skip_interleaved_phase(mode: InterleavedPhasesMode, id: u32, frame: u6
     is_odd != run_on_odd
 }
 
-/// Time-of-day-aware interleaved phase decision.
-/// Under `Smart` mode (decoupled from HyperDRS so desktop runs benefit cleanly past warmup):
+/// Time-of-day and velocity-aware interleaved phase decision.
+/// Under `Smart` mode:
 /// - `PHASE_REFLECTION_MAP` (`18`): interleaved 30 Hz ONLY during daytime (`!is_night`)
-///   so night-time car headlights/taillights never flicker.
+///   AND when not in fast camera/driving motion (`!fast_motion`) so night headlights
+///   and highway reflections stay full-rate.
 /// - `PHASE_MIRROR_REFLECTION` (`43`): runs on even frames (safe day & night).
 /// - `PHASE_TRAIL_MAP` (`44`) & `PHASE_PED_DAMAGE` (`38`): run on odd frames (safe day & night).
-/// - CSM (`25`/`26`) and Hair (`48`) are NEVER skipped.
+/// - CSM (`25`/`26`) and Hair (`48`) are NEVER skipped (CSM 25/26 share phase 22's
+///   cleared depth target array, so skipping them leaves black cascade artifacts).
 fn should_skip_interleaved_phase_smart(
     mode: InterleavedPhasesMode,
     id: u32,
     frame: u64,
     is_night: bool,
+    fast_motion: bool,
 ) -> bool {
     if mode == InterleavedPhasesMode::Smart {
         if frame < INTERLEAVED_WARMUP_FRAMES {
             return false;
         }
         let run_on_odd = match id {
-            PHASE_REFLECTION_MAP if !is_night => false,
+            PHASE_REFLECTION_MAP if !is_night && !fast_motion => false,
             PHASE_MIRROR_REFLECTION => false,
             PHASE_TRAIL_MAP | PHASE_PED_DAMAGE => true,
             _ => return false,
@@ -1057,6 +1075,7 @@ extern "system" fn phase_invoke(phase: usize) -> u64 {
             id,
             frame,
             crate::weather::is_night(),
+            camera_in_fast_motion(),
         ) {
             INTERLEAVED_SKIPPED.fetch_add(1, Ordering::Relaxed);
             return 0;
@@ -1844,7 +1863,8 @@ fn camera_motion_delta(
 fn record_vrs_camera_motion(matrix: &[[f32; 4]; 4], near: f32, far: f32, fov_degrees: f32, aspect: f32) {
     let vrs_on = larp_gpu::vrs::mode().is_foveated();
     let rt_cull_on = larp_gpu::rt::behind_cull_enabled();
-    if !vrs_on && !rt_cull_on {
+    let smart_interleave = interleaved_phases_mode() == InterleavedPhasesMode::Smart;
+    if !vrs_on && !rt_cull_on && !smart_interleave {
         return;
     }
     if !is_primary_camera_perspective(near, far, fov_degrees, aspect) {
@@ -1856,7 +1876,7 @@ fn record_vrs_camera_motion(matrix: &[[f32; 4]; 4], near: f32, far: f32, fov_deg
     if rt_cull_on {
         larp_gpu::rt::update_camera_pose(pos, fwd);
     }
-    if !vrs_on {
+    if !vrs_on && !smart_interleave {
         return;
     }
     let seq = RENDER_FRAME_SEQ.load(Ordering::Relaxed);
@@ -1878,7 +1898,13 @@ fn record_vrs_camera_motion(matrix: &[[f32; 4]; 4], near: f32, far: f32, fov_deg
             }
         }
     };
-    larp_gpu::vrs::update_camera_motion(delta.0, delta.1);
+    if smart_interleave {
+        LAST_CAM_ANGULAR_MRAD.store((delta.0.max(0.0) * 1000.0).min(100_000.0) as u32, Ordering::Relaxed);
+        LAST_CAM_LINEAR_MM.store((delta.1.max(0.0) * 1000.0).min(100_000.0) as u32, Ordering::Relaxed);
+    }
+    if vrs_on {
+        larp_gpu::vrs::update_camera_motion(delta.0, delta.1);
+    }
 }
 
 fn init_viewports(blake3_hex: &str, base: usize) -> bool {
@@ -3335,18 +3361,28 @@ mod backbuffer_budget_tests {
             PHASE_REFLECTION_MAP,
             odd_post_warmup,
             true,
+            false,
         ));
-        // Smart mode only skips PHASE_REFLECTION_MAP during daytime (never at night).
+        // Smart mode only skips PHASE_REFLECTION_MAP during daytime + slow motion (never at night or highway speed).
         assert!(super::should_skip_interleaved_phase_smart(
             InterleavedPhasesMode::Smart,
             PHASE_REFLECTION_MAP,
             odd_post_warmup,
             false,
+            false,
+        ));
+        assert!(!super::should_skip_interleaved_phase_smart(
+            InterleavedPhasesMode::Smart,
+            PHASE_REFLECTION_MAP,
+            odd_post_warmup,
+            false,
+            true,
         ));
         assert!(!super::should_skip_interleaved_phase_smart(
             InterleavedPhasesMode::Smart,
             PHASE_CSM_CASCADE_3,
             odd_post_warmup,
+            false,
             false,
         ));
         // Secondary phases 43 (mirror), 44 (trail map), 38 (ped damage) stagger cleanly day & night.
@@ -3356,29 +3392,34 @@ mod backbuffer_budget_tests {
             super::PHASE_MIRROR_REFLECTION,
             even_post_warmup,
             true,
+            false,
         ));
         assert!(super::should_skip_interleaved_phase_smart(
             InterleavedPhasesMode::Smart,
             super::PHASE_MIRROR_REFLECTION,
             odd_post_warmup,
             true,
+            false,
         ));
         assert!(super::should_skip_interleaved_phase_smart(
             InterleavedPhasesMode::Smart,
             super::PHASE_TRAIL_MAP,
             even_post_warmup,
             true,
+            false,
         ));
         assert!(!super::should_skip_interleaved_phase_smart(
             InterleavedPhasesMode::Smart,
             super::PHASE_TRAIL_MAP,
             odd_post_warmup,
             true,
+            false,
         ));
         assert!(super::should_skip_interleaved_phase_smart(
             InterleavedPhasesMode::Smart,
             super::PHASE_PED_DAMAGE,
             even_post_warmup,
+            false,
             false,
         ));
 
