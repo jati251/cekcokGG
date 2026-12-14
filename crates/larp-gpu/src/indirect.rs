@@ -509,6 +509,7 @@ fn validate_layout(
 
 /// A title buffer before a shadow lookup can widen it to an alias or an
 /// entire allocation. Offsets are relative to this particular resource.
+#[cfg(test)]
 #[derive(Clone, Copy)]
 pub(crate) struct Buffer {
     pub base: u64,
@@ -516,6 +517,7 @@ pub(crate) struct Buffer {
     pub offset: u64,
 }
 
+#[cfg(test)]
 impl Buffer {
     fn address(self, len: u64) -> Option<u64> {
         if self.base == 0 || self.offset.checked_add(len)? > self.width {
@@ -536,6 +538,7 @@ pub(crate) struct Records {
 
 /// The GPU count may be written later. Validate the full maximum now,
 /// even when a counter will limit execution to fewer records.
+#[cfg(test)]
 pub(crate) fn records(
     spec: (u32, u32, u32),
     arguments: Buffer,

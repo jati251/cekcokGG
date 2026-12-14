@@ -385,10 +385,6 @@ pub(crate) fn host_shader_quad_masked_with_path(container: &[u8]) -> Result<(Hos
 /// Retain the per-pixel coverage test even when promotions were the
 /// reason the masked graphics pipeline exceeded the device root limit.
 /// Never share cache entries with the normal or promoted mask variants.
-pub(crate) fn host_shader_quad_unpromoted(container: &[u8]) -> Result<HostShader, String> {
-    host_shader_quad_unpromoted_with_path(container).map(|(shader, _)| shader)
-}
-
 pub(crate) fn host_shader_quad_unpromoted_with_path(container: &[u8]) -> Result<(HostShader, Option<PathBuf>), String> {
     let translate = |c: &[u8]| {
         larp_shader::emit::with_promote_cbvs_disabled(|| larp_shader::emit::translate_quad_masked(c))
@@ -434,12 +430,6 @@ fn translation_key(container: &[u8], variant: Variant, strips: Strips) -> CacheK
         &postfx_key(larp_shader::emit::rules_for(container), strips),
         container,
     )
-}
-
-/// Probe persistence before shedding DXIL. A miss must never translate,
-/// repair an entry or contribute to gameplay hit/miss counts.
-pub(crate) fn cached_dxil(container: &[u8], quad: bool) -> Option<Vec<u8>> {
-    cached_dxil_variant(container, quad, false)
 }
 
 /// Variant-aware persistence probe (promoted vs unpromoted fallback).

@@ -26,7 +26,7 @@
 //! or 256 samplers, a second logs the histogram of incoming title biases and
 //! changed/kept counts, after which the enabled path is lock-free.
 
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering::{Acquire, Relaxed, Release}};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering::{Relaxed, Release}};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -159,12 +159,6 @@ fn mode() -> Mode {
             crate::console::is_ultra_light(),
         )
     })
-}
-
-/// Current mip-LOD bias epoch for sampler descriptor cache invalidation.
-#[inline]
-pub(crate) fn epoch() -> u32 {
-    BIAS_EPOCH.load(Acquire)
 }
 
 /// Updates the render-to-display width ratio used by `LARP_MIP_BIAS=auto`

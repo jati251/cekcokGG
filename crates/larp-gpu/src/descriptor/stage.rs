@@ -700,6 +700,7 @@ fn mip_version(handle: u64) -> &'static AtomicU64 {
 /// either sees the exchange, fails its stamp check under the index lock,
 /// or has already published its key where we clear it. Every key change
 /// still advances MOVED immediately, including during a large drain.
+#[cfg(test)]
 pub(crate) fn mips_changed(handles: &[u64]) {
     if handles.is_empty() {
         return;
@@ -1150,6 +1151,7 @@ impl<K: Copy + Ord + std::hash::Hash + Default, T> Ranged<K, T> {
     /// A mip view has range [handle, handle + 1) (`range`), hence class 1.
     /// No real memory, including a frame set, can overlap a handle. Use
     /// the same near filter as meeting, then look up only this exact key.
+    #[cfg(test)]
     fn meeting_mips(&self, handles: &[u64], mut f: impl FnMut(K, &T)) -> (u64, u64) {
         let Some(starts) = self.by_start.get(1).filter(|s| !s.is_empty()) else { return (0, 0) };
         let (mut looked, mut searched) = (0, 0);

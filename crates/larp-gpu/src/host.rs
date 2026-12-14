@@ -8170,6 +8170,7 @@ impl Host {
             return;
         }
         crate::sparse::send(self);
+        crate::poolheap::send(self);
         self.copies_behind_tiles();
         self.copy_send(number, &copies);
         crate::pieces::sent(&copies);
@@ -11139,6 +11140,7 @@ impl Host {
         // what the lists of this submission and later ones use, on the
         // graphics queue ahead of them.
         crate::sparse::send(self);
+        crate::poolheap::send(self);
         crate::submitzones::to(crate::submitzones::Place::CardBefore);
         let back = declared_writes(runs);
         let card = self.card_before(&back, flown, tail.as_ref(), prelude_sends.as_mut());
@@ -16176,7 +16178,7 @@ impl Host {
         size: u64,
         uav: bool,
     ) -> Option<(ID3D12Resource, *mut u8)> {
-        if !self.card_mapped_supported() {
+        if !crate::heapfeed::mapped_heap_allowed(self.card_mapped_supported()) {
             return None;
         }
         let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_GPU_UPLOAD, ..Default::default() };
@@ -16359,7 +16361,7 @@ impl Host {
         pool: Pool,
         size: u64,
     ) -> Option<(ID3D12Resource, ID3D12Heap, *mut u8)> {
-        if !self.card_mapped_supported() {
+        if !crate::heapfeed::mapped_heap_allowed(self.card_mapped_supported()) {
             return None;
         }
         crate::made::at("card buffer", size);

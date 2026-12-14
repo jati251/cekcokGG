@@ -6367,6 +6367,12 @@ impl State {
             once!("dispatch: dropped, with a graphics pipeline");
             return;
         }
+        if p.stages
+            .first()
+            .is_some_and(|stage| crate::compute_throttle::should_skip(stage.shader.hash.as_str()))
+        {
+            return;
+        }
         if !self.bind(list, p, true) {
             #[cfg(feature = "diagnostics")]
             my_counter_shard().failed(PrepPath::Direct, PrepFailure::Bind);
@@ -10348,6 +10354,13 @@ impl State {
             }
             return false;
         };
+        if kind == DISPATCH
+            && p.stages
+                .first()
+                .is_some_and(|stage| crate::compute_throttle::should_skip(stage.shader.hash.as_str()))
+        {
+            return true;
+        }
         // Indirect rectangles (the title's tiled lighting, 256
         // indirect draws a frame, makes their corners from the vertex
         // number) are completed either by a zero-GS vertex replacement
