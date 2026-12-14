@@ -2201,16 +2201,16 @@ fn memory_status() -> Option<MemoryStatusEx> {
 }
 
 /// The most pipeline workers a PC's physical memory lets compile concurrently
-/// (~400–600 MB driver working set each; 32 GiB capped at 8 so PCs with
-/// background apps open do not exhaust physical RAM and thrash the pagefile, #239).
+/// (~400–600 MB driver working set each; dynamic `wait_for_commit_headroom`
+/// still throttles extra workers if free RAM or commit drops below 2 GiB).
 fn memory_cap(ram_gib: Option<u64>) -> usize {
     match ram_gib {
-        Some(gb) if gb <= 16 => 4,
-        Some(gb) if gb <= 24 => 6,
-        Some(gb) if gb <= 32 => 8,
-        Some(gb) if gb <= 64 => 16,
-        Some(_) => 24,
-        None => 8,
+        Some(gb) if gb <= 16 => 6,
+        Some(gb) if gb <= 24 => 10,
+        Some(gb) if gb <= 32 => 16,
+        Some(gb) if gb <= 64 => 24,
+        Some(_) => 32,
+        None => 12,
     }
 }
 
@@ -2820,12 +2820,15 @@ mod tests {
 
     #[test]
     fn worker_counts_scale_with_cpu_and_ram() {
-        // 16 GB PCs cap at 4 workers even on high-core CPUs.
-        assert_eq!(default_workers_for(16, Some(15)), 4);
-        assert_eq!(hold_workers_for(16, Some(15)), 4);
-        // 32 GB, 12-thread PC: capped at 8 workers (both steady and hold) to avoid RAM exhaustion (#239).
-        assert_eq!(default_workers_for(12, Some(31)), 8);
-        assert_eq!(hold_workers_for(12, Some(31)), 8);
+        // 16 GB PCs cap at 6 workers even on high-core CPUs.
+        assert_eq!(default_workers_for(16, Some(15)), 6);
+        assert_eq!(hold_workers_for(16, Some(15)), 6);
+        // 32 GB, 12-thread PC: 9 steady, 12 during startup menu hold.
+        assert_eq!(default_workers_for(12, Some(31)), 9);
+        assert_eq!(hold_workers_for(12, Some(31)), 12);
+        // 32 GB, 16-thread PC: 12 steady, 16 during startup menu hold.
+        assert_eq!(default_workers_for(16, Some(31)), 12);
+        assert_eq!(hold_workers_for(16, Some(31)), 16);
         // 64 GB, 16-thread PC: 12 steady, 16 during startup menu hold.
         assert_eq!(default_workers_for(16, Some(63)), 12);
         assert_eq!(hold_workers_for(16, Some(63)), 16);
@@ -2839,9 +2842,9 @@ mod tests {
 
         // PcOptimized caps compile workers to 2 only when available RAM < 4 GiB.
         assert_eq!(default_worker_counts(12, Some(16), Some(3 * GIB), true), (2, 2));
-        assert_eq!(default_worker_counts(12, Some(16), Some(3 * GIB), false), (4, 4));
-        assert_eq!(default_worker_counts(12, Some(16), Some(8 * GIB), true), (4, 4));
-        assert_eq!(default_worker_counts(12, Some(31), Some(8 * GIB), true), (8, 8));
+        assert_eq!(default_worker_counts(12, Some(16), Some(3 * GIB), false), (6, 6));
+        assert_eq!(default_worker_counts(12, Some(16), Some(8 * GIB), true), (6, 6));
+        assert_eq!(default_worker_counts(12, Some(31), Some(8 * GIB), true), (9, 12));
 
         // Smart Hot-Set precompile: strictly opt-in (default OFF) so cold
         // graphics pipelines are precompiled at startup without mid-game stalls.
