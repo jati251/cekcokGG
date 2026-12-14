@@ -1504,8 +1504,8 @@ fn promote_pending(
 /// largest-first to the front of [`READY`], wakes idle workers, and lets the
 /// submitting thread steal & translate queued work before waiting on in-flight lists.
 pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
-    let thin_t0 = std::time::Instant::now();
     let threshold = trace_us();
+    let thin_t0 = (threshold != 0).then(std::time::Instant::now);
     let prioritize = early_priority();
     let by_size = largest_first();
     let demand_boost = priority_mode() == PriorityMode::Demand;
@@ -1515,8 +1515,9 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
     let mut inline_lists = 0usize;
     let mut waits = 0usize;
     let mut out = Vec::with_capacity(lists.len());
-    let mut slots: Vec<Option<Arc<Recording>>> = Vec::with_capacity(lists.len());
-    let mut pending: Vec<Arc<Recording>> = Vec::new();
+    let mut slots: smallvec::SmallVec<[Option<Arc<Recording>>; 16]> =
+        smallvec::SmallVec::with_capacity(lists.len());
+    let mut pending: smallvec::SmallVec<[Arc<Recording>; 16]> = smallvec::SmallVec::new();
     // Pre-mark every incomplete recording in this batch before closing any list
     // so workers waking or hitting a chunk boundary immediately see the full
     // batch (including large recordings near the end of `lists`).
@@ -1553,7 +1554,7 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
             slots.push(Some(recording));
         }
     }
-    let closed_us = if threshold != 0 { thin_t0.elapsed().as_micros() as u64 } else { 0 };
+    let closed_us = thin_t0.map_or(0, |t0| t0.elapsed().as_micros() as u64);
     let incomplete = pending.len();
     if !pending.is_empty() {
         // Immediately elevate any worker already translating an in-flight
@@ -1630,11 +1631,9 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
         }
     }
     drop(priority);
-    let last_done = if threshold != 0 && thin_t0.elapsed().as_micros() >= u128::from(threshold) {
-        trace::last_done(&slots, thin_t0)
-    } else {
-        None
-    };
+    let last_done = thin_t0.and_then(|t0| {
+        (t0.elapsed().as_micros() >= u128::from(threshold)).then(|| trace::last_done(&slots, t0)).flatten()
+    });
     // Resolve placeholders in submission order in the original output buffer.
     // Only a missing translated list removes a slot, so written never passes i.
     let mut written = 0;
@@ -1653,16 +1652,18 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
         written += 1;
     }
     out.truncate(written);
-    let total_us = thin_t0.elapsed().as_micros() as u64;
-    if threshold != 0 && total_us >= threshold {
-        tracing::info!(
-            total_us, closed_us, inline_us, sleep_us, inline_lists, waits, incomplete,
-            lists = lists.len(),
-            other_us = total_us.saturating_sub(closed_us + inline_us + sleep_us),
-            "deferred lists: submission time on the calling thread"
-        );
-        if let Some(t) = last_done {
-            t.report(thin_t0);
+    if let Some(t0) = thin_t0 {
+        let total_us = t0.elapsed().as_micros() as u64;
+        if total_us >= threshold {
+            tracing::info!(
+                total_us, closed_us, inline_us, sleep_us, inline_lists, waits, incomplete,
+                lists = lists.len(),
+                other_us = total_us.saturating_sub(closed_us + inline_us + sleep_us),
+                "deferred lists: submission time on the calling thread"
+            );
+            if let Some(t) = last_done {
+                t.report(t0);
+            }
         }
     }
     out
@@ -2062,10 +2063,12 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
     // SAFETY: as above.
     let gs = unsafe { std::slice::from_raw_parts(groups.cast::<Group>(), count as usize) };
     let f = front(this);
-    let mut heads: Vec<u64> = Vec::with_capacity(gs.len());
-    let mut blobs: Vec<&[u8]> = Vec::with_capacity(gs.len());
+    let mut args: smallvec::SmallVec<[u64; 10]> = smallvec::SmallVec::with_capacity(2 + gs.len());
+    args.push(u64::from(count));
+    args.push(1);
+    let mut blobs: smallvec::SmallVec<[&[u8]; 8]> = smallvec::SmallVec::with_capacity(gs.len());
     for g in gs {
-        heads.push(u64::from(g.kind) | u64::from(g.count) << 32);
+        args.push(u64::from(g.kind) | u64::from(g.count) << 32);
         let size = group_record_size(g.kind).unwrap_or(0);
         let bytes = bytes_of(g.records, size * g.count as usize);
         // Retain every `ID3D12Resource*` referenced by texture (offset 24, stride 64)
@@ -2085,8 +2088,6 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
         }
         blobs.push(bytes);
     }
-    let mut args = vec![u64::from(count), 1];
-    args.extend_from_slice(&heads);
     f.put_with(BARRIER_GROUPS, &args, &blobs);
 }
 
@@ -2346,7 +2347,7 @@ fn translate(list: This, stream: &[u64], abandoned: &AtomicBool) -> (u64, bool) 
                     super::barrier_groups(list, n as u32, std::ptr::null());
                     continue;
                 }
-                let mut groups: Vec<Group> = Vec::with_capacity(n);
+                let mut groups: smallvec::SmallVec<[Group; 8]> = smallvec::SmallVec::with_capacity(n);
                 let mut from = 2 + n;
                 for k in 0..n {
                     let head = w[2 + k];

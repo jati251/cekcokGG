@@ -8639,13 +8639,15 @@ impl Host {
         // already in a COPY_DEST-compatible layout also receive a scoped
         // per-texture post-copy barrier in `back` so subsequent lists observe
         // the uploads without a GPU-wide global barrier.
-        let mut seen = std::collections::BTreeSet::new();
-        let mut to_copy = Vec::new();
-        let mut back = Vec::new();
+        let mut seen: smallvec::SmallVec<[usize; 16]> = smallvec::SmallVec::new();
+        let mut to_copy: smallvec::SmallVec<[crate::barriers::Texture; 16]> = smallvec::SmallVec::new();
+        let mut back: smallvec::SmallVec<[crate::barriers::Texture; 16]> = smallvec::SmallVec::new();
         for u in &uploads {
-            if !seen.insert(std::sync::Arc::as_ptr(&u.host) as usize) {
+            let ptr = std::sync::Arc::as_ptr(&u.host) as usize;
+            if seen.contains(&ptr) {
                 continue;
             }
+            seen.push(ptr);
             let (there, from) = crate::barriers::bracket_copy_dest(&u.host, !ahead);
             to_copy.extend(there);
             back.extend(from);
