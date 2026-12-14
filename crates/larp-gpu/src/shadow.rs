@@ -4778,6 +4778,15 @@ pub(crate) fn owned_sends(number: u64) -> Vec<OwnedSend> {
 }
 
 /// `heapfeed::cut`'s second epoch bump for object-direct writes: under
+/// `OWNED_SENDS`, so a write entering its epoch under the same lock
+/// (`objdirect::begin`) is either counted in an epoch the cut waits for
+/// or enters the next one (decided after the cut, hence covered by the
+/// post-cut gate). `heapfeed::cut` calls this after its own cut.
+pub(crate) fn cut_objdirect_epoch() -> u64 {
+    let _sends = OWNED_SENDS.lock().unwrap_or_else(|e| e.into_inner());
+    crate::heapfeed::bump_direct_epoch()
+}
+
 fn insert_entry<S>(
     map: &mut BTreeMap<(u64, usize), Entry<S>>,
     key: (u64, usize),

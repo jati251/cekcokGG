@@ -176,7 +176,6 @@ impl ResetViews {
         }
     }
 
-    #[cfg(test)]
     fn take(&mut self, frame: u64, (started, finished): (u64, u64)) -> Option<HashSet<u64>> {
         if self.keys.is_empty() || frame < self.after || started != finished {
             return None;
@@ -187,6 +186,20 @@ impl ResetViews {
 
 /// Fast negative check at each submission. Only written under STATE.
 static RESET_AFTER: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn reset_due() -> bool {
+    let after = RESET_AFTER.load(Acquire);
+    after != 0 && crate::frame::current() >= after
+}
+
+/// Under the submission lock after settling. Another reset may have
+/// extended the wait since reset_due, so recheck while taking the keys.
+pub(crate) fn reset_views() -> Option<HashSet<u64>> {
+    let mut g = state();
+    let keys = g.as_mut()?.reset.take(crate::frame::current(), crate::host::submissions())?;
+    RESET_AFTER.store(0, Release);
+    Some(keys)
+}
 
 // Since the start.
 const LAID_OUT: usize = 0;

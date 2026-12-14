@@ -7293,6 +7293,35 @@ fn prepend_batch<T>(prefix: &mut Vec<T>, target: &mut Vec<T>, ends: &mut [usize]
     }
 }
 
+/// P0 (#5707): fires `heapfeed::executed` for a cut submission once its
+/// lists are handed to the card, on every path past `heapfeed::cut` (else
+/// `EXECUTED` would stick below `CUT` and direct writes would fall back
+/// forever). Fire explicitly after the execute; the drop is only a backstop
+/// (`fail` aborts instead of returning, so it never fires on failure).
+struct CutExecuted {
+    number: u64,
+    fired: bool,
+}
+
+impl CutExecuted {
+    fn executed(number: u64) -> Self {
+        Self { number, fired: false }
+    }
+
+    fn fire(&mut self) {
+        if !self.fired {
+            self.fired = true;
+            crate::heapfeed::executed(self.number);
+        }
+    }
+}
+
+impl Drop for CutExecuted {
+    fn drop(&mut self) {
+        self.fire();
+    }
+}
+
 impl Host {
     /// Whether the host runs mesh shaders at shader model 6.6 (translated
     /// mesh shaders need both); logged once.
@@ -10740,6 +10769,17 @@ impl Host {
         }
         crate::submitzones::to(crate::submitzones::Place::Sweep);
         tick();
+        if crate::poolheap::reset_due() {
+            // A frame count alone says nothing about GPU completion. Drain
+            // both queues once per reset, under the submission lock, before
+            // touching descriptors or starting this submission. No pool,
+            // view or slot lock is held while waiting for the relay.
+            self.settle(&mut submitted, WHY_SYNC);
+            if let Some(keys) = crate::poolheap::reset_views() {
+                let slots = crate::descriptor::unmake_reset_views(&keys);
+                tracing::debug!(slots, "alias pool: cleared stale object views after a frame reset");
+            }
+        }
         let behind = late && flying();
         // Before this submission counts as started: what the sweep lets go
         // of is named by no list, and nothing runs now (behind flights the
@@ -11133,6 +11173,13 @@ impl Host {
         if crate::heapfeed::queued() {
             self.heap_send(this_submission, prelude_sends.as_mut());
         }
+        // `LARP_HEAP_DIRECT` / `LARP_OBJECT_DIRECT`: past the last take of
+        // queued heap copies and object uploads, cut this submission so writes
+        // in place decided before it land before the GPU sees it.
+        crate::heapfeed::cut(this_submission);
+        // P0: `EXECUTED` must reach this cut on every path past it; fired
+        // after the execute below, with the drop as backstop.
+        let mut cut_executed = CutExecuted::executed(this_submission);
         // Signal after the copy uploads so the fence can complete during
         // tile mapping and the rest of submission preparation.
         self.signal_copies();
@@ -11223,6 +11270,7 @@ impl Host {
                 self.behind_copies(queue);
                 self.send_groups(&mut submitted, queue, &lists, &ends)
             });
+            cut_executed.fire();
             self.card_sent(queue);
             lists.clear();
             SUBMIT_LISTS.set(lists);
@@ -11402,6 +11450,7 @@ impl Host {
             }
             let _ = (i, started);
         }
+        cut_executed.fire();
         crate::cardzones::layers_unread();
         FINISHED.store(this_submission, Ordering::Release);
         let gpu = prepared.elapsed();

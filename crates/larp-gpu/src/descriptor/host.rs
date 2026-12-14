@@ -1555,6 +1555,32 @@ impl HostHeap {
         true
     }
 
+    /// Only a published title slot made from an expired object view can
+    /// qualify. Dynamic slots, address-only records and registry holds have
+    /// independent lifetimes. The caller has drained the host queues.
+    pub(super) fn unmake_reset_views(&self, start: u64, step: u64, keys: &std::collections::HashSet<u64>) -> u32 {
+        let mut cleared = 0;
+        for (i, ready) in self.made_ready.iter().enumerate() {
+            let key = ready.load(std::sync::atomic::Ordering::Acquire);
+            if key == 0 || !keys.contains(&key) {
+                continue;
+            }
+            // A recording thread could have remade this slot after the
+            // fast check. The title handle here is only a registry key.
+            let index = i as u32;
+            let mut made = self.made.lock(index);
+            if made.get() == key
+                && view_at(key as u32, (key >> 32) as u32).is_none()
+                && crate::texevents::linger_over(start + step * u64::from(index))
+                && self.keeps(index)
+            {
+                self.clear_stale(&mut made, index);
+                cleared += 1;
+            }
+        }
+        cleared
+    }
+
     /// Invalidate the draw fast path before replacing the descriptor.
     /// make_null clears the shift and retires the old resource via keep.
     /// note_buffer also invalidates the stride and the cached buffer picks.

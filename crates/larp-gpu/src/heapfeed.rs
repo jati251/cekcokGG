@@ -78,15 +78,57 @@ pub(crate) fn mapped_heap_allowed(upload_heaps: bool) -> bool {
 /// A requested mapping must track submissions before its first fill too:
 /// the execute guard always advances, even when there is no heap yet.
 /// Once the heap is published we know whether mapping succeeded.
-#[cfg(test)]
 fn track_heap_cuts(requested: bool, heap: &OnceLock<Arc<Shadow>>) -> bool {
     requested && heap.get().is_none_or(|shadow| shadow.fed_mapping().is_some())
+}
+
+/// `Host::submit`, under the submission lock, right after its last take of
+/// the queued copies ([`send`]) and of the buffer objects' uploads
+/// (`crate::shadow::owned_sends`): host submission `number` is cut, and a
+/// write in place decided from here on is first seen by the next one; waits
+/// for the bytes of those decided before ([`direct`]).
+/// Nothing with `LARP_HEAP_DIRECT` and `LARP_OBJECT_DIRECT` off (two loads).
+pub(crate) fn cut(number: u64) {
+    let heap = track_heap_cuts(direct::wanted(), &FED);
+    let obj = crate::bufobj::direct_wanted();
+    if !heap && !obj {
+        return;
+    }
+    // The heap's cut, under the feed's lock while heap-direct writes are
+    // decided there (without them the numbering alone still moves, as
+    // before, since object-direct stamps read it).
+    let epoch = if heap {
+        let _feed = feed();
+        direct::cut_locked(number)
+    } else {
+        direct::cut_locked(number)
+    };
+    // P2: a second epoch bump serialized against object-direct closes (under
+    // `OWNED_SENDS`), so the waits below cannot miss one in flight.
+    let obj_epoch = if obj { Some(crate::shadow::cut_objdirect_epoch()) } else { None };
+    direct::wait_written(epoch);
+    if let Some(obj_epoch) = obj_epoch {
+        direct::wait_written(obj_epoch);
+    }
+}
+
+/// Submission `number`'s lists were handed to the card (`Host::submit`,
+/// right after `send_groups` / `send_lists`, on every path past [`cut`]
+/// via a guard): closes the post-cut window ([`direct`]).
+pub(crate) fn executed(number: u64) {
+    direct::executed(number);
 }
 
 /// Whether a cut submission has not been handed to the card yet: writes in
 /// place must fall back to their queued copies meanwhile ([`direct`]).
 pub(crate) fn post_cut() -> bool {
     direct::post_cut()
+}
+
+/// The cut's second epoch bump for object-direct closes
+/// (`crate::shadow`, which holds `OWNED_SENDS` across it).
+pub(crate) fn bump_direct_epoch() -> u64 {
+    direct::bump_epoch_locked()
 }
 
 /// An object-direct close enters the shared write epoch: `n` writes decided
