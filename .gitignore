@@ -35,3 +35,4 @@ node_modules/
 /storage/
 /lang/id-ID/
 *.lpack
+.env.lang.local
