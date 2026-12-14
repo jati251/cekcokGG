@@ -282,7 +282,7 @@ fn request_growth(device: &ID3D12Device) {
 }
 
 fn trim_upload(empty: usize, since: Option<u64>, now: u64, pressure: bool) -> bool {
-    pressure || (empty > 2 && since.is_some_and(|t| now.saturating_sub(t) >= UPLOAD_IDLE_MS))
+    pressure || (empty > 1 && since.is_some_and(|t| now.saturating_sub(t) >= UPLOAD_IDLE_MS))
 }
 
 /// Trim one cold spare per tick, or all empty uploads under memory pressure.
@@ -618,9 +618,9 @@ mod tests {
 
     #[test]
     fn upload_bursts_hold_spares_only_while_useful() {
-        assert!(!trim_upload(3, Some(20), UPLOAD_IDLE_MS + 19, false));
-        assert!(trim_upload(3, Some(20), UPLOAD_IDLE_MS + 20, false));
-        assert!(!trim_upload(2, Some(20), UPLOAD_IDLE_MS + 20, false));
+        assert!(!trim_upload(2, Some(20), UPLOAD_IDLE_MS + 19, false));
+        assert!(trim_upload(2, Some(20), UPLOAD_IDLE_MS + 20, false));
+        assert!(!trim_upload(1, Some(20), UPLOAD_IDLE_MS + 20, false));
         assert!(trim_upload(1, Some(20), 20, true));
     }
 

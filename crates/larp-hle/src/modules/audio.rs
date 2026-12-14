@@ -1095,13 +1095,19 @@ fn wake_decoder_slot(index: u32) {
                     }
                     let mut busy = Vec::new();
                     loop {
-                        let _active = xma().pump_partition(&mut busy, worker, workers);
+                        let active = xma().pump_partition(&mut busy, worker, workers);
                         #[cfg(feature = "diagnostics")]
                         let rested = Instant::now();
-                        // A 256-byte output block lasts 2.7 ms at 48 kHz mono.
-                        std::thread::park_timeout(Duration::from_millis(2));
+                        if active == 0 {
+                            // Zero enabled voices in this partition: park until
+                            // `wake_decoder_slot` unparks on `ENABLE_XMA` / `ADVANCE_XMA_READ`.
+                            std::thread::park();
+                        } else {
+                            // A 256-byte output block lasts 2.7 ms at 48 kHz mono.
+                            std::thread::park_timeout(Duration::from_millis(2));
+                        }
                         #[cfg(feature = "diagnostics")]
-                        if _active > 0 {
+                        if active > 0 {
                             count::REST_US.fetch_max(rested.elapsed().as_micros() as u64, Ordering::Relaxed);
                         }
                     }
@@ -1268,10 +1274,12 @@ extern "system" fn submit(
     data: *const c_void,
     notification: u32,
 ) -> HRESULT {
-    static SEEN: Mutex<u64> = Mutex::new(0);
-    if command < 64 && *lock(&SEEN) & 1 << command == 0 {
-        *lock(&SEEN) |= 1 << command;
-        tracing::debug!(command, "audio coprocessor: first command of this kind");
+    static SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if command < 64 {
+        let bit = 1u64 << command;
+        if SEEN.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
+            tracing::debug!(command, "audio coprocessor: first command of this kind");
+        }
     }
     let word = |at: usize| -> Option<u32> {
         // SAFETY: the command's data starts with these u32 fields.

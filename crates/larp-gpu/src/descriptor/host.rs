@@ -484,8 +484,9 @@ impl HostHeap {
         let slots_end = if sampler { count } else { dynamic_base + SINGLES + STAGED };
         // `kept` covers title slots, `title_null`, and dynamic `SINGLES`; the
         // `STAGED` region holds its own resources in `super::stage::Staged`
-        // and never touches `HostHeap::kept`.
-        let kept_len = if sampler { count } else { dynamic_base + SINGLES };
+        // and never touches `HostHeap::kept`. Sampler heaps never hold
+        // `ID3D12Resource`s, so skip allocating per-slot mutexes for them.
+        let kept_len = if sampler { 0 } else { dynamic_base + SINGLES };
         // The dynamic slots that are never handed out.
         let fixed = if cfg!(feature = "diagnostics") && larp_shader::emit::loop_report() { 2 } else { 1 };
         let h = HostHeap {

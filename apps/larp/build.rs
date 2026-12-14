@@ -155,7 +155,7 @@ fn replacements() {
     std::fs::create_dir_all(&out).unwrap_or_else(|e| panic!("{}: {e}", out.display()));
     let mut include = None;
     newest_include(&shaders, &mut include);
-    let mut compiler: Option<PathBuf> = None;
+    let mut jobs: Vec<(PathBuf, PathBuf, &'static str)> = Vec::new();
     let mut failed: Vec<String> = Vec::new();
     for path in &files {
         let (Some(name), Some(kind)) =
@@ -188,9 +188,33 @@ fn replacements() {
         if modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
             continue;
         }
-        if let Err(e) = compile(compiler.get_or_insert_with(dxc), path, &to, profile) {
-            failed.push(e);
-        }
+        jobs.push((path.clone(), to, profile));
+    }
+    if !jobs.is_empty() {
+        let compiler = dxc();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let errors = std::sync::Mutex::new(Vec::<String>::new());
+        let threads = std::thread::available_parallelism()
+            .map_or(4, |n| n.get())
+            .min(jobs.len());
+        std::thread::scope(|scope| {
+            let worker = || {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some((path, to, profile)) = jobs.get(i) else {
+                        break;
+                    };
+                    if let Err(e) = compile(&compiler, path, to, profile) {
+                        errors.lock().unwrap_or_else(|e| e.into_inner()).push(e);
+                    }
+                }
+            };
+            for _ in 1..threads {
+                scope.spawn(worker);
+            }
+            worker();
+        });
+        failed.extend(errors.into_inner().unwrap_or_else(|e| e.into_inner()));
     }
     assert!(failed.is_empty(), "replacement shaders:\n{}", failed.join("\n"));
 }

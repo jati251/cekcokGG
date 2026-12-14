@@ -729,6 +729,8 @@ pub struct Hub {
     /// The motor levels the title asked for last and the rumble thread has
     /// not set yet: [`RUMBLE_SET`], the low motor's level << 16, the high's.
     rumble: AtomicU64,
+    /// Handle to wake the idle rumble thread immediately on [`set_rumble`].
+    rumble_thread: std::sync::OnceLock<std::thread::Thread>,
     state: Mutex<State>,
     /// A device callback returned.
     returned: Condvar,
@@ -761,6 +763,7 @@ impl Hub {
             devices: std::array::from_fn(Device::new),
             rumbler: Mutex::new(source.rumbler()),
             rumble: AtomicU64::new(0),
+            rumble_thread: std::sync::OnceLock::new(),
             source: Mutex::new(source),
             state: Mutex::new(State {
                 slots: Default::default(),
@@ -794,13 +797,19 @@ impl Hub {
                 hub.poll();
             }
         });
-        std::thread::spawn(move || {
+        let rumble_handle = std::thread::spawn(move || {
             larp_tracy::thread_name("gameinput: rumble");
+            super::placement::background_thread();
             loop {
-                std::thread::sleep(POLL);
+                if hub.rumble.load(Ordering::Acquire) & RUMBLE_SET == 0 {
+                    std::thread::park();
+                    continue;
+                }
                 hub.rumble();
+                std::thread::sleep(POLL);
             }
         });
+        let _ = hub.rumble_thread.set(rumble_handle.thread().clone());
         hub
     }
 
@@ -845,13 +854,24 @@ impl Hub {
         // if SDL3 didn't already open a PlayStation pad, merge native HID DualSense/DS4 input.
         let sdl_has_ps = ps_slots.iter().any(|&p| p);
         let hid_ps_pad = if sdl_has_ps || playstation::mode() == playstation::Mode::Off {
-            PS_IDS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            let mut ids = PS_IDS.lock().unwrap_or_else(|e| e.into_inner());
+            if !ids.is_empty() {
+                ids.clear();
+            }
             None
         } else {
-            let mut pads = Vec::new();
-            playstation::pads_into(&mut pads);
-            *PS_IDS.lock().unwrap_or_else(|e| e.into_inner()) = pads.iter().map(|&(id, _)| id).collect();
-            pads.first().map(|&(_, pad)| pad)
+            thread_local! {
+                static HID_PADS: std::cell::RefCell<Vec<(u64, PadState)>> = const { std::cell::RefCell::new(Vec::new()) };
+            }
+            HID_PADS.with(|cell| {
+                let mut pads = cell.borrow_mut();
+                pads.clear();
+                playstation::pads_into(&mut pads);
+                let mut ids = PS_IDS.lock().unwrap_or_else(|e| e.into_inner());
+                ids.clear();
+                ids.extend(pads.iter().map(|&(id, _)| id));
+                pads.first().map(|&(_, pad)| pad)
+            })
         };
         let any_ps_pressed = pads
             .iter()
@@ -1433,7 +1453,11 @@ extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
     // source's lock it held up the readings as well.
     let asked = Instant::now();
     let wanted = RUMBLE_SET | u64::from(speed(low)) << 16 | u64::from(speed(high));
-    device.hub().rumble.store(wanted, Ordering::Relaxed);
+    let hub = device.hub();
+    hub.rumble.store(wanted, Ordering::Release);
+    if let Some(t) = hub.rumble_thread.get() {
+        t.unpark();
+    }
     stats::rumble(asked.elapsed());
 }
 

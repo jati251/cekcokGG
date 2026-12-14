@@ -1621,6 +1621,13 @@ select:disabled {
   font-size: 12.5px;
 }
 
+.setup-step .select-wrap {
+  width: 220px;
+  max-width: 45%;
+  min-width: 150px;
+  flex: none;
+}
+
 /* facts strip pinned to the bottom of the page */
 .facts-bar {
   margin-top: auto;

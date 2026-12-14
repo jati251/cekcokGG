@@ -194,9 +194,10 @@ pub(super) struct Front {
     /// by `words` that have been `AddRef`d on the title thread and will move
     /// into [`Recording`]'s `inner.refs` at [`Self::hand_over`].
     refs: Vec<usize>,
-    /// Last object retained for this recording (avoids redundant atomics on
-    /// repeated binds of the same PSO/heap).
-    last_ref: usize,
+    /// 16-entry direct-mapped cache of COM pointers already retained for this
+    /// recording (avoids redundant AddRef/Release atomics across alternating
+    /// PSO/heap/resource binds within a list).
+    recent_refs: [usize; 16],
     closed: bool,
     submitted: bool,
     /// Blocks [`allocate_upload`] handed out while nothing was recorded (the
@@ -220,13 +221,14 @@ impl Front {
             return;
         }
         let addr = ptr as usize;
-        if addr == self.last_ref {
+        let slot = ((addr >> 4) ^ (addr >> 10)) & 15;
+        if self.recent_refs[slot] == addr {
             return;
         }
         // SAFETY: title is actively passing this COM pointer into a list call.
         unsafe { com_add_ref(ptr) };
         self.refs.push(addr);
-        self.last_ref = addr;
+        self.recent_refs[slot] = addr;
     }
 
     /// Lets go of the recording there is: one never submitted is not run
@@ -238,10 +240,10 @@ impl Front {
             recording.abandoned.store(true, Release);
         }
         self.words.clear();
-        self.last_ref = 0;
-        let refs = std::mem::take(&mut self.refs);
-        if !refs.is_empty() {
-            release_refs(refs);
+        self.recent_refs = [0; 16];
+        for ptr in self.refs.drain(..) {
+            // SAFETY: every entry came from `Front::retain`, which called `com_add_ref`.
+            unsafe { com_release(ptr as This) };
         }
     }
 
@@ -299,13 +301,12 @@ impl Front {
         }
         let fresh = take_word_buf();
         let words = std::mem::replace(&mut self.words, fresh);
-        let refs = std::mem::take(&mut self.refs);
         recording.handed.fetch_add(1, Release);
         let schedule = {
             let mut inner = held(&recording.inner);
             inner.chunks.push_back(words);
-            if !refs.is_empty() {
-                inner.refs.extend(refs);
+            if !self.refs.is_empty() {
+                inner.refs.extend(self.refs.drain(..));
             }
             !std::mem::replace(&mut inner.scheduled, true)
         };
@@ -415,27 +416,39 @@ fn take_word_buf() -> Vec<u64> {
     first
 }
 
-fn give_back(streams: Vec<Vec<u64>>) {
+fn give_back(mut streams: Vec<Vec<u64>>) {
     if streams.is_empty() {
         return;
     }
-    let mut spill = Vec::new();
-    let kept_local = TLS_WORDS.try_with(|c| {
-        let mut local = c.borrow_mut();
-        for mut s in streams {
-            if s.capacity() <= 16 * CHUNK && local.len() < TLS_WORDS_MAX {
-                s.clear();
-                local.push(s);
-            } else {
-                spill.push(s);
+    // Keep up to `TLS_WORDS_MAX` locally only if this thread still has room;
+    // translator threads (`larp-list-*`) never call `take_word_buf`, so once
+    // full (or when deferring), return directly to `WORDS` without allocating
+    // a temporary spill Vec.
+    if !deferring() {
+        let _ = TLS_WORDS.try_with(|c| {
+            let mut local = c.borrow_mut();
+            let room = TLS_WORDS_MAX.saturating_sub(local.len());
+            if room == 0 {
+                return;
             }
+            let mut i = 0;
+            while i < streams.len() && local.len() < TLS_WORDS_MAX {
+                if streams[i].capacity() <= 16 * CHUNK {
+                    let mut s = streams.swap_remove(i);
+                    s.clear();
+                    local.push(s);
+                } else {
+                    i += 1;
+                }
+            }
+        });
+        if streams.is_empty() {
+            return;
         }
-    });
-    if kept_local.is_err() || !spill.is_empty() {
-        let mut words = held(&WORDS);
-        for s in spill {
-            words.keep(s);
-        }
+    }
+    let mut words = held(&WORDS);
+    for s in streams {
+        words.keep(s);
     }
 }
 

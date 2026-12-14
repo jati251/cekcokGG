@@ -679,7 +679,15 @@ impl Output {
         for line in lines {
             let _ = writeln!(self.log, "[{}] {}", line.source, line.text);
         }
-        let _ = self.app.emit("process-log", lines);
+        // Skip WebView2 IPC serialization/wakeups while the launcher window is
+        // minimized during gameplay; full logs are always persisted in `self.log`.
+        let minimized = self.status.kind == Kind::Play
+            && tauri::Manager::get_webview_window(&self.app, "main")
+                .and_then(|w| w.is_minimized().ok())
+                .unwrap_or(false);
+        if !minimized {
+            let _ = self.app.emit("process-log", lines);
+        }
     }
 
     fn note(&mut self, text: impl Into<String>) {
@@ -904,9 +912,14 @@ impl Runner {
         let mut exit = None;
         let mut disconnected = false;
         let mut exited_at = None;
+        let poll_timeout = if output.status.kind == Kind::Play {
+            Duration::from_millis(250)
+        } else {
+            Duration::from_millis(60)
+        };
         while exit.is_none() || !disconnected {
             let mut lines = Vec::new();
-            match receive.recv_timeout(Duration::from_millis(60)) {
+            match receive.recv_timeout(poll_timeout) {
                 Ok(line) => lines.push(line),
                 Err(mpsc::RecvTimeoutError::Disconnected) => disconnected = true,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}

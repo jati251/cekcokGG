@@ -29,7 +29,7 @@
 //! made makes it itself, and a dispatch dropped meanwhile loses what later
 //! passes and frames read ([`Pending::lasting`]).
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -333,12 +333,12 @@ impl Pending {
         let is_compute = self.computes();
         let keep_preload = self.should_preload_keep();
         let warming = !is_compute && !keep_preload && self.asked.load(Ordering::Relaxed) == u64::MAX;
-        let expected = if warming { super::manifest::expected(&self.key) } else { None };
+        let expected = if warming { super::manifest::expected_bytes(&self.key) } else { None };
         let decision = super::manifest::warm_decision(
             super::manifest::mode(),
             warming,
             expected.is_some(),
-            expected.as_deref().is_some_and(super::blobs::on_disk),
+            expected.as_ref().is_some_and(super::blobs::on_disk_bytes),
         );
         let skip = decision == super::manifest::Warm::Skip;
         let warmed = warm_or_make(
@@ -347,9 +347,10 @@ impl Pending {
                 forget_described();
                 let (made, passed) = super::blobs::unless_on_disk(warming, host);
                 let name = super::blobs::take_last_name();
-                let checked = match (decision, expected.as_deref()) {
+                let checked = match (decision, expected) {
                     (super::manifest::Warm::Verify, Some(expected)) => {
-                        super::manifest::verified(&self.key, expected, name.as_deref())
+                        let expected_hex = super::manifest::to_hex(&expected);
+                        super::manifest::verified(&self.key, &expected_hex, name.as_deref())
                     }
                     _ => true,
                 };
@@ -427,6 +428,12 @@ impl Pending {
     /// Whether it is a compute pipeline.
     fn computes(&self) -> bool {
         matches!(self.shaders.as_slice(), [only] if only.stage == "compute")
+    }
+
+    /// Total original console shader container bytes across all stages
+    /// (lock-free size proxy for Longest-Processing-Time scheduling).
+    fn shader_bytes(&self) -> usize {
+        self.shaders.iter().map(|s| s.original_len).sum()
     }
 
     /// Releases a passed-over warming pipeline if no draw asked for it
@@ -1499,6 +1506,10 @@ fn listed() {
             HashSet::new()
         };
         let skip_mesh_on_pascal = crate::pascal::software_mesh_emulation();
+        let pretrans_on = pretranslate_shaders_enabled();
+        let manifest_skip_active = super::manifest::mode() == super::manifest::Mode::On;
+        let mut pretrans_seen: HashSet<usize> = HashSet::new();
+        let mut pretrans_shaders: Vec<Arc<Shader>> = Vec::new();
         let [mut queued, mut variants, mut without_shader, mut skipped_cold, mut drawn_marked, mut phone_ui_queued] =
             [0u64; 6];
         for listed in &list {
@@ -1549,6 +1560,22 @@ fn listed() {
             } else if p.shaders.iter().any(|s| s.phone_ui) {
                 phone_ui_queued += 1;
             }
+            if pretrans_on {
+                // Skip collecting shaders for warming graphics pipelines that the
+                // warm manifest will pass over without ever translating.
+                let manifest_skips = !is_compute
+                    && p.preload_tier() == TIER_NONE
+                    && manifest_skip_active
+                    && super::manifest::expected_bytes(p.key())
+                        .is_some_and(|k| super::blobs::on_disk_bytes(&k));
+                if !manifest_skips {
+                    for s in &p.shaders {
+                        if !s.is_translated() && pretrans_seen.insert(Arc::as_ptr(s) as usize) {
+                            pretrans_shaders.push(Arc::clone(s));
+                        }
+                    }
+                }
+            }
             // Queue only exact quad-mask variants seen in `quad-pipelines.txt`
             // (instead of multiplying across all pipelines sharing a target_set):
             // non-lasting unseen quad variants already fall back seamlessly to
@@ -1574,17 +1601,88 @@ fn listed() {
             drawn_preloads = drawn_marked,
             phone_ui_preloads = phone_ui_queued,
             quad_mask_variants = variants,
+            pretranslate_unique_shaders = pretrans_shaders.len(),
             without_a_stored_shader = without_shader,
             ms = began.elapsed().as_millis() as u64,
             "pipelines: those of the title's creations in earlier runs are queued"
         );
         LISTED_QUEUED.store(true, Ordering::Relaxed);
+        if !pretrans_shaders.is_empty() && bulk_building() {
+            spawn_shader_pretranslator(pretrans_shaders);
+        }
     });
     if let Err(e) = spawned {
         tracing::warn!(error = %e, "pipelines: no thread to queue the listed ones");
         LISTED_QUEUED.store(true, Ordering::Relaxed);
     }
     progress();
+}
+
+/// `LARP_PRETRANSLATE_SHADERS`: 2-phase parallel unique shader pre-translation
+/// during startup bulk compilation (default ON; `0`/`off`/`false`/`no` disables).
+/// Translates unique shaders across all logical CPU cores ahead of D3D12 PSO
+/// workers (which are RAM-capped by driver working set) so PSO creation never
+/// stalls on `OnceLock` translation waits.
+fn pretranslate_shaders_enabled_from(val: Option<&str>) -> bool {
+    !val.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+}
+
+fn pretranslate_shaders_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| pretranslate_shaders_enabled_from(std::env::var("LARP_PRETRANSLATE_SHADERS").ok().as_deref()))
+}
+
+fn spawn_shader_pretranslator(mut shaders: Vec<Arc<Shader>>) {
+    let _ = std::thread::Builder::new()
+        .name("larp-shader-pretrans".into())
+        .spawn(move || {
+            let began = Instant::now();
+            // Longest-Processing-Time (LPT): translate largest containers first.
+            shaders.sort_unstable_by(|a, b| b.original_len.cmp(&a.original_len));
+            let total = shaders.len();
+            let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
+            let threads = logical.clamp(2, 24).min(total);
+            let next = AtomicUsize::new(0);
+            let translated = AtomicUsize::new(0);
+            let run_worker = || {
+                crate::host::background_thread();
+                disable_worker_power_throttling();
+                let mut current_bulk = None;
+                sync_worker_priority(true, &mut current_bulk);
+                loop {
+                    if !bulk_building() {
+                        break;
+                    }
+                    let idx = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(s) = shaders.get(idx) else {
+                        break;
+                    };
+                    if s.is_translated() {
+                        continue;
+                    }
+                    let _ = s.translated();
+                    translated.fetch_add(1, Ordering::Relaxed);
+                }
+            };
+            std::thread::scope(|scope| {
+                for i in 1..threads {
+                    let _ = std::thread::Builder::new()
+                        .name(format!("larp-shader-pretrans-{i}"))
+                        .spawn_scoped(scope, run_worker);
+                }
+                run_worker();
+            });
+            let done = translated.load(Ordering::Relaxed);
+            if done > 0 {
+                tracing::info!(
+                    translated = done,
+                    unique = total,
+                    threads,
+                    ms = began.elapsed().as_millis() as u64,
+                    "shaders: 2-phase parallel pre-translation finished"
+                );
+            }
+        });
 }
 
 /// Whether [`listed`] has queued all it had.
@@ -1807,10 +1905,41 @@ const MAKING: u8 = 3;
 /// run to more than 64 in the world's load.
 const GRAPHICS_SCAN: usize = 256;
 
+/// A queued compute pipeline ordered for Longest-Processing-Time (LPT)
+/// scheduling: largest shader container first (heaviest compute compiles start
+/// at t=0 while all workers are free), FIFO tie-breaker on equal sizes.
+struct ComputeJob {
+    bytes: usize,
+    seq: u64,
+    pending: Arc<Pending>,
+}
+
+impl PartialEq for ComputeJob {
+    fn eq(&self, other: &Self) -> bool {
+        self.bytes == other.bytes && self.seq == other.seq
+    }
+}
+
+impl Eq for ComputeJob {}
+
+impl PartialOrd for ComputeJob {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for ComputeJob {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.bytes.cmp(&other.bytes).then_with(|| other.seq.cmp(&self.seq))
+    }
+}
+
 struct Queue {
-    /// Compute pipelines, made ahead of the graphics variants: the slowest
-    /// to make start with every worker free, not as the last few.
-    compute_queued: VecDeque<Arc<Pending>>,
+    /// Compute pipelines, ordered largest-bytecode-first (LPT) ahead of the
+    /// graphics variants so the slowest compiles start with every worker free
+    /// instead of straggling at the tail of the queue.
+    compute_queued: BinaryHeap<ComputeJob>,
+    compute_seq: u64,
     /// Previously drawn, bake, and cull graphics pipelines (highest graphics
     /// preload priority).
     preload_drawn: VecDeque<Arc<Pending>>,
@@ -1831,7 +1960,8 @@ struct Queue {
 impl Queue {
     const fn new() -> Self {
         Self {
-            compute_queued: VecDeque::new(),
+            compute_queued: BinaryHeap::new(),
+            compute_seq: 0,
             preload_drawn: VecDeque::new(),
             preload_shadows: VecDeque::new(),
             preload_other: VecDeque::new(),
@@ -1858,7 +1988,13 @@ impl Queue {
         if priority == REQUESTED {
             self.requested.push_back(p.clone());
         } else if p.computes() {
-            self.compute_queued.push_back(p.clone());
+            let seq = self.compute_seq;
+            self.compute_seq = self.compute_seq.wrapping_add(1);
+            self.compute_queued.push(ComputeJob {
+                bytes: p.shader_bytes(),
+                seq,
+                pending: p.clone(),
+            });
         } else {
             match p.preload_tier() {
                 TIER_DRAWN => self.preload_drawn.push_back(p.clone()),
@@ -1893,7 +2029,7 @@ impl Queue {
         // lookahead to avoid compiling the same brand-new shader on two workers.
         let p = requested
             .or_else(|| {
-                std::iter::from_fn(|| self.compute_queued.pop_front())
+                std::iter::from_fn(|| self.compute_queued.pop().map(|j| j.pending))
                     .find(|p| p.queue_state.load(Ordering::Relaxed) == QUEUED)
             })
             .or_else(|| Self::pop_from_graphics(&mut self.preload_drawn, &self.compiling))
@@ -2812,5 +2948,35 @@ mod tests {
         assert!(ps.phone_ui);
         let pending = Pending::new(vec![ps], Some(Box::new(GraphicsState::default())));
         assert_eq!(pending.preload_tier(), TIER_DRAWN);
+    }
+
+    #[test]
+    fn compute_queue_pops_largest_bytecode_first_with_fifo_tiebreak() {
+        let small = Arc::new(Pending::new(vec![super::super::shader("compute", &[1u8; 64])], None));
+        let medium_a = Arc::new(Pending::new(vec![super::super::shader("compute", &[2u8; 512])], None));
+        let medium_b = Arc::new(Pending::new(vec![super::super::shader("compute", &[3u8; 512])], None));
+        let large = Arc::new(Pending::new(vec![super::super::shader("compute", &[4u8; 4096])], None));
+
+        let mut q = Queue::new();
+        q.push(&small, QUEUED);
+        q.push(&medium_a, QUEUED);
+        q.push(&medium_b, QUEUED);
+        q.push(&large, QUEUED);
+
+        assert!(Arc::ptr_eq(&q.pop(0).unwrap(), &large));
+        assert!(Arc::ptr_eq(&q.pop(0).unwrap(), &medium_a));
+        assert!(Arc::ptr_eq(&q.pop(0).unwrap(), &medium_b));
+        assert!(Arc::ptr_eq(&q.pop(0).unwrap(), &small));
+        assert!(q.pop(0).is_none());
+    }
+
+    #[test]
+    fn pretranslate_shaders_env_parsing() {
+        for on in [None, Some(""), Some("1"), Some("on"), Some("true"), Some("yes")] {
+            assert!(pretranslate_shaders_enabled_from(on), "{on:?}");
+        }
+        for off in [Some("0"), Some("off"), Some("FALSE"), Some("no")] {
+            assert!(!pretranslate_shaders_enabled_from(off), "{off:?}");
+        }
     }
 }

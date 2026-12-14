@@ -904,16 +904,36 @@ unsafe fn table_written(t: &HeapEvents, of: &Instances) {
 /// (`gbuf_material_copy_param_q`, which takes texture slot references
 /// before it runs the texture-index setter, itself counted) passes a
 /// material placed, cloned or made in the same call.
-struct Setters {
+const SETTER_SHARDS: usize = 64;
+
+#[repr(align(64))]
+struct SetterShard {
+    /// Active setters in this shard: read by every bind with no lock so binds
+    /// only lock when a setter in the same 1/64 shard is in flight.
+    active: AtomicUsize,
+    /// Binds currently sleeping on `done` in this shard (guarded by `materials`).
+    waiters: AtomicUsize,
     materials: Mutex<Vec<usize>>,
     done: Condvar,
 }
 
-static SETTERS: Setters = Setters { materials: Mutex::new(Vec::new()), done: Condvar::new() };
+impl SetterShard {
+    const fn new() -> Self {
+        Self {
+            active: AtomicUsize::new(0),
+            waiters: AtomicUsize::new(0),
+            materials: Mutex::new(Vec::new()),
+            done: Condvar::new(),
+        }
+    }
+}
 
-/// How many entries [`SETTERS`] holds: read by every bind with no lock, so
-/// that binds take the lock only while some setter is in flight.
-static SETTING: AtomicUsize = AtomicUsize::new(0);
+static SETTERS: [SetterShard; SETTER_SHARDS] = [const { SetterShard::new() }; SETTER_SHARDS];
+
+#[inline]
+fn setter_shard(material: usize) -> &'static SetterShard {
+    &SETTERS[(material >> 6) & (SETTER_SHARDS - 1)]
+}
 
 /// A setter of the material's instances in flight on this thread, from
 /// before its function to after its announcement.
@@ -924,9 +944,10 @@ impl Setting {
     /// locked instruction, so it is visible before any store or load of
     /// the function (the handle's store, the stamp's test).
     fn new(material: usize) -> Self {
-        let mut materials = SETTERS.materials.lock().unwrap_or_else(PoisonError::into_inner);
+        let shard = setter_shard(material);
+        let mut materials = shard.materials.lock().unwrap_or_else(PoisonError::into_inner);
         materials.push(material);
-        SETTING.fetch_add(1, Ordering::SeqCst);
+        shard.active.fetch_add(1, Ordering::SeqCst);
         Setting(material)
     }
 }
@@ -934,28 +955,35 @@ impl Setting {
 impl Drop for Setting {
     /// Left after the setter's announcement is queued.
     fn drop(&mut self) {
-        let mut materials = SETTERS.materials.lock().unwrap_or_else(PoisonError::into_inner);
+        let shard = setter_shard(self.0);
+        let mut materials = shard.materials.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(i) = materials.iter().position(|&m| m == self.0) {
             materials.swap_remove(i);
         }
-        SETTING.fetch_sub(1, Ordering::SeqCst);
+        shard.active.fetch_sub(1, Ordering::SeqCst);
+        let notify = shard.waiters.load(Ordering::Relaxed) != 0;
         drop(materials);
-        SETTERS.done.notify_all();
+        if notify {
+            shard.done.notify_all();
+        }
     }
 }
 
-/// At the end of a bind of `material`, with a setter in flight somewhere:
+/// At the end of a bind of `material`, with a setter in flight in this shard:
 /// waits until no setter of `material` is (its announcement is queued).
 fn setters_done(material: usize) {
     seen(BIND_WHILE_SETTING, 1);
-    let mut materials = SETTERS.materials.lock().unwrap_or_else(PoisonError::into_inner);
+    let shard = setter_shard(material);
+    let mut materials = shard.materials.lock().unwrap_or_else(PoisonError::into_inner);
     if !materials.contains(&material) {
         return;
     }
     seen(BIND_WAITED, 1);
+    shard.waiters.fetch_add(1, Ordering::Relaxed);
     while materials.contains(&material) {
-        materials = SETTERS.done.wait(materials).unwrap_or_else(PoisonError::into_inner);
+        materials = shard.done.wait(materials).unwrap_or_else(PoisonError::into_inner);
     }
+    shard.waiters.fetch_sub(1, Ordering::Relaxed);
 }
 
 /// The instances of the material at `material`, as its writer left them.
@@ -1143,7 +1171,7 @@ extern "system" fn material_binding(material: usize, ctx: usize, descriptor: usi
     }
     let result = original(material, ctx, descriptor);
     fence(Ordering::SeqCst);
-    if SETTING.load(Ordering::Relaxed) != 0 {
+    if setter_shard(material).active.load(Ordering::Relaxed) != 0 {
         setters_done(material);
     }
     result
@@ -1341,18 +1369,42 @@ unsafe fn map_holds(v: &ViewItems, image: usize, key: u32) -> bool {
         h ^= h >> 16;
         let tag = (h & 0x7F) as u8;
         let mut group = (h >> 7) & (groups_n - 1);
+        #[cfg(target_arch = "x86_64")]
+        let (v_tag, v_empty) = {
+            use std::arch::x86_64::_mm_set1_epi8;
+            (_mm_set1_epi8(tag as i8), _mm_set1_epi8(0x80u8 as i8))
+        };
         for _ in 0..groups_n {
             let at = groups + v.map_group * group as usize;
-            let mut empty = false;
-            for i in 0..16 {
-                let control: u8 = load(at + i);
-                if control == tag && load::<u32>(at + 16 + 8 * i) == key {
-                    return true;
+            #[cfg(target_arch = "x86_64")]
+            {
+                use std::arch::x86_64::{_mm_cmpeq_epi8, _mm_loadu_si128, _mm_movemask_epi8};
+                let ctrl = _mm_loadu_si128(at as *const _);
+                let mut matches = _mm_movemask_epi8(_mm_cmpeq_epi8(ctrl, v_tag)) as u32;
+                while matches != 0 {
+                    let i = matches.trailing_zeros() as usize;
+                    if load::<u32>(at + 16 + 8 * i) == key {
+                        return true;
+                    }
+                    matches &= matches - 1;
                 }
-                empty |= control == 0x80;
+                if _mm_movemask_epi8(_mm_cmpeq_epi8(ctrl, v_empty)) != 0 {
+                    return false;
+                }
             }
-            if empty {
-                return false;
+            #[cfg(not(target_arch = "x86_64"))]
+            {
+                let mut empty = false;
+                for i in 0..16 {
+                    let control: u8 = load(at + i);
+                    if control == tag && load::<u32>(at + 16 + 8 * i) == key {
+                        return true;
+                    }
+                    empty |= control == 0x80;
+                }
+                if empty {
+                    return false;
+                }
             }
             group = (group + 1) & (groups_n - 1);
         }

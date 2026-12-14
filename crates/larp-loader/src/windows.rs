@@ -185,8 +185,28 @@ impl ImportResolver for WithTitleDlls<'_> {
 }
 
 fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<()> {
-    if std::fs::read(path).is_ok_and(|existing| existing == bytes) {
-        return Ok(());
+    // Compare against the existing file in 64 KiB chunks instead of allocating
+    // a second 115+ MB buffer via `std::fs::read`.
+    if let Ok(mut file) = std::fs::File::open(path)
+        && file.metadata().is_ok_and(|m| m.is_file() && m.len() == bytes.len() as u64)
+    {
+        use std::io::Read;
+        let mut buf = [0u8; 64 * 1024];
+        let mut offset = 0usize;
+        let mut matches = true;
+        while offset < bytes.len() {
+            let want = (bytes.len() - offset).min(buf.len());
+            match file.read_exact(&mut buf[..want]) {
+                Ok(()) if buf[..want] == bytes[offset..offset + want] => offset += want,
+                _ => {
+                    matches = false;
+                    break;
+                }
+            }
+        }
+        if matches {
+            return Ok(());
+        }
     }
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, bytes).with_context(|| format!("writing {}", tmp.display()))?;
@@ -369,24 +389,55 @@ impl LoadedImage {
         unsafe { write_slot(slot, rva, pointer) }
     }
 
-    /// Protects and restores each slot on its own: import tables can sit in
-    /// sections with different protections (delay-load tables in `.didat`).
+    /// Batches IAT slot writes by 4 KiB memory page so each page requires only
+    /// one `VirtualProtect` toggle+restore pair instead of two syscalls per
+    /// 8-byte import slot (still respecting per-section protections like `.didat`).
     fn write_slots(&self, slots: &[(u32, usize)]) -> Result<()> {
-        for &(rva, address) in slots {
-            let slot = (self.base() + rva as usize) as *mut u64;
+        if slots.is_empty() {
+            return Ok(());
+        }
+        const PAGE_MASK: usize = !0xFFF;
+        let base = self.base();
+        let mut ordered: Vec<(usize, u32, usize)> = slots
+            .iter()
+            .map(|&(rva, address)| (base + rva as usize, rva, address))
+            .collect();
+        ordered.sort_unstable_by_key(|&(addr, _, _)| addr);
+
+        let mut i = 0;
+        while i < ordered.len() {
+            let first_addr = ordered[i].0;
+            let page = first_addr & PAGE_MASK;
+            // Slots are 8-byte aligned by PE format; group all slots fully inside `page`.
+            let mut end = i + 1;
+            let mut last_addr = first_addr;
+            while end < ordered.len() {
+                let next_addr = ordered[end].0;
+                if (next_addr & PAGE_MASK) != page || ((next_addr + 7) & PAGE_MASK) != page {
+                    break;
+                }
+                last_addr = next_addr;
+                end += 1;
+            }
+            let span = (last_addr - first_addr) + 8;
             let mut old = 0;
             // SAFETY: the parser only yields slots inside the image.
-            if unsafe { VirtualProtect(slot as *const c_void, 8, PAGE_READWRITE, &mut old) } == 0 {
+            if unsafe { VirtualProtect(first_addr as *const c_void, span, PAGE_READWRITE, &mut old) } == 0 {
                 bail!(
-                    "VirtualProtect(IAT slot {rva:#x}) failed: {}",
+                    "VirtualProtect(IAT page {:#x}, {} bytes) failed: {}",
+                    ordered[i].1,
+                    span,
                     std::io::Error::last_os_error()
                 );
             }
-            // SAFETY: inside the image, now writable, 8-byte aligned by the PE format.
-            unsafe { slot.write_volatile(address as u64) };
+            for &(addr, _, address) in &ordered[i..end] {
+                // SAFETY: inside the image, now writable, 8-byte aligned by the PE format.
+                unsafe { (addr as *mut u64).write_volatile(address as u64) };
+            }
             let mut ignored = 0;
             // SAFETY: restoring the protection we just changed.
-            unsafe { VirtualProtect(slot as *const c_void, 8, old, &mut ignored) };
+            unsafe { VirtualProtect(first_addr as *const c_void, span, old, &mut ignored) };
+            i = end;
         }
         Ok(())
     }

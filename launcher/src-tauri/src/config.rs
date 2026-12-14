@@ -139,7 +139,7 @@ impl Default for LaunchOptions {
             lazy_pipelines: false,
             perf_overlay: "off".into(),
             hide_pipeline_banner: false,
-            auto_minimize: true,
+            auto_minimize: false,
             game_language: "auto".into(),
             ultrawide: false,
             allow_tearing: true,

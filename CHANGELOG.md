@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.6.9 — Sharded Pipeline Packfiles, Cold/Warm Compile Acceleration & Full-Stack CPU/GPU/RAM Audit
+
+### Pipeline Compilation & Caching
+- **Sharded Append-Only Packfiles (`crates/larp-gpu/src/pipeline/pack.rs`, `blobs.rs`, `manifest.rs`):** Replaced tens of thousands of loose per-pipeline NTFS files and temp-file renames with 16 sharded append-only packfiles (`pack-00.bin`..`pack-0f.bin`), supporting lock-free concurrent `seek_read`s, BLAKE3 payload validation, crash-safe torn-tail recovery, and transparent fallback to legacy loose files (opt-out via `LARP_PIPELINE_PACKFILES=0`).
+- **2-Phase Parallel Unique Shader Pre-Translation (`crates/larp-gpu/src/pipeline.rs`, `pipeline/make.rs`):** Added `larp-shader-pretrans` worker pool during startup bulk compilation to translate unique shaders across all logical CPU cores ahead of RAM-capped D3D12 PSO workers (opt-out via `LARP_PRETRANSLATE_SHADERS=0`).
+- **LPT Compute Scheduling & Zero-Alloc Warm Manifest (`crates/larp-gpu/src/pipeline/make.rs`, `manifest.rs`, `blobs.rs`):** Switched `compute_queued` to a Longest-Processing-Time (`BinaryHeap`) max-heap so heaviest compute shaders start at `t=0`, converted `warm-manifest-v1.bin` state to `RwLock` with zero-allocation `[u8; 16]` lookups, and added atomic queue fast-paths in `blobs::on_disk` / `read`.
+
+### GPU, CPU, Streaming & Launcher Performance
+- **GPU / D3D12 Hot Paths (`crates/larp-gpu/`):** Eliminated dead graphics `Sent` root-arg shadow copies & `root_uav` `Arc` clones (`draw.rs`), added 16-entry COM pin dedup + `refs.drain(..)` + zero-spill `give_back` (`list/thin.rs`), batched `HostList::stated_batch` (`barriers.rs`, `host.rs`), added `texevents::trim_idle()` & tightened empty `Kind::Upload` retention (`texevents.rs`, `heaps.rs`), skipped sampler heap `kept` mutexes (`descriptor/host.rs`), and consolidated `rt::record_jobs` lookups/holds + cleared `PostBuild` on `Lease::take` bailout (`rt.rs`).
+- **DXIL Optimizer & RT Shaders (`crates/larp-shader/`, `shaders/replace/trace_shadow_rays.hlsli`, `apps/larp/build.rs`):** Guarded `Committed*` DXR getters behind `if (hit)` (`rayquery.rs`), added 2-byte alignment comparison folding + integer `v_med3_{i32,u32}`/`binary.i32` folds + double-`fneg` avoidance (`opt.rs`), gated `f16native` tally to `Report`/`diagnostics`, removed redundant `precise` qualifiers & duplicate texture lookups in `trace_shadow_rays.hlsli`, and parallelized `dxc.exe` shader compilation in `apps/larp/build.rs`.
+- **HLE, Hooks, Loader & Launcher (`apps/larp/src/heap_events.rs`, `crates/larp-hle/`, `crates/larp-loader/`, `launcher/`):** Sharded `SETTERS` 64-way & vectorized SwissTable `map_holds` with SSE2 (`heap_events.rs`), moved `dstorage store` to background E-cores with `FILE_FLAG_RANDOM_ACCESS` + batched `index.bin` writes + idle scratch trim (`dstorage/`), parked idle XMA & rumble threads (`audio.rs`, `gameinput.rs`), streamed `write_if_changed` & page-batched `VirtualProtect` (`windows.rs`), and paused hidden WebView2 timers/DOM/IPC during gameplay (`launcher/`).
+- **Documentation (`docs/THINGS_THAT_DONT_WORK.md`):** Audited and corrected outdated/false-positive entries (`LARP_VIEW_STRIPES`, `Mode::Foveated`, `LARP_CHRONO_RT` vs `LARP_HALF_RATE_RT`, `LARP_INTERLEAVED_PHASES=smart`, `Low` denoiser floor, and `POOL_MB` for `RT Lite`/`handheld`).
+
 ## 0.6.8 — Launcher Single-Instance Guard, Clean Exit Restore & GPU/HLE Refinements
 
 ### Launcher

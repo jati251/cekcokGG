@@ -2851,6 +2851,19 @@ impl Module {
                         };
                     }
                 }
+                // Alignment contradiction: if bit `tz` is set in constant `k` while bits `0..=tz`
+                // are provably zero in `cand` (e.g. `(byte & 3) == 3` on a 2-byte-aligned offset),
+                // `cand` can never equal `k`.
+                if matches!(p, pred::EQ | pred::NE) {
+                    for (cand, other) in [(a, b), (b, a)] {
+                        if let Some((32, kv)) = self.int_k(other) {
+                            let k = kv as u32;
+                            if k != 0 && self.low_bits_zero(cand, k.trailing_zeros() + 1, 4) {
+                                return Some(self.bool(p == pred::NE));
+                            }
+                        }
+                    }
+                }
                 // A bit widened and tested again is the bit.
                 if p == pred::NE
                     && self.int_k(b).is_some_and(|k| k.1 == 0)
@@ -3201,6 +3214,79 @@ impl Module {
                                 (37, 0x8000_0000) | (38, 0x7FFF_FFFF) => return Some(val),
                                 (37, 0x7FFF_FFFF) | (38, 0x8000_0000) => return Some(k),
                                 _ => {}
+                            }
+                        }
+                    }
+                    let binary_i32_args = |v: V| -> Option<(i64, V, V)> {
+                        if let Some(Op::Call(f, cargs)) = self.op_of(v)
+                            && self.funcs[*f as usize].name.as_str() == "dx.op.binary.i32"
+                            && let &[op_v, x, y] = cargs.as_slice()
+                            && let Some(op_k) = self.int_value(op_v)
+                        {
+                            Some((op_k, x, y))
+                        } else {
+                            None
+                        }
+                    };
+                    // Idempotent absorption: `op(op(x, y), x)` -> `op(x, y)` and
+                    // nested same-op constant folding: `op(op(x, k1), k2)` -> `op(x, op(k1, k2))`.
+                    for (inner, outer_other) in [(a, b), (b, a)] {
+                        if let Some((in_op, x, y)) = binary_i32_args(inner)
+                            && in_op == opcode
+                        {
+                            if x == outer_other || y == outer_other {
+                                return Some(inner);
+                            }
+                            if let Some((_, k2)) = self.int_k(outer_other) {
+                                for (v_in, k1_v) in [(x, y), (y, x)] {
+                                    if let Some((_, k1)) = self.int_k(k1_v) {
+                                        let combined = match opcode {
+                                            37 => (k1 as i32).max(k2 as i32) as u32,
+                                            38 => (k1 as i32).min(k2 as i32) as u32,
+                                            39 => (k1 as u32).max(k2 as u32),
+                                            _ => (k1 as u32).min(k2 as u32),
+                                        };
+                                        let kc = self.i32(combined);
+                                        if let Op::Call(_, ref mut mut_args) = self.insts[i as usize].op {
+                                            mut_args[1] = v_in;
+                                            mut_args[2] = kc;
+                                        }
+                                        *changed = true;
+                                        return None;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    // Constant-bound `v_med3_{i32,u32}` folding:
+                    // `max(min(x, lo), min(max(x, lo), hi))` -> `min(max(x, lo), hi)` when `lo <= hi`.
+                    if matches!(opcode, 37 | 39) {
+                        let min_op = opcode + 1;
+                        for (left, right) in [(a, b), (b, a)] {
+                            if let (Some((op_l, lx, ly)), Some((op_r, rx, ry))) =
+                                (binary_i32_args(left), binary_i32_args(right))
+                                && op_l == min_op
+                                && op_r == min_op
+                            {
+                                for (r_inner, r_hi) in [(rx, ry), (ry, rx)] {
+                                    if let Some((op_m, mx, my)) = binary_i32_args(r_inner)
+                                        && op_m == opcode
+                                        && ((mx == lx && my == ly) || (mx == ly && my == lx))
+                                        && let Some((_, hi)) = self.int_k(r_hi)
+                                    {
+                                        let lo_const = self.int_k(lx).or_else(|| self.int_k(ly));
+                                        if let Some((_, lo)) = lo_const {
+                                            let ordered = if opcode == 37 {
+                                                (lo as i32) <= (hi as i32)
+                                            } else {
+                                                (lo as u32) <= (hi as u32)
+                                            };
+                                            if ordered {
+                                                return Some(right);
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -6357,16 +6443,21 @@ impl Module {
                 };
                 if let Some((mut x, y, mut z, neg_spec)) = fmad_plan {
                     if let Some((slot, src)) = neg_spec {
-                        let neg_id = self.insts.len() as u32;
-                        self.insts.push(Inst {
-                            ty: f32t,
-                            op: Op::Bin(Bin::Sub, neg_zero, src),
-                        });
-                        new_body.push(neg_id);
-                        if slot == 0 {
-                            x = V::Inst(neg_id);
+                        let neg_val = if let Some(inner) = self.negated_float(src) {
+                            inner
                         } else {
-                            z = V::Inst(neg_id);
+                            let neg_id = self.insts.len() as u32;
+                            self.insts.push(Inst {
+                                ty: f32t,
+                                op: Op::Bin(Bin::Sub, neg_zero, src),
+                            });
+                            new_body.push(neg_id);
+                            V::Inst(neg_id)
+                        };
+                        if slot == 0 {
+                            x = neg_val;
+                        } else {
+                            z = neg_val;
                         }
                     }
                     let (fmad_fn, k46) = *fmad_decl.get_or_insert_with(|| {

@@ -251,6 +251,92 @@ function dlssFgStackState(): {
   return { checked: true, dlssReady, streamlineReady, mfgReady, missingIds }
 }
 
+interface LaunchBlocker {
+  kind: 'paths' | 'setup' | 'runtimes'
+  label: string
+}
+
+function requiredRuntimeIdsForPc(): string[] {
+  const ids = ['agility', 'sdl']
+  const up = settingValue('upscaler')
+  const fg = settingValue('frame_generation')
+  const fgActive = fg !== 'default' && fg !== 'off'
+  const gen = settingValue('frame_generator')
+  const nvidia = isNvidiaGpu()
+  const intel = isIntelGpu()
+
+  if (up === 'dlss' || (nvidia && up === 'auto')) ids.push('dlss')
+  if (nvidia && (up === 'dlss' || up === 'auto') && settingValue('ray_reconstruction') !== 'off') {
+    ids.push('dlss-rr')
+  }
+  if (nvidia && config.launch.dlssInt8 !== 'off') {
+    ids.push('dlss-int8')
+  }
+  if (nvidia && fgActive && gen !== 'fsr' && gen !== 'xess') {
+    ids.push('streamline')
+    if (config.launch.useMfgUnlocker) ids.push('mfg')
+  }
+  if (up === 'fsr' || (hardware && !nvidia && !intel && up === 'auto') || (fgActive && gen === 'fsr')) {
+    ids.push('fsr')
+  }
+  if (up === 'xess' || (intel && up === 'auto') || (fgActive && gen === 'xess')) {
+    ids.push('xess')
+  }
+  return ids
+}
+
+function getLaunchBlockers(): LaunchBlocker[] {
+  const blockers: LaunchBlocker[] = []
+  if (!ready) {
+    blockers.push({ kind: 'paths', label: 'Complete required folder & executable paths' })
+  }
+  for (const check of setupChecks) {
+    if (check.status === 'bad') {
+      blockers.push({ kind: 'setup', label: `PC Setup: ${check.title}` })
+    }
+  }
+  if (runtimesChecked && packages.length > 0) {
+    for (const id of requiredRuntimeIdsForPc()) {
+      const pkg = packages.find(p => p.id === id)
+      if (!pkg || pkg.status !== 'Verified') {
+        blockers.push({
+          kind: 'runtimes',
+          label: `Runtime: ${pkg?.title ?? id} (${pkg?.status === 'Installed' ? 'hash mismatch' : 'missing'})`,
+        })
+      }
+    }
+  }
+  return blockers
+}
+
+function renderPlayGuardBannerInner(): string {
+  if (!ready || isBusyProcess()) return ''
+  const blockers = getLaunchBlockers().filter(b => b.kind !== 'paths')
+  if (blockers.length === 0) return ''
+  const hasSetup = blockers.some(b => b.kind === 'setup')
+  const hasRuntimes = blockers.some(b => b.kind === 'runtimes')
+  const summary = blockers.map(b => b.label).join(' · ')
+  return `
+    <div class="mfg-inline-bar is-missing">
+      <div class="mfg-inline-info">
+        <span class="dot warn"></span>
+        <span>
+          <strong>Action required before playing</strong>
+          <span class="mfg-inline-sub">${esc(summary)}</span>
+        </span>
+      </div>
+      <div class="mfg-inline-actions">
+        ${hasSetup ? `<button type="button" class="btn sm${!hasRuntimes ? ' primary' : ''}" data-action="notice-open-setup">PC Setup</button>` : ''}
+        ${hasRuntimes ? `<button type="button" class="btn sm primary" data-action="notice-open-runtimes">Runtimes</button>` : ''}
+      </div>
+    </div>`
+}
+
+function updatePlayGuardBanner(): void {
+  const host = el('play-guard-banner')
+  if (host) host.innerHTML = renderPlayGuardBannerInner()
+}
+
 /** Contextual dimming rules inspired by Downhill Revived (`when` + `offHint`). */
 function getFieldDimState(key: string): { disabled: boolean; offHint?: string } {
   const up = settingValue('upscaler')
@@ -684,6 +770,9 @@ function updateChrome(): void {
     }
   }
 
+  const launchBlockers = getLaunchBlockers()
+  const canPlay = launchBlockers.length === 0
+
   const statusDot = el('rail-status-dot')
   const statusText = el('rail-status-text')
   if (statusDot && statusText) {
@@ -717,7 +806,7 @@ function updateChrome(): void {
     } else if (process?.failed) {
       statusDot.classList.add('danger')
       statusText.textContent = 'Last run failed'
-    } else if (ready) {
+    } else if (canPlay) {
       statusDot.classList.add('ok')
       statusText.textContent = 'Ready to play'
     } else {
@@ -745,13 +834,14 @@ function updateChrome(): void {
         : t('Play')
     quickLaunch.innerHTML = `${isRunning ? icons.stop : icons.play}<span>${esc(label)}</span>`
     quickLaunch.classList.toggle('is-running', isRunning)
-    quickLaunch.disabled = stopping || starting || runtimeBusy || updateInstalling || (!isRunning && !ready)
-    quickLaunch.title = !isRunning && !ready ? 'Finish setup on the Play page first' : ''
+    quickLaunch.disabled = stopping || starting || runtimeBusy || updateInstalling || (!isRunning && !canPlay)
+    quickLaunch.title = !isRunning && !canPlay ? launchBlockers.map(b => b.label).join('\n') : ''
   }
 
   updateHeroLiveReadout()
   updateShaderDrawer()
   updateHomeConsoleVisibility()
+  updatePlayGuardBanner()
   updateSyncPill()
   drawUpdateUi()
 
@@ -759,7 +849,9 @@ function updateChrome(): void {
   const heroIntro = el('home-hero-intro')
   if (heroIntro) heroIntro.hidden = gameBusy
   for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-process]')) {
-    btn.disabled = gameBusy || runtimeBusy || updateInstalling || !config.paths.larpExe
+    const playBlocked = btn.dataset.process === 'play' && !canPlay
+    btn.disabled = gameBusy || runtimeBusy || updateInstalling || !config.paths.larpExe || playBlocked
+    btn.title = playBlocked ? launchBlockers.map(b => b.label).join('\n') : ''
   }
   for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-runtime]')) {
     btn.disabled = gameBusy || runtimeBusy || updateInstalling || btn.dataset.unavailable === 'true'
@@ -1253,6 +1345,8 @@ function renderPlay(): string {
               ${renderQuickGraphicsInner()}
             </div>
           </div>
+
+          <div id="play-guard-banner">${renderPlayGuardBannerInner()}</div>
 
           <div class="launcher-cta-row">
             <button type="button" class="launcher-play-cta" data-process="play">
@@ -2214,7 +2308,20 @@ async function pickPath(key: keyof Paths | 'mfgUnlocker'): Promise<void> {
 
 async function launchProcess(kind: ProcessKind): Promise<void> {
   if (isBusyProcess() || runtimeBusy) return
-  if (kind === 'play' && !ready) return
+  if (kind === 'play') {
+    const blockers = getLaunchBlockers()
+    if (blockers.length > 0) {
+      const actions: NoticeAction[] = []
+      if (blockers.some(b => b.kind === 'setup')) {
+        actions.push({ label: 'Open PC Setup', action: 'notice-open-setup', primary: true })
+      }
+      if (blockers.some(b => b.kind === 'runtimes')) {
+        actions.push({ label: 'Open Runtimes', action: 'notice-open-runtimes', primary: !actions.length })
+      }
+      setNotice(`Cannot launch yet:\n${blockers.map(b => `• ${b.label}`).join('\n')}`, true, actions)
+      return
+    }
+  }
   starting = true
   resetLiveMetrics(kind)
   updateChrome()
@@ -2556,6 +2663,7 @@ async function refreshSetup(): Promise<void> {
     setupLoading = false
     if (tab === 'Setup') renderPane()
     updateSetupBadge()
+    updateChrome()
   }
 }
 
@@ -2642,6 +2750,9 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       break
     case 'notice-open-setup':
       selectTab('Setup')
+      break
+    case 'notice-open-runtimes':
+      selectTab('Runtimes')
       break
     case 'notice-open-graphics':
       settingsTab = 'graphics'
@@ -3314,7 +3425,7 @@ function wireEvents(): void {
   }, 2500)
 
   window.setInterval(() => {
-    if (!process?.active || !telemetry.startedAt) return
+    if (document.hidden || !process?.active || !telemetry.startedAt) return
     updateTopbarLiveChip()
     updateHeroLiveReadout()
     updateShaderDrawer()
@@ -3323,6 +3434,20 @@ function wireEvents(): void {
       statusText.textContent = `Running · ${formatDuration(Date.now() - telemetry.startedAt)}`
     }
   }, 1000)
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return
+    if (process?.active && telemetry.startedAt) {
+      updateTopbarLiveChip()
+      updateHeroLiveReadout()
+      updateShaderDrawer()
+    }
+    updateConsoleFilterCounts()
+    if (tab === 'Play') {
+      updateHomeConsoleVisibility()
+      appendConsoleLines(logLines, true)
+    }
+  })
 }
 
 /* ============================================================================
@@ -3478,10 +3603,12 @@ async function main(): Promise<void> {
       if (logLines.length > MAX_LOG_LINES) {
         logLines.splice(0, logLines.length - MAX_LOG_LINES)
       }
-      updateConsoleFilterCounts()
-      if (tab === 'Play') {
-        updateHomeConsoleVisibility()
-        appendConsoleLines(stamped)
+      if (!document.hidden) {
+        updateConsoleFilterCounts()
+        if (tab === 'Play') {
+          updateHomeConsoleVisibility()
+          appendConsoleLines(stamped)
+        }
       }
     }),
     listen<RuntimeProgress>('runtime-progress', ({ payload }) => {
@@ -3542,8 +3669,12 @@ async function main(): Promise<void> {
       if (tab === 'Play') {
         updateFactsBar()
         updateQuickGraphics()
+        updateChrome()
       } else if (tab === 'Settings' && settingsTab === 'upscaling') {
         drawSettingsTabContent()
+        updateChrome()
+      } else {
+        updateChrome()
       }
       const meta = el('topbar-meta')
       if (meta && tab === 'Play') meta.textContent = getTopbarSubtitle()

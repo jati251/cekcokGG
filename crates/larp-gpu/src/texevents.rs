@@ -1203,6 +1203,8 @@ struct Queue {
     /// A thread (or the arena thread, [`make_ahead`]) is making an arena:
     /// a cut short of room waits for it rather than making one of its own.
     making: bool,
+    /// Last host millisecond when an upload cut touched the arena/spares.
+    last_used_ms: u64,
 }
 // SAFETY: D3D12 objects are free-threaded; the arena's mapping is written
 // only by the thread that cut the piece.
@@ -1268,9 +1270,36 @@ impl Queue {
         let a = self.arena.as_mut().ok_or(Want::Arena)?;
         let at = a.used;
         a.used += len;
+        self.last_used_ms = crate::host::now_ms();
         // SAFETY: inside the arena's mapping (`ARENA` bytes).
         Ok(((a.buffer.clone(), at, unsafe { a.data.add(at as usize) }), spare))
     }
+}
+
+/// Releases idle texture-event upload arenas (32 MiB each) so steady-state
+/// gameplay does not permanently pin up to 96 MiB of non-pageable upload RAM
+/// and keep backing `heaps::Kind::Upload` heaps alive.
+pub(crate) fn trim_idle(now: u64) {
+    const SPARE_IDLE_MS: u64 = 10_000;
+    const ARENA_IDLE_MS: u64 = 30_000;
+    let mut dropped: Vec<Arena> = Vec::new();
+    {
+        let mut g = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(q) = g.as_mut() else { return };
+        if q.making || !q.uploads.is_empty() {
+            return;
+        }
+        let idle = now.saturating_sub(q.last_used_ms);
+        if idle >= SPARE_IDLE_MS && !q.spares.is_empty() {
+            dropped.append(&mut q.spares);
+        }
+        if idle >= ARENA_IDLE_MS
+            && let Some(arena) = q.arena.take()
+        {
+            dropped.push(arena);
+        }
+    }
+    drop(dropped);
 }
 
 /// `len` bytes of upload memory cut under `QUEUE`, and `then` run on the

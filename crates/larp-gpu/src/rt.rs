@@ -3446,7 +3446,18 @@ fn drain_auto_compactions(l: &HostList, l4: &ID3D12GraphicsCommandList4) {
         }
         let Some((old_gpu, old_size, aligned, old_res)) = candidate else { continue };
         let Some(new_lease) = Lease::take(aligned) else {
-            // Transient VRAM pressure: drop from queue, keep original BLAS intact.
+            // Transient VRAM pressure: drop from queue, keep original BLAS intact,
+            // and release `s.compacted` so its 64 KiB PostBuild does not pin a
+            // 64-128 MiB `Kind::Shared` heap indefinitely.
+            if let Some(m) = map().as_mut()
+                && let Some(s) = m.get_mut(&dest)
+                && s.gpu == old_gpu
+                && !s.top
+                && !s.updatable
+            {
+                s.compactable = false;
+                s.compacted = None;
+            }
             continue;
         };
         let new_res = new_lease.resource.clone();
@@ -4193,6 +4204,8 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     // ([`shown_built`]), once the builds are recorded.
     #[allow(clippy::type_complexity)]
     let mut tops: Vec<(u64, ID3D12Resource, u64, Option<Arc<Span>>, Option<Arc<Holds>>)> = Vec::new();
+    let mut held_leases: Vec<Arc<Lease>> = Vec::new();
+    let mut held_ranges: Vec<Arc<Vec<Arc<Range>>>> = Vec::new();
     {
         let mut table_cursor = 0;
         for (k, job) in jobs.iter_mut().enumerate() {
@@ -4269,7 +4282,20 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 gone(m, job.dest);
                 continue;
             };
-            if updating && !m.get(&job.dest).is_some_and(|s| s.gpu == gpu && s.top == job.top && s.updatable) {
+            // Single `BTreeMap::get` lookup for all previous-structure checks below.
+            let prev_info = m.get(&job.dest).map(|s| {
+                (
+                    s.gpu,
+                    s.top,
+                    s.updatable,
+                    s.size,
+                    s.resized(),
+                    s.compactable,
+                    (!job.top && s.gpu == gpu).then(|| s.range.clone()).flatten(),
+                    updating.then(|| s.compacted.clone()).flatten(),
+                )
+            });
+            if updating && !prev_info.as_ref().is_some_and(|p| p.0 == gpu && p.1 == job.top && p.2) {
                 gone(m, job.dest);
                 continue;
             }
@@ -4279,7 +4305,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             // larger than its range.
             if let Some((_, spanned)) = &job.span {
                 let full = info.ResultDataMaxSizeInBytes;
-                let writes = if updating { m.get(&job.dest).map_or(full, |s| s.size) } else { full };
+                let writes = if updating { prev_info.as_ref().map_or(full, |p| p.3) } else { full };
                 if writes > *spanned {
                     C[C_LARGER].fetch_add(1, Ordering::Relaxed);
                     gone(m, job.dest);
@@ -4308,7 +4334,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             };
             // Record the structure's size independently of its reusable backing capacity.
             let size = if updating {
-                m.get(&job.dest).map_or(info.ResultDataMaxSizeInBytes, |s| s.size)
+                prev_info.as_ref().map_or(info.ResultDataMaxSizeInBytes, |p| p.3)
             } else {
                 info.ResultDataMaxSizeInBytes
             };
@@ -4323,7 +4349,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             // (a prebuilt structure's range: not handed out again before this list has run,
             // should its memory be taken back first)
             if let Some(lease) = &lease {
-                l.hold(Box::new(lease.clone()));
+                held_leases.push(lease.clone());
             }
             let (holds, ranges) = instances.map_or((None, None), |(_, holds, ranges)| {
                 (Some(holds.clone()), Some(ranges.clone()))
@@ -4332,22 +4358,24 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 keep_holds(l, h);
             }
             if let Some(r) = &ranges {
-                l.hold(Box::new(r.clone()));
+                held_ranges.push(r.clone());
             }
             // A bottom level's copy: in its own range again where its structure is built in
             // place (an update always is) and the range is large enough, else in a new one. A
             // top level built before keeps the range it was built with, so a structure built
             // in place whose copy moved is read through its old copy until the next top-level
             // build: positions of before, bounded by that copy's own counts.
+            let (prev_resized, prev_compactable, prev_range, prev_compacted) = match prev_info {
+                Some((_, _, _, _, resized, compactable, range, compacted)) => {
+                    (resized, compactable, range, compacted)
+                }
+                None => (false, false, None, None),
+            };
             let range = if job.top {
                 job.array.clone()
             } else {
                 let (len, triangles) = copy_len(&job.geometries);
-                let own = m
-                    .get(&job.dest)
-                    .filter(|s| s.gpu == gpu)
-                    .and_then(|s| s.range.clone())
-                    .filter(|r| r.len >= len);
+                let own = prev_range.filter(|r| r.len >= len);
                 let range = if triangles == 0 {
                     None
                 } else if let Some(own) = own {
@@ -4372,12 +4400,11 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             }
             // (an update keeps the full build's qword of the structure it updates, and its own
             // is its newest update's, [`Structure::compacted_size`])
-            if updating && m.get(&job.dest).is_some_and(Structure::resized) {
+            if updating && prev_resized {
                 C[C_UPDATE_RESIZED].fetch_add(1, Ordering::Relaxed);
             }
             let (compacted, updated, prev_compactable) = if updating {
-                let prev = m.get(&job.dest);
-                (prev.and_then(|s| s.compacted.clone()), slot, prev.is_some_and(|s| s.compactable))
+                (prev_compacted, slot, prev_compactable)
             } else {
                 (slot, None, false)
             };
@@ -4465,6 +4492,9 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 with(&MADE, |m| m.insert(job.dest, Made { how: how.to_owned(), geometries }));
             }
         }
+    }
+    if !held_leases.is_empty() || !held_ranges.is_empty() {
+        l.hold(Box::new((held_leases, held_ranges)));
     }
     if descs.is_empty() {
         // A prepared instance array can still be visible to later title work.

@@ -70,6 +70,9 @@ pub(crate) struct Shader {
     /// backed by the on-disk shader cache (non-pixel shaders, or pixel shaders
     /// whose quad-mask variant is also cached).
     container: Mutex<Vec<u8>>,
+    /// Original console container byte length (lock-free size proxy for LPT
+    /// scheduling and pre-translation ordering).
+    pub(super) original_len: usize,
     /// Cached [`Shader::is_builder_spilled`] result (#1700).
     builder_spilled: OnceLock<bool>,
     translated: OnceLock<Option<Translated>>,
@@ -192,6 +195,7 @@ fn shader(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
                 cull: crate::cullfirst::on() && crate::cullfirst::of_container(stage, bytes),
                 phone_ui: make::is_phone_ui_container(stage, bytes),
                 container: Mutex::new(bytes.to_vec()),
+                original_len: bytes.len(),
                 builder_spilled: OnceLock::new(),
                 translated: OnceLock::new(),
                 unreplaced: OnceLock::new(),
@@ -274,6 +278,12 @@ impl Shader {
 
     fn container_len(&self) -> usize {
         self.container.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    /// Lock-free check for whether this shader has already been translated
+    /// (or attempted).
+    pub(super) fn is_translated(&self) -> bool {
+        self.translated.get().is_some()
     }
 
     /// Returns whether this compute shader has a spilled user-data table
@@ -724,6 +734,7 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         cull: false,
         phone_ui: false,
         container: Mutex::new(Vec::new()),
+        original_len: 0,
         builder_spilled: OnceLock::new(),
         translated,
         unreplaced: OnceLock::new(),
@@ -1496,6 +1507,7 @@ mod shed_tests {
             cull: false,
             phone_ui: false,
             container: Mutex::new(container.to_vec()),
+            original_len: container.len(),
             builder_spilled: OnceLock::new(),
             translated,
             unreplaced: OnceLock::new(),

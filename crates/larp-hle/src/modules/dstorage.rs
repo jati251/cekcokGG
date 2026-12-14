@@ -1454,6 +1454,7 @@ fn trim_idle_scratch() {
             release_scratch_bounded(&mut buf, LEAN_SCRATCH_RETAIN_LIMIT, LEAN_SCRATCH_RETAIN_LIMIT);
         }
     });
+    store::trim_idle_scratch();
 }
 
 struct ScratchLease<'a> {
@@ -1667,11 +1668,41 @@ fn use_libdeflate() -> bool {
     })
 }
 
+fn dump_0drp_dir() -> Option<&'static std::path::PathBuf> {
+    static DIR: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let on = larp_game::localize::text_dump_enabled(std::env::var("LARP_DUMP_0DRP").ok().as_deref());
+        if !on {
+            return None;
+        }
+        let base = std::env::var_os("LARP_DATA_DIR")
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("LOCALAPPDATA").map(|p| std::path::PathBuf::from(p).join("cekcokgg").join("data")))?;
+        let dir = base.join("lang").join("0drp_dump");
+        let _ = std::fs::create_dir_all(&dir);
+        Some(dir)
+    })
+    .as_ref()
+}
+
 fn inflate_into(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
-    if use_libdeflate() {
-        return inflate_libdeflate(source, out);
+    let res = if use_libdeflate() {
+        inflate_libdeflate(source, out)
+    } else {
+        inflate_zlib(source, out)
+    };
+    if let Ok(written) = res
+        && let Some(dir) = dump_0drp_dir()
+        && written >= 0x60
+        && out.get(0x10..0x14) == Some(b"0DRP")
+    {
+        let hash = blake3::hash(&out[..written]);
+        let path = dir.join(format!("{}.0drp", &hash.to_hex()[..16]));
+        if !path.exists() {
+            let _ = std::fs::write(path, &out[..written]);
+        }
     }
-    inflate_zlib(source, out)
+    res
 }
 
 fn inflate_libdeflate(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {

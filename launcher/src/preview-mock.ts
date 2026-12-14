@@ -33,7 +33,7 @@ if (import.meta.env.DEV && !('__TAURI_INTERNALS__' in window)) {
     lazyPipelines: false,
     perfOverlay: 'off',
     hidePipelineBanner: false,
-    autoMinimize: true,
+    autoMinimize: false,
     gameLanguage: 'auto',
     ultrawide: false,
     allowTearing: true,

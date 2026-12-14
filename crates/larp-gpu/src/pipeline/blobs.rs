@@ -56,6 +56,25 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::*;
 
+#[path = "pack.rs"]
+mod pack;
+
+/// `LARP_PIPELINE_PACKFILES`: store newly compiled pipeline blobs in 16
+/// sharded append-only packfiles (`pack-00.bin`..`pack-0f.bin`) instead of
+/// tens of thousands of loose NTFS files (default ON; `0`/`off`/`false`/`no`
+/// falls back to legacy loose files). Legacy loose files are always read as
+/// a transparent fallback.
+fn packfiles_enabled_from(val: Option<&str>) -> bool {
+    !val.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+}
+
+fn packfiles_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        packfiles_enabled_from(std::env::var("LARP_PIPELINE_PACKFILES").ok().as_deref())
+    })
+}
+
 /// The cache's folder for pipelines: the entries in `blobs/` under it, the
 /// lists of the title's creations (`super::created`) beside them.
 static DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -425,13 +444,21 @@ impl DiskIndex {
 }
 
 static DISK_INDEX: OnceLock<DiskIndex> = OnceLock::new();
+static PACK_STORE: OnceLock<pack::PackStore> = OnceLock::new();
 
 fn disk_index(dir: &Path) -> &'static DiskIndex {
     DISK_INDEX.get_or_init(|| DiskIndex::scan(dir))
 }
 
+fn pack_store(dir: &Path) -> &'static pack::PackStore {
+    PACK_STORE.get_or_init(|| pack::PackStore::open(dir))
+}
+
 fn invalidate_indexed(name: &str) {
     if let (Some(dir), Some(key)) = (entries(), parse_hex(name)) {
+        if let Some(store) = PACK_STORE.get() {
+            store.remove(&key);
+        }
         disk_index(dir).remove(&key);
     }
 }
@@ -493,14 +520,39 @@ fn pass_over_if_on_disk(kind: &str, name: &str) -> bool {
 /// Whether the entry named `name` is queued for the writer or on disk at
 /// its full header's length (a damaged one is found when it is read).
 pub(crate) fn on_disk(name: &str) -> bool {
-    if QUEUED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|q| q.contains_key(name)) {
+    if COUNTS.queue.load(Acquire) > 0
+        && QUEUED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|q| q.contains_key(name))
+    {
         return true;
     }
     let Some(dir) = entries() else { return false };
     if let Some(key) = parse_hex(name) {
+        if packfiles_enabled() && pack_store(dir).contains(&key) {
+            return true;
+        }
         return disk_index(dir).contains(&key);
     }
     std::fs::metadata(path_of(dir, name)).is_ok_and(|m| m.is_file() && m.len() > HEADER as u64)
+}
+
+/// Zero-allocation fast path for checking whether a 16-byte pipeline blob key
+/// is already indexed on disk (in a packfile or legacy loose file) or queued
+/// for the async writer.
+pub(crate) fn on_disk_bytes(key: &[u8; 16]) -> bool {
+    let Some(dir) = entries() else { return false };
+    if packfiles_enabled() && pack_store(dir).contains(key) {
+        return true;
+    }
+    if disk_index(dir).contains(key) {
+        return true;
+    }
+    if COUNTS.queue.load(Acquire) > 0 {
+        let name = super::manifest::to_hex(key);
+        if QUEUED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|q| q.contains_key(&name)) {
+            return true;
+        }
+    }
+    false
 }
 
 /// What [`read`] found for a pipeline.
@@ -513,14 +565,32 @@ enum Found {
     Damaged,
 }
 
-/// The entry named `name`: still in the writer's queue, or on disk.
+/// The entry named `name`: still in the writer's queue, in a sharded
+/// packfile, or in a legacy loose file on disk.
 fn read(name: &str) -> Found {
-    if let Some(blob) = QUEUED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|q| q.get(name)) {
+    if COUNTS.queue.load(Acquire) > 0
+        && let Some(blob) = QUEUED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|q| q.get(name))
+    {
         return Found::Blob(blob.clone());
     }
     let Some(dir) = entries() else { return Found::Absent };
     let _zone = larp_tracy::zone!("pipeline blob: read");
     let began = Instant::now();
+    if packfiles_enabled()
+        && let Some(key) = parse_hex(name)
+    {
+        match pack_store(dir).read(&key) {
+            pack::PackRead::Found(blob) => {
+                COUNTS.read.add(began.elapsed());
+                return Found::Blob(blob);
+            }
+            pack::PackRead::Damaged => {
+                COUNTS.read.add(began.elapsed());
+                return Found::Damaged;
+            }
+            pack::PackRead::Absent => {}
+        }
+    }
     let bytes = std::fs::read(path_of(dir, name));
     let found = match bytes {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Found::Absent,
@@ -923,12 +993,12 @@ fn queue(name: &str, blob: Arc<[u8]>, replace: bool) {
     }
     COUNTS.queue_bytes_peak.fetch_max(QUEUED_BYTES.queued(), Relaxed);
     let mut queued = QUEUED.lock().unwrap_or_else(|e| e.into_inner());
+    COUNTS
+        .queue_peak
+        .fetch_max(COUNTS.queue.fetch_add(1, Release) + 1, Relaxed);
     queued
         .get_or_insert_with(HashMap::new)
         .insert(name.to_owned(), Arc::clone(&blob));
-    COUNTS
-        .queue_peak
-        .fetch_max(COUNTS.queue.fetch_add(1, Relaxed) + 1, Relaxed);
     // Keep insertion and submission in the same order for jobs sharing a key.
     let sent = send(Job::Entry {
         name: name.to_owned(),
@@ -983,7 +1053,7 @@ fn send(job: Job) -> bool {
                     |name, blob, replace| {
                         super::make::sync_worker_priority(super::make::bulk_building(), &mut current_bulk);
                         if let Some(dir) = entries() {
-                            write(dir, disk_index(dir), &name, &blob, replace);
+                            write_entry(dir, &name, &blob, replace);
                         }
                         forget(&name, &blob);
                     },
@@ -1008,6 +1078,33 @@ fn send(job: Job) -> bool {
         Job::Created => 0,
     };
     writers[index].send(job).is_ok()
+}
+
+/// Writes a blob entry to the sharded append-only packfile store (default)
+/// or falls back to a legacy loose file when `LARP_PIPELINE_PACKFILES=0`.
+fn write_entry(dir: &Path, name: &str, blob: &[u8], replace: bool) {
+    if packfiles_enabled()
+        && let Some(key) = parse_hex(name)
+    {
+        let _zone = larp_tracy::zone!("pipeline blob: pack append");
+        let began = Instant::now();
+        match pack_store(dir).append(key, blob, replace) {
+            Ok(true) => {
+                COUNTS.write.add(began.elapsed());
+                COUNTS.written.fetch_add(1, Relaxed);
+                COUNTS.written_bytes.fetch_add((pack::RECORD_HEADER + blob.len()) as u64, Relaxed);
+            }
+            Ok(false) => {}
+            Err(e) => {
+                COUNTS.write.add(began.elapsed());
+                if COUNTS.write_failed.fetch_add(1, Relaxed) == 0 {
+                    tracing::warn!(error = %e, name, "pipeline packfile: an entry was not appended");
+                }
+            }
+        }
+        return;
+    }
+    write(dir, disk_index(dir), name, blob, replace);
 }
 
 /// Writes to a unique temporary path beside the entry, then renames it when whole.
@@ -1231,20 +1328,21 @@ mod tests {
 
         assert_eq!(COUNTS.queue.load(Acquire), 0);
         for name in &keys {
-            let path = path_of(dir, name);
-            let bytes = std::fs::read(&path)?;
             let expected = if name == last {
                 b"replacement".as_slice()
             } else {
                 name.as_bytes()
             };
-            assert_eq!(validated_payload(&bytes), Some(expected));
             assert!(on_disk(name));
-            std::fs::remove_file(path)?;
+            let key = parse_hex(name).unwrap();
+            assert!(on_disk_bytes(&key));
+            match read(name) {
+                Found::Blob(bytes) => assert_eq!(&*bytes, expected),
+                _ => panic!("expected cached blob for {name}"),
+            }
         }
-        std::fs::remove_dir(dir.join("00"))?;
-        std::fs::remove_dir(dir)?;
-        std::fs::remove_dir(root)
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
     }
 
     const MIB: u64 = 1 << 20;

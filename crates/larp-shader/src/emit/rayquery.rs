@@ -434,17 +434,37 @@ impl<'a> Lower<'a> {
         // (COMMITTED_TRIANGLE_HIT)
         let one = self.s.m.i32(1);
         let hit = self.s.m.cmp(d, pred::EQ, status, one);
-        let t = self.s.op(d, "rayQuery_StateScalar.f32", Attr::ReadOnly, f32t, 200, &[rq]);
-        let front = self.s.op(d, "rayQuery_StateScalar.i1", Attr::ReadOnly, i1, 192, &[rq]);
-        let needs_bary = site.outputs.iter().any(|o| matches!(o.1, Meaning::BaryI | Meaning::BaryJ));
-        let bary = needs_bary.then(|| self.query_barycentrics(d, rq, true));
-        let fields = self.query_fields(d, rq, true);
-        // (for the samples: the geometry index itself)
-        let geometry = self.s.op(d, "rayQuery_StateScalar.i32", Attr::ReadOnly, i32t, 209, &[rq]);
         let (fls, zero, no_t) = (self.s.m.bool(false), self.s.m.i32(0), self.s.m.f32(0));
-        let mut values = vec![(hit, fls), (t, no_t), (front, fls), (geometry, zero)];
-        values.extend(bary.iter().flatten().map(|&v| (v, no_t)));
-        values.extend(fields.iter().map(|&v| (v, zero)));
+        // Guard Committed* DXR getters behind `hit` so missed rays (50-90% of
+        // rays) skip 7-9 RT-state reads and stay strictly DXR 1.1 compliant.
+        let hit_gate = self.begin_guarded(Some(hit));
+        let hd = self.cur;
+        let t = self.s.op(hd, "rayQuery_StateScalar.f32", Attr::ReadOnly, f32t, 200, &[rq]);
+        let front = self.s.op(hd, "rayQuery_StateScalar.i1", Attr::ReadOnly, i1, 192, &[rq]);
+        let needs_bary = site.outputs.iter().any(|o| matches!(o.1, Meaning::BaryI | Meaning::BaryJ));
+        let bary = needs_bary.then(|| self.query_barycentrics(hd, rq, true));
+        let fields = self.query_fields(hd, rq, true);
+        // (for the samples: the geometry index itself; skip in release when uncounted)
+        let geometry = if sites::counted() {
+            self.s.op(hd, "rayQuery_StateScalar.i32", Attr::ReadOnly, i32t, 209, &[rq])
+        } else {
+            zero
+        };
+        let mut hit_values = vec![(t, no_t), (front, fls), (geometry, zero)];
+        hit_values.extend(bary.iter().flatten().map(|&v| (v, no_t)));
+        hit_values.extend(fields.iter().map(|&v| (v, zero)));
+        let hit_out = self.end_guarded(hit_gate, &hit_values);
+        let mut values = Vec::with_capacity(1 + hit_out.len());
+        values.push((hit, fls));
+        values.push((hit_out[0], no_t));
+        values.push((hit_out[1], fls));
+        values.push((hit_out[2], zero));
+        for &v in &hit_out[3..3 + 2 * usize::from(needs_bary)] {
+            values.push((v, no_t));
+        }
+        for &v in &hit_out[3 + 2 * usize::from(needs_bary)..] {
+            values.push((v, zero));
+        }
         let out = self.end_guarded(gate, &values);
         let j = self.cur;
         let (hit, t, front, geometry) = (out[0], self.as_int(out[1]), out[2], out[3]);

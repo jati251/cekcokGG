@@ -6,43 +6,41 @@
 ---
 
 ## 1. World Shadow Boiling, Foliage Crawling & Lighting "Disco Flicker"
-- **Default `LARP_CHRONO_RT=1` on Desktop (`ultra-light`) & Loose Lane-Pair Shadow Borrowing (`LARP_HALF_RATE_RT_SHADOWS`):**
+- **Loose Lane-Pair Shadow Borrowing (`LARP_HALF_RATE_RT=1` / `LARP_HALF_RATE_RT_SHADOWS`):**
   - *Symptom:* Temporal shadow boiling / blotchy shifting patches on asphalt, jittering shadow edges on static objects (EV charger, character shirt/pants terminator), weak/fluctuating contact shadows on trash bins, and leaf-edge alpha-test shadow crawling on trees — even with a completely static camera.
   - *Root cause:* Borrowing neighbor lane shadow hits across 25 cm (`dot(dOrg, dOrg) < 0.0625f`) flips frame-to-frame under RAGE's blue-noise ray jitter, and `LARP_RT_SHADOW_CAP 8u` terminates foliage alpha-test rays too early.
-  - *Status:* **Taken out of desktop `ultra-light` default** (`crates/larp-gpu/src/console.rs:is_chrono_rt()` now defaults ON only for `handheld`); `half_rate_rt.hlsli` tightened to 5 cm (`0.0025f`), `dot > 0.9985f`, and `LARP_RT_SHADOW_CAP 16u` (and `LARP_HALF_RATE_RT` stays OFF by default).
+  - *Status:* **`LARP_HALF_RATE_RT` stays OFF by default** (`crates/larp-gpu/src/console.rs:is_half_rate_rt()`); `half_rate_rt.hlsli` was tightened to 5 cm (`0.0025f`), `dot > 0.9985f`, and `LARP_RT_SHADOW_CAP 16u`. Note: `LARP_CHRONO_RT` is a separate mode (lean 120 m RTGI + 0-ray collision, default ON only for `handheld`).
 - **`rt_dynamic_shadows = off` on Desktop Presets:**
   - *Symptom:* Player character fails to cast a clear, grounded shadow onto the asphalt.
-  - *Status:* Kept **`on`** on desktop `ultra-light` / `balanced` / `high` (`crates/larp-hle/src/settings.rs`).
+  - *Status:* Kept **`on`** on desktop `Low` / `Xbox S` / `Xbox X` (`crates/larp-hle/src/settings.rs`).
 - **Default `LARP_ROOT_ARG_SKIP=1` (Graphics Root-Argument Redundancy Elimination):**
   - *Symptom:* Stale graphics root constants and world flicker on NVIDIA mesh pipelines.
-  - *Status:* **Fixed to default OFF** in `crates/larp-gpu/src/draw.rs` (`root_arg_skip()` now matches `root_arg_skip_for()`; opt-in via `LARP_ROOT_ARG_SKIP=1`).
+  - *Status:* **Fixed to default OFF** for graphics in `crates/larp-gpu/src/draw.rs` (`root_arg_skip()` matches `root_arg_skip_for()`; opt-in via `LARP_ROOT_ARG_SKIP=1`, while compute root-arg skipping remains ON).
 - **Default `LARP_GPU_UPLOAD=auto` (`D3D12_HEAP_TYPE_GPU_UPLOAD` / ReBAR on `Pool::FedHeap` & `Pool::Upload`):**
   - *Symptom:* World shadows, grass/foliage lighting, and shaders flicker/disco violently at night or while driving.
   - *Status:* **Reverted to `ForceOff` by default** in `crates/larp-gpu/src/host.rs` (`LARP_GPU_UPLOAD=auto|1` remains opt-in for testing only).
 - **Default `LARP_DYNAMIC_CULL=1` (Live `frame_settings_mgr_apply` commits during gameplay):**
   - *Symptom:* Modifying `small_cull_threshold` live via `frame_settings_mgr_apply` while the world is rendering can disturb active shadow/lighting state.
   - *Status:* **Reverted to `OFF` by default** in `crates/larp-hle/src/settings.rs` (`LARP_DYNAMIC_CULL=1` is opt-in only).
-- **Starving RAGE 9's Temporal Denoiser (`global_illumination_quality = low`, `rt_directional_shadows = low`, `rt_local_shadows = low`, `bvh_quality = low`, `ssro_sample_count = 1`, `shadow_alpha_shadow_quality = low`):**
-  - *Symptom:* Confirmed in A/B live testing (Balanced vs Low vs Super Low): dropping RTGI, RT shadows, BVH, and SSRO below `medium` / `4` causes severe temporal shadow boiling on asphalt, foliage crawling, and contact-shadow jitter on static objects even with `LARP_CHRONO_RT=0`.
-  - *Status:* Desktop `Low` and `Super Low` now enforce a safe denoiser floor (`medium` + `ssro_sample_count = 4`) while taking real FPS wins from native VRS / Foveated VRS+, RenderPhase pruning, imposter scaling, BVH micro-prop filtering, TLAS distance culling, population/LOD diet, and upscaler scaling.
+- **Starving RAGE 9's Temporal Denoiser (`global_illumination_quality = low` + `ssro_sample_count < 4` on Desktop):**
+  - *Symptom:* Dropping RTGI below `medium` or `ssro_sample_count` below `4` causes temporal shadow boiling on asphalt, foliage crawling, and contact-shadow jitter on static objects even with `LARP_CHRONO_RT=0`.
+  - *Status:* Desktop `Low` (`ULTRA_LIGHT_SOFT_DEFAULTS` in `crates/larp-hle/src/settings.rs`) keeps `global_illumination_quality = medium` and `ssro_sample_count = 4` as the denoiser floor while using `rt_directional_shadows = low`, `rt_local_shadows = low`, `bvh_quality = low`, `deepsurface_quality = low`, and `draw_scale = 70%`.
 - **Auto-Enabling `HyperDRS` + `max_tex_upgrades_per_frame = 1..2` on Desktop `UltraLight`:**
   - *Symptom:* Confirmed in F9 telemetry: caused `1% low` to collapse from `38 fps` (Balanced) down to `7-9 fps` with `1013-1035 ms` hitches.
-  - *Status:* `HyperDRS` now defaults OFF on desktop (`Low`/`Super Low`/`Balanced`/`High`, opt-in via `LARP_DRS=<fps>`), and `max_tex_upgrades_per_frame` raised to `8` (`Low`) / `4` (`Super Low`).
-- **Disabling Hardware VRS (`Mode::Off`) on `UltraLight` (`Low`/`Super Low`) while keeping it ON in `PcOptimized` (`Balanced`):**
-  - *Symptom:* Caused `Low` and `Super Low` to lose ~15-20% GPU throughput compared to `Balanced`, making FPS identical at the same upscale despite worse visuals.
-  - *Status:* `crates/larp-gpu/src/vrs.rs` now enables native content-aware RAGE VRS (`Mode::On`) on `Low` (matching `Balanced`) and Tier-2 Foveated VRS+ (`Mode::Foveated`) on `Super Low`.
+  - *Status:* `HyperDRS` now defaults OFF on desktop (`Low`/`Xbox S`/`Xbox X`, opt-in via `LARP_DRS=<fps>`), and `max_tex_upgrades_per_frame` raised to `8`.
+- **Disabling Hardware VRS (`Mode::Off`) vs `LARP_ENABLE_NATIVE_GFX=1` & CSM Stagger (`25`/`26`):**
+  - *Symptom 1:* Disabling hardware VRS completely (`Mode::Off`) loses ~15–20% GPU pixel-shading throughput.
+  - *Symptom 2:* Enabling `LARP_ENABLE_NATIVE_GFX=1` or CSM RenderPhase Stagger (`25`/`26`, `LARP_INTERLEAVED_PHASES=all`) produced a giant pixelated black box around the player character in live testing.
+  - *Status:* `LARP_ENABLE_NATIVE_GFX=1` and CSM stagger (`25`/`26`) stay **disabled**. `crates/larp-gpu/src/vrs.rs` defaults desktop to clean native RAGE VRS (`Mode::On`), while Tier-2 Foveated VRS (`Mode::Foveated` / `Mode::FoveatedAggressive`, default on `handheld` 720p) works independently and is safe opt-in on desktop via `LARP_VRS=foveated` (note: avoid pairing coarse `2x2` VRS with aggressive sub-native `draw_scale` on moving asphalt).
 - **Auto-Enabling `LARP_RAM_TRIM` (`SetProcessWorkingSetSizeEx(-1, -1, 0)`) on Desktop Profiles (`drivercache.rs`):**
   - *Symptom:* Confirmed in F9 live A/B testing: evicted ~8 GB of live game RAM (`9.9 GB -> 1.2-2.0 GB`), triggering continuous CPU page-fault storms that starved the GPU (`99% -> 86%`) and **cost -14 to -19 FPS** (`53 fps -> 34 fps`).
-  - *Status:* **Disabled by default on all desktop profiles** (`Low`, `Balanced`, `High`); kept auto-ON only for constrained `pascal-4gb` / `handheld` (opt-in on desktop via `LARP_RAM_TRIM=1`).
+  - *Status:* **Disabled by default on all desktop profiles** (`Low`, `Xbox S`, `Xbox X`); kept auto-ON only for constrained `pascal-4gb` / `handheld` (opt-in on desktop via `LARP_RAM_TRIM=1`).
 - **Auto-Enabling `LARP_RTGI_ONLY` (`console.rs`) & `LARP_RT_LITE` (`rt.rs`) on Desktop `Low`:**
   - *Symptom:* Caused shadow/shader disco flicker and inflated RT VRAM (`186 MB -> 327 MB`) compared to `Balanced`.
   - *Status:* **Disabled by default on desktop `Low`** (kept for `handheld` / `pascal-4gb`, opt-in via `LARP_RTGI_ONLY=1` / `LARP_RT_LITE=1`).
-- **Auto-Enabling Tier-2 Foveated `VRS+` (`Mode::Foveated`), `LARP_ENABLE_NATIVE_GFX=1`, and CSM RenderPhase Stagger (`25`/`26`) on Desktop:**
-  - *Symptom:* Produced a giant pixelated black box around the player character in live testing.
-  - *Status:* **Disabled by default on desktop**; all 3 desktop profiles (`Low`, `Balanced`, `High`) now use clean native content-aware RAGE VRS (`Mode::On`).
 - **Interleaving `PHASE_REFLECTION_MAP` (`18`) at 30 Hz at Night:**
-  - *Symptom:* Car headlights and taillights disco-flicker at night (`apps/larp/src/hooks.rs:958-961`).
-  - *Status:* Kept `Off` by default; `LARP_INTERLEAVED_PHASES=smart` strictly keeps phase `18` full-rate at night (`is_night() == true`).
+  - *Symptom:* Car headlights and taillights disco-flicker at night (`apps/larp/src/hooks.rs`).
+  - *Status:* `Xbox S` / `Xbox X` stay `Off` by default; `Low` / `Handheld` default to `LARP_INTERLEAVED_PHASES=smart`, which strictly keeps phase `18` full-rate at night (`is_night() == true`) and never skips CSM `25`/`26` or hair `48`.
 
 ---
 
@@ -57,8 +55,8 @@
   - *Symptom:* Red/salmon car-window reflection artifacts AND **16–34% GPU performance regression** in reflective scenes.
 - **Forcing `LARP_RT_FAST_TRACE=all` on 6–8 GB GPUs:**
   - *Symptom:* Inflates static BLAS size ~1.47× on NVIDIA, overflowing fixed title RT pools and leaving holes in RT shadows. Keep default `TlasOnly`.
-- **Shrinking `POOL_MB` (Sparse RT Positions Virtual Cap) below 512 MiB:**
-  - *Symptom:* Overflows in dense city/night scenes (~240 MiB live) and causes flickering black flecks (`crates/larp-gpu/src/rt.rs:331-335`).
+- **Shrinking `POOL_MB` (Sparse RT Positions Virtual Cap) below 512 MiB on Full-RT Desktop:**
+  - *Symptom:* Overflows in dense city/night scenes (~240 MiB live) and causes flickering black flecks when full RT reflections are active (`crates/larp-gpu/src/rt.rs`). (Note: `256 MiB` under `LARP_RT_LITE=1` / `<7 GiB` GPUs and `128 MiB` on `handheld` remain safe when reflections are lowered.)
 - **Deferring `BuildRaytracingAccelerationStructureBatched2X` (`rt.rs::built`) across frames:**
   - *Why it fails:* `title_scratch` and `post_asks` are bound synchronously to the current frame's command list; deferring across frames corrupts scratch memory / causes TDR.
 - **Merging / Reusing `RayQuery` Handles Across Multiple `TraceRayInline` Sites (`static RayQuery` or hoisted local `RayQuery`):**
@@ -80,8 +78,8 @@
 ---
 
 ## 4. CPU / Memory / Threading Traps
-- **Enabling `renderopt.rs` flags (`LARP_OPT_RELEASE_HELD`, `LARP_VIEW_STRIPES`, `LARP_OPT_VIEW_MIRROR`):**
-  - *Result:* Benchmarked **-4.1 FPS slower** on Ryzen 5 7600 + RTX 3070.
+- **Enabling `LARP_OPT_RELEASE_HELD` / `LARP_OPT_VIEW_MIRROR` (`renderopt.rs`):**
+  - *Result:* Benchmarked **-4.1 FPS slower** on Ryzen 5 7600 + RTX 3070 (`renderopt.rs:7-12`). Kept opt-in (`OFF` by default). *(Note: `LARP_VIEW_STRIPES` is independent and remains **ON** by default in `renderopt.rs:48-54` to prevent heap lock contention during streaming bursts.)*
 - **Lowering `g_mem_stream_pool_budget`:**
   - *Symptom:* Deadlocks non-evictable loads (map, phone) and triggers tens of thousands of streaming retries per frame.
 - **Calling `SetResidencyPriority` on D3D12MA Placed Mip Textures:**

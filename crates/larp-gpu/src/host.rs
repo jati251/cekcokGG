@@ -693,6 +693,7 @@ fn sweep() {
     let finished = finished();
     crate::shadow::trim_uploads(finished, now);
     crate::heapfeed::trim_uploads(finished, now);
+    crate::texevents::trim_idle(now);
 }
 
 /// The number of the last submission finished (waited for, or landed).
@@ -12213,17 +12214,30 @@ impl HostList {
     /// A barrier of the title's just read for this list leaves the
     /// subresources `sub` of host texture `copy` in host layout `layout`
     /// (`crate::barriers` `title_groups`); `written`: the title writes
-    /// the texture in the layout the entry goes to. Kept for the list's
-    /// submission ([`HostList::layouts_submitted`]); the list names the
-    /// texture for the order between the host queues ([`Touch`]), as
-    /// written where the entry says so.
-    pub(crate) fn stated(&self, copy: &std::sync::Arc<crate::resource::HostTexture>, sub: [u32; 6], layout: u32, written: bool) {
+    /// the texture in the layout the entry goes to. Acquires `self.named` and
+    /// `self.entries` once for an entire barrier group instead of per texture.
+    pub(crate) fn stated_batch<'a>(
+        &self,
+        items: impl Iterator<Item = (&'a std::sync::Arc<crate::resource::HostTexture>, [u32; 6], u32, bool)> + Clone,
+    ) {
+        let mut iter = items.clone().peekable();
+        if iter.peek().is_none() {
+            return;
+        }
         self.mark_dirty(DIRTY_NAMED | DIRTY_ENTRIES);
         {
             let mut named = self.named.lock().unwrap_or_else(|e| e.into_inner());
-            named.entry(std::sync::Arc::as_ptr(copy) as usize).or_insert_with(|| Named::of(copy)).write |= written;
+            for (copy, _, _, written) in iter {
+                named
+                    .entry(std::sync::Arc::as_ptr(copy) as usize)
+                    .or_insert_with(|| Named::of(copy))
+                    .write |= written;
+            }
         }
-        self.entries.lock().unwrap_or_else(|e| e.into_inner()).push((copy.clone(), sub, layout));
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        for (copy, sub, layout, _) in items {
+            entries.push((copy.clone(), sub, layout));
+        }
     }
 
     /// The list is submitted, in the title's order: its textures are in

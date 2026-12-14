@@ -158,16 +158,20 @@ fn dxil_key(dxil: &[u8]) -> u64 {
     h.finish()
 }
 
+fn tally_enabled() -> bool {
+    cfg!(feature = "diagnostics") || f16_native() == F16Native::Report
+}
+
 /// Before a program's forms are tried.
 pub(super) fn begin() {
-    if f16_native() != F16Native::Off {
+    if tally_enabled() {
         ATTEMPTS.with_borrow_mut(Vec::clear);
     }
 }
 
 /// A lowering that produced `dxil`, with its narrowings.
 pub(super) fn attempt(dxil: &[u8], sites: Sites) {
-    if f16_native() != F16Native::Off {
+    if tally_enabled() {
         let key = dxil_key(dxil);
         ATTEMPTS.with_borrow_mut(|a| a.push((key, sites)));
     }
@@ -194,7 +198,7 @@ static TALLY: Mutex<Option<Tally>> = Mutex::new(None);
 /// The program (hash `hash`, of `stage`) was emitted as `dxil`: its standing
 /// lowering's narrowings counted, once per program.
 pub(super) fn settle(hash: u64, stage: HwStage, dxil: &[u8]) {
-    if f16_native() == F16Native::Off {
+    if !tally_enabled() {
         return;
     }
     let key = dxil_key(dxil);

@@ -57,8 +57,21 @@ const INDEX_RECORD: usize = KEY + 8 + 4 + 4 + 4 + 4;
 const RECORD_MAGIC: u32 = u32::from_le_bytes(*b"LDSR");
 /// Magic, path length, key.
 const RECORD_HEAD: usize = 4 + 4 + KEY;
-/// Decoded bytes waiting for the writer.
+/// Decoded bytes waiting for the writer (scaled down on RAM-constrained presets).
 const QUEUE_BYTES: u64 = 256 << 20;
+const LEAN_QUEUE_BYTES: u64 = 64 << 20;
+const FILE_FLAG_RANDOM_ACCESS: u32 = 0x1000_0000;
+
+fn queue_bytes_limit() -> u64 {
+    if larp_gpu::console::is_handheld()
+        || larp_gpu::console::is_pascal_4gb()
+        || larp_gpu::console::is_ultra_light()
+    {
+        LEAN_QUEUE_BYTES
+    } else {
+        QUEUE_BYTES
+    }
+}
 const DEFAULT_CAP_GB: u64 = 256;
 /// Largest thread-local read/write scratch buffer retained between requests.
 const SCRATCH_RETAIN_CAP: usize = 8 << 20;
@@ -201,6 +214,7 @@ pub(crate) fn open(dir: PathBuf) {
     let started = std::thread::Builder::new()
         .name("dstorage store".into())
         .spawn(move || {
+            super::super::placement::background_thread();
             let Some(store) = STORE.get() else { return };
             match load(store, &dir) {
                 Ok(files) => {
@@ -447,31 +461,92 @@ fn append_entry(
     Ok(WriteOutcome::Stored)
 }
 
-/// The writer: appends each queued entry not already stored, data record
-/// first, then its index record, then makes it visible. Stops cleanly after
-/// any write error so late-enqueued entries do not overwrite or spam logs.
+/// The writer: drains queued entries in batches (up to 32 at a time), writes
+/// their data records, flushes all batch index records in a single `index.bin`
+/// write, and publishes all batch keys under one `store.index.write()` lock.
 fn write(store: &Store, mut files: Files) {
+    const MAX_BATCH: usize = 32;
     let mut write_buf = Vec::new();
+    let mut batch: Vec<Entry> = Vec::with_capacity(MAX_BATCH);
+    let mut index_records: Vec<u8> = Vec::with_capacity(MAX_BATCH * INDEX_RECORD);
+    let mut publish: Vec<(Key, Loc)> = Vec::with_capacity(MAX_BATCH);
     loop {
-        let entry = {
+        batch.clear();
+        {
             let mut queue = store.queue.lock().unwrap_or_else(|e| e.into_inner());
             loop {
                 if !WRITING.load(Acquire) {
                     queue.clear();
                     return;
                 }
-                match queue.pop_front() {
-                    Some(entry) => break entry,
-                    None => queue = store.wake.wait(queue).unwrap_or_else(|e| e.into_inner()),
+                if !queue.is_empty() {
+                    while batch.len() < MAX_BATCH {
+                        match queue.pop_front() {
+                            Some(entry) => batch.push(entry),
+                            None => break,
+                        }
+                    }
+                    break;
+                }
+                queue = store.wake.wait(queue).unwrap_or_else(|e| e.into_inner());
+            }
+        }
+        if batch.len() == 1 {
+            let entry = &batch[0];
+            match append_entry(store, &mut files, entry, &mut write_buf) {
+                Ok(WriteOutcome::Stored) => {}
+                Ok(WriteOutcome::Duplicate) => {
+                    DUPLICATES.fetch_add(1, Relaxed);
+                }
+                Ok(WriteOutcome::OverCap) => {
+                    if !FULL.swap(true, Relaxed) {
+                        tracing::debug!(
+                            cap_gb = store.cap >> 30,
+                            "dstorage store: full (LARP_DSTORAGE_CACHE_GB); nothing more is stored"
+                        );
+                    }
+                    OVER_CAP.fetch_add(1, Relaxed);
+                }
+                Ok(WriteOutcome::Oversized) => {
+                    DROPPED.fetch_add(1, Relaxed);
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "dstorage store: a write failed; nothing more is stored in this run");
+                    let mut queue = store.queue.lock().unwrap_or_else(|e| e.into_inner());
+                    WRITING.store(false, Release);
+                    queue.clear();
+                    return;
                 }
             }
-        };
-        match append_entry(store, &mut files, &entry, &mut write_buf) {
-            Ok(WriteOutcome::Stored) => {}
-            Ok(WriteOutcome::Duplicate) => {
+            continue;
+        }
+        index_records.clear();
+        publish.clear();
+        let mut stored_bytes = 0u64;
+        let mut write_err = None;
+        for entry in &batch {
+            let dup = store
+                .index
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains_key(&entry.key)
+                || publish.iter().any(|(k, _)| *k == entry.key);
+            if dup {
                 DUPLICATES.fetch_add(1, Relaxed);
+                continue;
             }
-            Ok(WriteOutcome::OverCap) => {
+            let bytes = entry.bytes.0.as_slice();
+            let (Ok(path_len), Ok(len)) = (u32::try_from(entry.path.len()), u32::try_from(bytes.len())) else {
+                DROPPED.fetch_add(1, Relaxed);
+                continue;
+            };
+            let loc = Loc {
+                offset: files.data_end,
+                path_len,
+                len,
+                crc: zlib_rs::crc32::crc32(0, bytes),
+            };
+            if files.data_end.saturating_add(loc.record_len()) > store.cap {
                 if !FULL.swap(true, Relaxed) {
                     tracing::debug!(
                         cap_gb = store.cap >> 30,
@@ -479,17 +554,70 @@ fn write(store: &Store, mut files: Files) {
                     );
                 }
                 OVER_CAP.fetch_add(1, Relaxed);
+                continue;
             }
-            Ok(WriteOutcome::Oversized) => {
-                DROPPED.fetch_add(1, Relaxed);
+            let head_len = RECORD_HEAD + entry.path.len();
+            let merge = bytes.len() <= WRITE_MERGE_MAX;
+            write_buf.clear();
+            write_buf.reserve(if merge { head_len + bytes.len() } else { head_len });
+            write_buf.extend_from_slice(&RECORD_MAGIC.to_le_bytes());
+            write_buf.extend_from_slice(&loc.path_len.to_le_bytes());
+            write_buf.extend_from_slice(&entry.key.0);
+            write_buf.extend_from_slice(entry.path.as_bytes());
+            if merge {
+                write_buf.extend_from_slice(bytes);
             }
-            Err(error) => {
-                tracing::warn!(%error, "dstorage store: a write failed; nothing more is stored in this run");
-                let mut queue = store.queue.lock().unwrap_or_else(|e| e.into_inner());
-                WRITING.store(false, Release);
-                queue.clear();
-                return;
+            let io_res = if merge {
+                write_all_at(&files.data, &write_buf, loc.offset)
+            } else {
+                write_all_at(&files.data, &write_buf, loc.offset)
+                    .and_then(|()| write_all_at(&files.data, bytes, loc.offset + head_len as u64))
+            };
+            if let Err(error) = io_res {
+                write_err = Some(error);
+                break;
             }
+            let mut record = [0u8; INDEX_RECORD];
+            record[..KEY].copy_from_slice(&entry.key.0);
+            record[KEY..KEY + 8].copy_from_slice(&loc.offset.to_le_bytes());
+            record[KEY + 8..KEY + 12].copy_from_slice(&loc.path_len.to_le_bytes());
+            record[KEY + 12..KEY + 16].copy_from_slice(&loc.len.to_le_bytes());
+            record[KEY + 16..KEY + 20].copy_from_slice(&loc.crc.to_le_bytes());
+            let own = zlib_rs::crc32::crc32(0, &record[..INDEX_RECORD - 4]);
+            record[INDEX_RECORD - 4..].copy_from_slice(&own.to_le_bytes());
+            index_records.extend_from_slice(&record);
+            files.data_end += loc.record_len();
+            stored_bytes += u64::from(loc.len);
+            publish.push((entry.key, loc));
+        }
+        if write_buf.capacity() > scratch_retain_cap() {
+            write_buf = Vec::new();
+        }
+        if !publish.is_empty() {
+            if let Err(error) = write_all_at(&files.index, &index_records, files.index_end) {
+                write_err = Some(error);
+            } else {
+                files.index_end += index_records.len() as u64;
+                let count = publish.len() as u64;
+                let entries = {
+                    let mut index = store.index.write().unwrap_or_else(|e| e.into_inner());
+                    for (key, loc) in publish.drain(..) {
+                        index.insert(key, loc);
+                    }
+                    index.len()
+                };
+                STORED.fetch_add(count, Relaxed);
+                STORED_BYTES.fetch_add(stored_bytes, Relaxed);
+                ENTRIES.store(entries as u64, Relaxed);
+                DATA_END.store(files.data_end, Relaxed);
+            }
+        }
+        if let Some(error) = write_err {
+            tracing::warn!(%error, "dstorage store: a write failed; nothing more is stored in this run");
+            let mut queue = store.queue.lock().unwrap_or_else(|e| e.into_inner());
+            WRITING.store(false, Release);
+            queue.clear();
+            return;
         }
     }
 }
@@ -602,6 +730,7 @@ impl Reader {
             self.open = OpenOptions::new()
                 .read(true)
                 .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .custom_flags(FILE_FLAG_RANDOM_ACCESS)
                 .open(path)
                 .ok()
                 .map(|file| (path.to_path_buf(), file));
@@ -618,6 +747,16 @@ impl Reader {
 
 thread_local! {
     static READER: RefCell<Reader> = const { RefCell::new(Reader::new()) };
+}
+
+/// Releases the calling worker's idle `READER.scratch` buffer (up to 8 MiB per
+/// worker) when DirectStorage workers go idle.
+pub(super) fn trim_idle_scratch() {
+    let _ = READER.try_with(|cell| {
+        if let Ok(mut reader) = cell.try_borrow_mut() {
+            reader.scratch = Vec::new();
+        }
+    });
 }
 
 /// A stored result read back: the thread-local scratch buffer returned on
@@ -747,7 +886,7 @@ impl Wanted<'_> {
             return None;
         }
         let n = bytes.len() as u64;
-        if PENDING.fetch_add(n, Relaxed) + n > QUEUE_BYTES {
+        if PENDING.fetch_add(n, Relaxed) + n > queue_bytes_limit() {
             PENDING.fetch_sub(n, Relaxed);
             DROPPED.fetch_add(1, Relaxed);
             return None;

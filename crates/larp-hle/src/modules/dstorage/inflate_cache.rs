@@ -86,7 +86,14 @@ fn budget() -> usize {
         let mb = std::env::var("LARP_INFLATE_CACHE_MB")
             .ok()
             .and_then(|s| s.parse::<usize>().ok())
-            .unwrap_or_else(|| budget_mb(super::total_ram_gib()))
+            .unwrap_or_else(|| {
+                let base = budget_mb(super::total_ram_gib());
+                if larp_gpu::console::is_handheld() || larp_gpu::console::is_pascal_4gb() {
+                    base.min(64)
+                } else {
+                    base
+                }
+            })
             .min(2048);
         tracing::info!(mb, "dstorage: decoded zlib working set");
         mb * MIB / SHARDS
