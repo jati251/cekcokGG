@@ -359,6 +359,28 @@ impl Shader {
         shed_slot(slot, &guard, quad, reload)
     }
 
+    /// Like [`Self::dxil_bytes`], also selecting the unpromoted (`lean`) translation when
+    /// requested by the NVIDIA sun-tile guard or 64-DWORD root-signature budget guard.
+    pub(crate) fn dxil_bytes_for(&self, quad: bool, fallback: bool, lean: bool) -> Option<Arc<[u8]>> {
+        if lean {
+            let t = self.unpromoted_translated(quad)?;
+            if let Some(bytes) = t.dxil.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                return Some(Arc::clone(bytes));
+            }
+            if let Some(path) = t.cache_path.as_deref()
+                && let Some(bytes) = crate::shader_cache::load_dxil_from_path(path)
+            {
+                return Some(Arc::from(bytes));
+            }
+            let container = self.container.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if container.is_empty() {
+                return None;
+            }
+            return crate::shader_cache::cached_dxil_variant(&container, quad, true).map(Arc::from);
+        }
+        self.dxil_bytes(quad, fallback)
+    }
+
     /// The translation, made on first use; a shader that does not
     /// translate is logged once.
     #[inline(always)]
@@ -381,7 +403,8 @@ impl Shader {
                 }
                 let spill_cell = (self.stage == "compute").then_some(&self.builder_spilled);
                 let zone = larp_tracy::zone!("shader translation", "{} {}", self.stage, self.hash);
-                let mut done = translate(&container, false, spill_cell);
+                let unpromoted = crate::shader_cache::replacement_abi(&container, &self.hash, Some(self.stage));
+                let mut done = translate(&container, false, unpromoted, spill_cell);
                 drop(zone);
                 // A program that does not translate, with a replacement whose interface is made
                 // from the console layout (`shader_replace::without_translation`).
@@ -531,7 +554,7 @@ impl Shader {
             }
             let spill_cell = (self.stage == "compute").then_some(&self.builder_spilled);
             let zone = larp_tracy::zone!("shader translation (unreplaced fallback)", "{} {}", self.stage, self.hash);
-            let done = translate(&container, false, spill_cell);
+            let done = translate(&container, false, false, spill_cell);
             drop(zone);
             match done {
                 Ok(mut t) => {
@@ -544,6 +567,61 @@ impl Shader {
                         hash = %self.hash,
                         error = %e,
                         "shader: unreplaced fallback does not translate"
+                    );
+                    None
+                }
+            }
+        })
+    }
+
+    /// Unpromoted (`lean`) translation cached per `(hash, stage, quad)` for
+    /// the NVIDIA sun-tile guard and 64-DWORD root-signature budget fallback.
+    #[inline(always)]
+    pub(crate) fn unpromoted_translated(&self, quad: bool) -> Option<&Translated> {
+        let has_container = !self.container.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
+        if !has_container {
+            return self.translated();
+        }
+        static UNPROMOTED: std::sync::LazyLock<
+            Mutex<HashMap<(String, &'static str, bool), &'static OnceLock<Option<Translated>>>>,
+        > = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+        let slot: &'static OnceLock<Option<Translated>> = {
+            let mut map = UNPROMOTED.lock().unwrap_or_else(|e| e.into_inner());
+            let key = (self.hash.clone(), self.stage, quad);
+            *map.entry(key).or_insert_with(|| Box::leak(Box::new(OnceLock::new())))
+        };
+        if let Some(t) = slot.get() {
+            return t.as_ref();
+        }
+        self.unpromoted_translated_slow(slot, quad)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn unpromoted_translated_slow(
+        &self,
+        slot: &'static OnceLock<Option<Translated>>,
+        quad: bool,
+    ) -> Option<&'static Translated> {
+        timed(slot, || {
+            let container = self.container.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if container.is_empty() {
+                return None;
+            }
+            let spill_cell = (self.stage == "compute").then_some(&self.builder_spilled);
+            let zone = larp_tracy::zone!("shader translation (unpromoted fallback)", "{} {}", self.stage, self.hash);
+            let done = translate(&container, quad, true, spill_cell);
+            drop(zone);
+            match done {
+                Ok(mut t) => {
+                    t.store_dxil();
+                    Some(t)
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        stage = self.stage,
+                        error = %e,
+                        "shader: unpromoted fallback does not translate"
                     );
                     None
                 }
@@ -587,7 +665,7 @@ impl Shader {
                     return None;
                 }
                 let zone = larp_tracy::zone!("shader translation (quad mask variant)", "{}", self.hash);
-                let done = translate(&container, true, None);
+                let done = translate(&container, true, false, None);
                 drop(zone);
                 match done {
                     Ok(mut t) => {
@@ -768,6 +846,7 @@ fn untranslated(
 fn translate(
     container: &[u8],
     quad_masked: bool,
+    unpromoted: bool,
     builder_spilled: Option<&OnceLock<bool>>,
 ) -> Result<Translated, String> {
     use larp_shader::{Container, FourCC};
@@ -781,8 +860,12 @@ fn translate(
     if let Some(cell) = builder_spilled {
         let _ = cell.set(programs.iter().any(larp_shader::spill::is_spilled));
     }
-    let (host, cache_path) = if quad_masked {
+    let (host, cache_path) = if quad_masked && unpromoted {
+        crate::shader_cache::host_shader_quad_unpromoted_with_path(container)?
+    } else if quad_masked {
         crate::shader_cache::host_shader_quad_masked_with_path(container)?
+    } else if unpromoted {
+        crate::shader_cache::host_shader_unpromoted_with_path(container)?
     } else {
         crate::shader_cache::host_shader_with_path(container)?
     };
@@ -1490,6 +1573,14 @@ mod shed_tests {
             lds_meetings: [0; 2],
             constant_reads: Vec::new(),
             slot_views: Vec::new(),
+            promoted_cbvs: Vec::new(),
+            promoted_srvs: Vec::new(),
+            promoted_table_srvs: Vec::new(),
+            promoted_bundle: 0,
+            promoted_samplers: Vec::new(),
+            promoted_table_uavs: Vec::new(),
+            raw_uav_shift_base: 0,
+            packed_shifts: false,
         }
     }
 

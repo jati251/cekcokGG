@@ -2501,17 +2501,24 @@ extern "system" fn execute_indirect(
     let Some((stride, args)) = crate::signature::layout(signature) else {
         return;
     };
-    let address = crate::resource::buffer_bytes(arguments).map(|(p, _)| p as u64 + offset);
+    let arg_buf = crate::resource::buffer_bytes(arguments);
+    let address = arg_buf.map(|(p, _)| p as u64 + offset);
     let counter = crate::resource::buffer_bytes(count).map(|(p, _)| p as u64 + count_offset);
     let mut ran = false;
-    if let ([[kind, ..]], Some(address)) = (args, address)
+    if let ([[kind, ..]], Some((buf_ptr, buf_bytes)), Some(address)) = (args, arg_buf, address)
         && (count.is_null() || counter.is_some())
     {
         const DISPATCH: u32 = 2;
         const DISPATCH_SINGLE: u32 = 105;
         let kind = if *kind == DISPATCH_SINGLE { DISPATCH } else { *kind };
+        let records = crate::indirect::Records {
+            buffer_start: buf_ptr as u64,
+            address,
+            bytes: buf_bytes as u64,
+            counter,
+        };
         with_state(this, |list, s| {
-            ran = s.execute_indirect(list, (kind, stride, max), address, counter);
+            ran = s.execute_indirect(list, (kind, stride, max), records);
             if kind != DISPATCH {
                 s.queried(list, ran);
             }

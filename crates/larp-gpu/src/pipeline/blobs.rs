@@ -698,10 +698,27 @@ static QUEUED: Mutex<Option<HashMap<String, Arc<[u8]>>>> = Mutex::new(None);
 /// its blob then queued for the writer. Returned once made; queuing waits
 /// only on a pipeline worker while the writers' queue is full ([`queue`]),
 /// at most [`ROOM_PATIENCE`], and never on a title thread.
+pub(super) struct Attempt<'a> {
+    name: &'a str,
+    pub(super) cached: Option<&'a [u8]>,
+}
+
+impl Attempt<'_> {
+    /// The descriptor and everything it references must outlive this call.
+    pub(super) unsafe fn create(
+        &self,
+        desc: larp_shader::emit::host::PipelineDesc<'_>,
+    ) -> windows::core::Result<ID3D12PipelineState> {
+        let mode = if self.cached.is_some() { "load" } else { "make" };
+        // SAFETY: the caller supplies a live descriptor for this attempt.
+        unsafe { super::host::compiler_guard::create(desc, self.name, mode) }
+    }
+}
+
 pub(crate) fn pipeline(
     name: &str,
     kind: &str,
-    create: impl Fn(Option<&[u8]>) -> windows::core::Result<ID3D12PipelineState>,
+    create: impl Fn(Attempt<'_>) -> windows::core::Result<ID3D12PipelineState>,
 ) -> windows::core::Result<ID3D12PipelineState> {
     if pass_over_if_on_disk(kind, name) {
         return Err(windows::core::Error::from(windows::Win32::Foundation::E_ABORT));
@@ -713,7 +730,7 @@ pub(crate) fn pipeline(
             let created = Instant::now();
             let made = {
                 let _call = call("load", name);
-                create(Some(&blob))
+                create(Attempt { name, cached: Some(&blob) })
             };
             match made {
                 Ok(pso) => {
@@ -765,7 +782,7 @@ pub(crate) fn pipeline(
     let created = Instant::now();
     let pso = {
         let _call = call("make", name);
-        create(None)?
+        create(Attempt { name, cached: None })?
     };
     COUNTS.without[kind].add(created.elapsed());
     MADE.fetch_add(1, Relaxed);

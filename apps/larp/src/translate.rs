@@ -949,7 +949,7 @@ pub fn prepare_shaders(
     let cache_dir = cfg.cache_subdir("shaders")?;
     larp_hle::modules::d3d12x::use_shader_cache(cache_dir.clone());
     shader_replace::open().map_err(anyhow::Error::msg)?;
-    larp_hle::modules::d3d12x::prepare_host_for_cache();
+    let _ = larp_hle::modules::d3d12x::prepare_host_for_cache();
     let device = open_host(pipelines, Host::new)?.map(|h| (h, host::stub_ps()));
 
     println!("cache_dir    {}", cache_dir.display());

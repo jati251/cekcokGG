@@ -378,6 +378,10 @@ pub(crate) fn figures() -> Option<Figures> {
     look().0
 }
 
+pub(crate) fn fresh_figures() -> Option<Figures> {
+    figures()
+}
+
 /// Whether card memory usage is currently above the target watermark.
 pub(crate) fn under_pressure() -> bool {
     figures().is_some_and(|f| f.used > f.target())

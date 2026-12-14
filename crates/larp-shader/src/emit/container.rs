@@ -152,10 +152,6 @@ pub(crate) struct Psv<'a> {
     pub outputs: &'a [SigElement],
     /// Mesh: per-primitive outputs.
     pub prims: &'a [SigElement],
-    /// Exact input-to-output scalar dependency bitmasks (`in_to_out[in_scalar]`
-    /// has bit `out_scalar` set iff output scalar depends on input scalar),
-    /// matching `dx.viewIdState`.
-    pub in_to_out: &'a [u128],
     /// Mesh: its state and the group-shared bytes it declares.
     pub mesh: Option<(super::shader::Mesh, u32)>,
     /// Geometry (triangles in, triangle strips out on stream 0): its
@@ -165,6 +161,10 @@ pub(crate) struct Psv<'a> {
     /// Compute: thread-group size and required wave size.
     pub threads: [u32; 3],
     pub wave_size: Option<u32>,
+    /// Optional exact input-to-output scalar dependency bitmasks (`deps[in_scalar]`
+    /// has bit `out_scalar` set iff `out_scalar` depends on `in_scalar`). When
+    /// `None`, falls back to the conservative all-ones dependency matrix.
+    pub deps: Option<&'a [u128]>,
 }
 
 /// `PSV0` with runtime info version 2 (validator 1.6).
@@ -276,18 +276,39 @@ pub(crate) fn psv(p: &Psv) -> Vec<u8> {
             out.extend([1, start, cols, e.kind, e.sig_comp() as u8, e.interp, 0, 0]);
         }
     }
-    // Input-to-output dependencies, matching `dx.viewIdState`.
+    // Input-to-output dependencies, as the view-id state declares them:
+    // exact dependency bitmatrix when supplied, else every output scalar on
+    // every input scalar.
     if in_vectors > 0 && out_vectors > 0 {
+        let scalars = |els: &[SigElement]| {
+            els.iter()
+                .filter_map(|e| e.row.map(|r| r * 4 + u32::from(e.col + e.cols)))
+                .max()
+                .unwrap_or(0)
+        };
+        let (ni, no) = (scalars(p.inputs), scalars(p.outputs));
         let per = (out_vectors * 4).div_ceil(32);
         for i in 0..in_vectors * 4 {
-            let mask = p.in_to_out.get(i as usize).copied().unwrap_or(0);
             for k in 0..per {
-                let word = if k < 4 {
-                    (mask >> (32 * k)) as u32
-                } else {
-                    0
+                let mask = match p.deps {
+                    Some(deps) if (i as usize) < deps.len() => {
+                        ((deps[i as usize] >> (32 * k)) & u128::from(u32::MAX)) as u32
+                    }
+                    Some(_) => 0,
+                    None => {
+                        let bits = if i < ni {
+                            no.saturating_sub(32 * k).min(32)
+                        } else {
+                            0
+                        };
+                        if bits == 32 {
+                            u32::MAX
+                        } else {
+                            (1u32 << bits) - 1
+                        }
+                    }
                 };
-                u32s(&mut out, &[word]);
+                u32s(&mut out, &[mask]);
             }
         }
     }

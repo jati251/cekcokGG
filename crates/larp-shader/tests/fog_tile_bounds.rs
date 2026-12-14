@@ -107,3 +107,69 @@ fn partial_fog_groups_only_reserve_visible_tiles() {
         }
     }
 }
+
+#[test]
+fn fog_guard_checks_unsigned_coordinates_before_append() {
+    let compares = bounds_compares();
+    for axis in 0..2 {
+        // -1 and INT_MIN as register bits. A high coordinate on one axis
+        // must not alias a visible tile via packing or slot arithmetic.
+        let tiles_at = |values: [u32; 4]| {
+            values.map(|value| {
+                let mut tile = [0, 0];
+                tile[axis] = value;
+                tile
+            })
+        };
+        assert_eq!(
+            append_lanes(
+                compares,
+                [160, 160],
+                tiles_at([159, 160, u32::MAX, 1 << 31])
+            ),
+            Some([true, false, false, false])
+        );
+
+        // Predicate-only limits, independent of supported texture extents.
+        // Exercise both sides of the unsigned sign bit and the largest
+        // representable bound without allocating a grid or adding one to MAX.
+        for (bound, coords, expected) in [
+            (0, [0, 1, 1 << 31, u32::MAX], None),
+            (
+                1 << 31,
+                [i32::MAX as u32, 1 << 31, u32::MAX - 1, u32::MAX],
+                Some([true, false, false, false]),
+            ),
+            (
+                u32::MAX,
+                [i32::MAX as u32, 1 << 31, u32::MAX - 1, u32::MAX],
+                Some([true, true, true, false]),
+            ),
+        ] {
+            let mut size = [1, 1];
+            size[axis] = bound;
+            assert_eq!(append_lanes(compares, size, tiles_at(coords)), expected);
+        }
+    }
+}
+
+#[test]
+fn largest_fog_grid_keeps_both_lists_addressable() {
+    // D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION, in texels. The reconstruction
+    // dispatch processes 8x8 texels per tile.
+    const D3D12_TEXTURE_AXIS: u32 = 16_384;
+    let axis = D3D12_TEXTURE_AXIS.div_ceil(8);
+    let last = axis - 1;
+    let tiles = [[last, last], [axis, last], [last, axis], [u32::MAX, last]];
+    assert_eq!(
+        append_lanes(bounds_compares(), [axis, axis], tiles),
+        Some([true, false, false, false])
+    );
+
+    // The shader has a signed 32-bit stride and adds the list-local index
+    // to either zero or that stride. Check the last possible entry.
+    let axis = i32::try_from(axis).unwrap();
+    let stride = axis.checked_mul(axis).unwrap();
+    assert_eq!(stride, 4_194_304);
+    assert_eq!(stride.checked_add(stride - 1), Some(8_388_607));
+}

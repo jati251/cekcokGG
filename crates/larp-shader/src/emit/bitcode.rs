@@ -8,6 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 
+pub mod loops;
 pub mod opt;
 mod pairs;
 
@@ -96,6 +97,7 @@ enum TypeDef {
     Ptr(Ty, u32),
     Struct(Option<String>, Vec<Ty>),
     Array(u32, Ty),
+    Vector(u32, Ty),
     Func(Ty, Vec<Ty>),
 }
 
@@ -118,6 +120,8 @@ struct Global {
     space: u32,
     /// An internal constant with this initialiser (a constant table).
     init: Option<u32>,
+    /// Internal and written: a per-invocation variable (`init` is undef).
+    private: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -143,6 +147,21 @@ pub(crate) enum Bin {
     And = 10,
     Or = 11,
     Xor = 12,
+    /// Never fused or given `fast` flags.
+    #[allow(dead_code)]
+    ExactAdd = 16,
+    #[allow(dead_code)]
+    ExactMul = 18,
+}
+
+impl Bin {
+    fn code(self) -> u64 {
+        match self {
+            Bin::ExactAdd => Bin::Add as u64,
+            Bin::ExactMul => Bin::Mul as u64,
+            op => op as u64,
+        }
+    }
 }
 
 /// `atomicrmw` operations.
@@ -249,6 +268,19 @@ struct Block {
     term: Option<Term>,
 }
 
+/// One Wave64-on-Wave32 LDS half-wave exchange site, emitted by
+/// `exchange_halves` (`pairs = 1`, 1 store) or `exchange_halves_2` (`pairs = 2`, 2 stores).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ExchangeSite {
+    pub block: usize,
+    pub bank_add: u32,
+    pub stores: [u32; 2],
+    pub store_count: u8,
+    pub raw_sync: u32,
+    pub trailing_sync: u32,
+    pub pairs: u8,
+}
+
 /// Function attributes of a `dx.op` declaration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Attr {
@@ -306,6 +338,25 @@ pub(crate) struct Module {
     allow_fmad_contract: bool,
     /// Pixel blocks where the lowerer proved the quad executes together.
     whole_quad: HashSet<usize>,
+    /// A pixel program ([`Self::set_pixel_stage`]): what the passes of
+    /// `LARP_GFX_REG_OPT` are for.
+    pixel_stage: bool,
+    /// `LARP_ABI_WIDE_LOADS` and `LARP_GFX_REG_OPT` as this module takes
+    /// them (`None`: as the environment says); tests set both ways.
+    abi_wide: Option<bool>,
+    gfx_reg: Option<bool>,
+    /// `LARP_WAVE_UNIFORM_OPT` as this module takes it, and whether the
+    /// host is NVIDIA's for it (`None`: as the process says).
+    wave_uniform: Option<(bool, bool)>,
+    /// Legacy products made in their exact form (`0 x anything = 0`) only
+    /// because the program holds a float class check somewhere: the select
+    /// of each ([`Self::note_class_product`], `opt`'s
+    /// `relax_class_products`).
+    class_products: Vec<u32>,
+    /// The values the program's float class checks test
+    /// ([`Self::note_class_input`]): a check on the bits is integer code, which
+    /// [`Self::strict_fp_insts`] does not see.
+    class_inputs: Vec<V>,
 }
 
 impl Module {
@@ -372,6 +423,9 @@ impl Module {
     pub fn array(&mut self, n: u32, of: Ty) -> Ty {
         self.ty(TypeDef::Array(n, of))
     }
+    pub fn vector(&mut self, n: u32, of: Ty) -> Ty {
+        self.ty(TypeDef::Vector(n, of))
+    }
     pub fn named_struct(&mut self, name: &str, fields: Vec<Ty>) -> Ty {
         self.ty(TypeDef::Struct(Some(name.into()), fields))
     }
@@ -426,6 +480,29 @@ impl Module {
             })
             .collect();
         self.constant(ty, Const::Aggregate(ids))
+    }
+
+    /// Rewrite pixel signature IDs before metadata and PSV0 are emitted.
+    /// Keep the original row, column and vertex operands of each read.
+    pub(super) fn remap_pixel_inputs(&mut self, map: &[(u32, u8)]) -> Option<()> {
+        for i in 0..self.insts.len() {
+            let Op::Call(f, args) = &self.insts[i].op else { continue };
+            let name = &self.funcs[*f as usize].name;
+            if !name.starts_with("dx.op.loadInput.") && !name.starts_with("dx.op.attributeAtVertex.") {
+                continue;
+            }
+            let old = usize::try_from(self.int_value(*args.get(1)?)?).ok()?;
+            let col = u8::try_from(self.int_value(*args.get(3)?)?).ok()?;
+            let &(id, width) = map.get(old)?;
+            if col >= width {
+                return None;
+            }
+            let value = self.i32(id);
+            if let Op::Call(_, args) = &mut self.insts[i].op {
+                args[1] = value;
+            }
+        }
+        Some(())
     }
 
     /// The value of an integer constant; `None` for anything else.
@@ -486,10 +563,424 @@ impl Module {
         self.strict_outputs = ids;
     }
 
+    /// `select` is the select of an exact legacy product whose factors pass
+    /// the host-multiply test, made exact only for a float class check
+    /// elsewhere in the program: [`Module::optimise`] takes the plain product
+    /// for it where no class check (or strict output) reads it.
+    pub fn note_class_product(&mut self, select: V) {
+        if let V::Inst(i) = select {
+            self.class_products.push(i);
+        }
+    }
+
+    /// `v` is tested by a float class check of the program.
+    pub fn note_class_input(&mut self, v: V) {
+        self.class_inputs.push(v);
+    }
+
+    /// Marks in `cone` every instruction `seeds` are computed from, through
+    /// joins, and through the program's stores once a load is among them
+    /// (as [`Self::strict_fp_insts`] follows its seeds).
+    pub(super) fn backward_cone(&self, seeds: &[V], cone: &mut [bool]) {
+        let mut work: Vec<u32> = Vec::new();
+        let mark = |v: V, cone: &mut [bool], work: &mut Vec<u32>| {
+            if let V::Inst(idx) = v
+                && !cone[idx as usize]
+            {
+                cone[idx as usize] = true;
+                work.push(idx);
+            }
+        };
+        for &v in seeds {
+            mark(v, cone, &mut work);
+        }
+        let mut seeded_stores = false;
+        while let Some(i) = work.pop() {
+            if matches!(self.insts[i as usize].op, Op::Load(..)) && !seeded_stores {
+                seeded_stores = true;
+                for blk in &self.blocks {
+                    for &s in &blk.body {
+                        if let Op::Store(_, val) = self.insts[s as usize].op {
+                            mark(val, cone, &mut work);
+                        }
+                    }
+                }
+            }
+            for_each_operand(&self.insts[i as usize].op, |v| {
+                mark(v, cone, &mut work);
+            });
+        }
+    }
+
     /// Enables safe non-strict `fmul + fadd -> FMad` contraction in
     /// [`Module::optimise`] (always skipping [`Self::strict_fp_insts`]).
     pub fn set_allow_fmad_contract(&mut self, on: bool) {
         self.allow_fmad_contract = on;
+    }
+
+    pub fn set_pixel_stage(&mut self) {
+        self.pixel_stage = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_abi_wide(&mut self, on: bool) {
+        self.abi_wide = Some(on);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_gfx_reg(&mut self, on: bool) {
+        self.gfx_reg = Some(on);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_wave_uniform(&mut self, on: bool, nvidia: bool) {
+        self.wave_uniform = Some((on, nvidia));
+    }
+
+    /// Proves `v >= 0.0` (possibly `+Inf`, never negative and never `NaN`).
+    pub(crate) fn is_nonneg_not_nan(&self, v: V, depth: u32) -> bool {
+        if let Some(x) = self.f32_value(v) {
+            return x.is_finite() && x >= 0.0;
+        }
+        let V::Inst(idx) = v else { return false };
+        let Some(next) = depth.checked_sub(1) else { return false };
+        let inst = &self.insts[idx as usize];
+        match &inst.op {
+            Op::Cast(Cast::UiToFp, _) => true,
+            Op::Bin(Bin::Mul, a, b) if matches!(self.types[inst.ty.0 as usize], TypeDef::Float) => {
+                (*a == *b && !self.may_be_non_finite(*a, next))
+                    || (self.is_nonneg_not_nan(*a, next) && self.is_nonneg_not_nan(*b, next))
+            }
+            Op::Bin(Bin::Add, a, b) if matches!(self.types[inst.ty.0 as usize], TypeDef::Float) => {
+                self.is_nonneg_not_nan(*a, next) && self.is_nonneg_not_nan(*b, next)
+            }
+            Op::Select(_, t, f) => self.is_nonneg_not_nan(*t, next) && self.is_nonneg_not_nan(*f, next),
+            Op::Call(f, args) => {
+                let name = self.funcs[*f as usize].name.as_str();
+                match (name, args.first().and_then(|&op| self.int_value(op))) {
+                    ("dx.op.unary.f32", Some(7)) => true,
+                    ("dx.op.unary.f32", Some(6 | 21 | 22)) => {
+                        args.get(1).is_some_and(|&a| !self.may_be_non_finite(a, next))
+                    }
+                    ("dx.op.unary.f32", Some(24 | 25)) => {
+                        args.get(1).is_some_and(|&a| self.is_nonneg_not_nan(a, next))
+                    }
+                    ("dx.op.binary.f32", Some(35)) => {
+                        args.get(1).is_some_and(|&a| self.is_nonneg_not_nan(a, next))
+                            || args.get(2).is_some_and(|&b| self.is_nonneg_not_nan(b, next))
+                    }
+                    ("dx.op.tertiary.f32", Some(46)) => {
+                        if let [_, a, b, c] = args.as_slice() {
+                            let prod_nonneg = (*a == *b && !self.may_be_non_finite(*a, next))
+                                || (self.is_nonneg_not_nan(*a, next)
+                                    && self.is_nonneg_not_nan(*b, next));
+                            prod_nonneg && self.is_nonneg_not_nan(*c, next)
+                        } else {
+                            false
+                        }
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// Proves `v <= 0.0` (possibly `-Inf`, never positive and never `NaN`).
+    pub(crate) fn is_nonpos_not_nan(&self, v: V, depth: u32) -> bool {
+        if let Some(x) = self.f32_value(v) {
+            return x.is_finite() && x <= 0.0;
+        }
+        let V::Inst(idx) = v else { return false };
+        let Some(next) = depth.checked_sub(1) else { return false };
+        let inst = &self.insts[idx as usize];
+        match &inst.op {
+            Op::Bin(Bin::Sub, a, b)
+                if matches!(self.types[inst.ty.0 as usize], TypeDef::Float)
+                    && self.f32_value(*a) == Some(0.0) =>
+            {
+                self.is_nonneg_not_nan(*b, next)
+            }
+            Op::Bin(Bin::Mul, a, b) if matches!(self.types[inst.ty.0 as usize], TypeDef::Float) => {
+                (self.f32_value(*a).is_some_and(|k| k.is_finite() && k <= 0.0)
+                    && self.is_nonneg_not_nan(*b, next))
+                    || (self.f32_value(*b).is_some_and(|k| k.is_finite() && k <= 0.0)
+                        && self.is_nonneg_not_nan(*a, next))
+            }
+            Op::Select(_, t, f) => self.is_nonpos_not_nan(*t, next) && self.is_nonpos_not_nan(*f, next),
+            Op::Call(f, args)
+                if self.funcs[*f as usize].name == "dx.op.binary.f32"
+                    && args.first().and_then(|&op| self.int_value(op)) == Some(36) =>
+            {
+                args.get(1).is_some_and(|&a| self.is_nonpos_not_nan(a, next))
+                    || args.get(2).is_some_and(|&b| self.is_nonpos_not_nan(b, next))
+            }
+            _ => false,
+        }
+    }
+
+    /// Conservative guaranteed-finite interval `[lo, hi]` (`lo <= hi`, no NaN,
+    /// no ±Inf) for f32 SSA value `v`.
+    pub(crate) fn float_bounds(&self, v: V, depth: u32) -> Option<(f32, f32)> {
+        if let Some(x) = self.f32_value(v) {
+            return x.is_finite().then_some((x, x));
+        }
+        let V::Inst(idx) = v else { return None };
+        let next = depth.checked_sub(1)?;
+        let inst = &self.insts[idx as usize];
+        let mul_iv = |l1: f32, h1: f32, l2: f32, h2: f32| -> Option<(f32, f32)> {
+            let p = [l1 * l2, l1 * h2, h1 * l2, h1 * h2];
+            if !p.iter().all(|x| x.is_finite()) {
+                return None;
+            }
+            let lo = p.iter().copied().fold(f32::INFINITY, f32::min);
+            let hi = p.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            (lo.is_finite() && hi.is_finite() && lo <= hi).then_some((lo, hi))
+        };
+        let sq_iv = |l: f32, h: f32| -> Option<(f32, f32)> {
+            let a = l * l;
+            let b = h * h;
+            if !a.is_finite() || !b.is_finite() {
+                return None;
+            }
+            let lo = if l <= 0.0 && h >= 0.0 { 0.0 } else { a.min(b) };
+            Some((lo, a.max(b)))
+        };
+        match &inst.op {
+            Op::Bin(Bin::Add, a, b) if matches!(self.types[inst.ty.0 as usize], TypeDef::Float) => {
+                let (l1, h1) = self.float_bounds(*a, next)?;
+                let (l2, h2) = self.float_bounds(*b, next)?;
+                let (lo, hi) = (l1 + l2, h1 + h2);
+                (lo.is_finite() && hi.is_finite()).then_some((lo, hi))
+            }
+            Op::Bin(Bin::Sub, a, b) if matches!(self.types[inst.ty.0 as usize], TypeDef::Float) => {
+                let (l1, h1) = self.float_bounds(*a, next)?;
+                let (l2, h2) = self.float_bounds(*b, next)?;
+                let (lo, hi) = (l1 - h2, h1 - l2);
+                (lo.is_finite() && hi.is_finite()).then_some((lo, hi))
+            }
+            Op::Bin(Bin::Mul, a, b) if matches!(self.types[inst.ty.0 as usize], TypeDef::Float) => {
+                if a == b {
+                    let (l, h) = self.float_bounds(*a, next)?;
+                    sq_iv(l, h)
+                } else {
+                    let (l1, h1) = self.float_bounds(*a, next)?;
+                    let (l2, h2) = self.float_bounds(*b, next)?;
+                    mul_iv(l1, h1, l2, h2)
+                }
+            }
+            Op::Cast(Cast::UiToFp, x) if matches!(self.types[inst.ty.0 as usize], TypeDef::Float) => {
+                let TypeDef::Int(bits) = self.types[self.type_of(*x).0 as usize] else {
+                    return None;
+                };
+                let hi = if bits >= 32 { 4_294_967_296.0f32 } else { ((1u64 << bits) - 1) as f32 };
+                let lo = if let V::Inst(xi) = *x
+                    && let Op::Bin(Bin::Or, oa, ob) = self.insts[xi as usize].op
+                    && (self.int_k(oa).is_some_and(|(_, k)| k != 0)
+                        || self.int_k(ob).is_some_and(|(_, k)| k != 0))
+                {
+                    1.0f32
+                } else {
+                    0.0f32
+                };
+                Some((lo, hi))
+            }
+            Op::Cast(Cast::SiToFp, x) if matches!(self.types[inst.ty.0 as usize], TypeDef::Float) => {
+                let TypeDef::Int(bits) = self.types[self.type_of(*x).0 as usize] else {
+                    return None;
+                };
+                let hi = if bits >= 32 { 2_147_483_648.0f32 } else { (1u64 << (bits - 1)) as f32 };
+                Some((-hi, hi))
+            }
+            Op::Select(_, t, f) if matches!(self.types[inst.ty.0 as usize], TypeDef::Float) => {
+                let (l1, h1) = self.float_bounds(*t, next)?;
+                let (l2, h2) = self.float_bounds(*f, next)?;
+                Some((l1.min(l2), h1.max(h2)))
+            }
+            Op::Phi(arms)
+                if matches!(self.types[inst.ty.0 as usize], TypeDef::Float)
+                    && !arms.is_empty()
+                    && arms.len() <= 4 =>
+            {
+                let mut lo = f32::INFINITY;
+                let mut hi = f32::NEG_INFINITY;
+                for &(a, _) in arms {
+                    let (al, ah) = self.float_bounds(a, next)?;
+                    lo = lo.min(al);
+                    hi = hi.max(ah);
+                }
+                (lo.is_finite() && hi.is_finite() && lo <= hi).then_some((lo, hi))
+            }
+            Op::Call(f, args) => {
+                let name = self.funcs[*f as usize].name.as_str();
+                match (name, args.first().and_then(|&op| self.int_value(op))) {
+                    ("dx.op.unary.f32", Some(7)) => Some((0.0, 1.0)),
+                    ("dx.op.unary.f32", Some(6)) => {
+                        let (l, h) = self.float_bounds(*args.get(1)?, next)?;
+                        let lo = if l <= 0.0 && h >= 0.0 { 0.0 } else { l.abs().min(h.abs()) };
+                        Some((lo, l.abs().max(h.abs())))
+                    }
+                    ("dx.op.unary.f32", Some(12 | 13)) => {
+                        let _ = self.float_bounds(*args.get(1)?, next)?;
+                        Some((-1.0, 1.0))
+                    }
+                    ("dx.op.unary.f32", Some(21)) => {
+                        let (l, h) = self.float_bounds(*args.get(1)?, next)?;
+                        if h <= 120.0 {
+                            let lo = if l < -150.0 { 0.0 } else { l.exp2() };
+                            let hi = h.exp2();
+                            (lo.is_finite() && hi.is_finite()).then_some((lo, hi))
+                        } else {
+                            None
+                        }
+                    }
+                    ("dx.op.unary.f32", Some(24)) => {
+                        let (l, h) = self.float_bounds(*args.get(1)?, next)?;
+                        (l >= 0.0).then(|| (l.sqrt(), h.sqrt()))
+                    }
+                    ("dx.op.binary.f32", Some(35)) => {
+                        let (l1, h1) = self.float_bounds(*args.get(1)?, next)?;
+                        let (l2, h2) = self.float_bounds(*args.get(2)?, next)?;
+                        Some((l1.max(l2), h1.max(h2)))
+                    }
+                    ("dx.op.binary.f32", Some(36)) => {
+                        let (l1, h1) = self.float_bounds(*args.get(1)?, next)?;
+                        let (l2, h2) = self.float_bounds(*args.get(2)?, next)?;
+                        Some((l1.min(l2), h1.min(h2)))
+                    }
+                    ("dx.op.tertiary.f32", Some(46)) => {
+                        let [_, a, b, c] = args.as_slice() else { return None };
+                        let (pl, ph) = if a == b {
+                            let (l, h) = self.float_bounds(*a, next)?;
+                            sq_iv(l, h)?
+                        } else {
+                            let (l1, h1) = self.float_bounds(*a, next)?;
+                            let (l2, h2) = self.float_bounds(*b, next)?;
+                            mul_iv(l1, h1, l2, h2)?
+                        };
+                        let (cl, ch) = self.float_bounds(*c, next)?;
+                        let (lo, hi) = (pl + cl, ph + ch);
+                        (lo.is_finite() && hi.is_finite()).then_some((lo, hi))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Proves float `v` is strictly positive (`>= eps > 0.0`,
+    /// never `0.0`, negative, or `NaN`) for every possible input.
+    pub(crate) fn min_positive_bound(&self, v: V, depth: u32) -> Option<f32> {
+        if let Some(x) = self.f32_value(v) {
+            return (x.is_finite() && x > 0.0).then_some(x);
+        }
+        let V::Inst(idx) = v else { return None };
+        let next = depth.checked_sub(1)?;
+        let inst = &self.insts[idx as usize];
+        match &inst.op {
+            Op::Bin(Bin::Add, a, b) if matches!(self.types[inst.ty.0 as usize], TypeDef::Float) => {
+                if let Some(e) = self.min_positive_bound(*a, next)
+                    && self.is_nonneg_not_nan(*b, next)
+                {
+                    return Some(e);
+                }
+                if let Some(e) = self.min_positive_bound(*b, next)
+                    && self.is_nonneg_not_nan(*a, next)
+                {
+                    return Some(e);
+                }
+            }
+            Op::Select(_, t, f) => {
+                if let (Some(a), Some(b)) = (self.min_positive_bound(*t, next), self.min_positive_bound(*f, next)) {
+                    return Some(a.min(b));
+                }
+            }
+            Op::Phi(arms) if !arms.is_empty() && arms.len() <= 4 => {
+                let mut best = f32::INFINITY;
+                let mut ok = true;
+                for &(a, _) in arms {
+                    if let Some(e) = self.min_positive_bound(a, next) {
+                        best = best.min(e);
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                if ok && best.is_finite() && best > 0.0 {
+                    return Some(best);
+                }
+            }
+            Op::Call(f, args) => {
+                let name = self.funcs[*f as usize].name.as_str();
+                match (name, args.first().and_then(|&op| self.int_value(op))) {
+                    ("dx.op.binary.f32", Some(35)) => {
+                        let a = args.get(1).and_then(|&x| self.min_positive_bound(x, next));
+                        let b = args.get(2).and_then(|&x| self.min_positive_bound(x, next));
+                        match (a, b) {
+                            (Some(x), Some(y)) => return Some(x.max(y)),
+                            (Some(x), None) | (None, Some(x)) => return Some(x),
+                            (None, None) => {}
+                        }
+                    }
+                    ("dx.op.tertiary.f32", Some(46)) => {
+                        if let [_, a, b, c] = args.as_slice()
+                            && let Some(e) = self.min_positive_bound(*c, next)
+                        {
+                            let prod_nonneg = (*a == *b && !self.may_be_non_finite(*a, next))
+                                || (self.is_nonneg_not_nan(*a, next)
+                                    && self.is_nonneg_not_nan(*b, next));
+                            if prod_nonneg {
+                                return Some(e);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        self.float_bounds(v, depth).and_then(|(lo, _)| (lo > 0.0).then_some(lo))
+    }
+
+    /// Proves float `v` can never be `±0.0` (so `fcmp oeq v, 0.0` is always false).
+    pub(crate) fn is_provably_nonzero_float(&self, v: V, depth: u32) -> bool {
+        if let Some(x) = self.f32_value(v) {
+            return x.is_finite() && x != 0.0;
+        }
+        if self.min_positive_bound(v, depth).is_some() {
+            return true;
+        }
+        if self.float_bounds(v, depth).is_some_and(|(lo, hi)| lo > 0.0 || hi < 0.0) {
+            return true;
+        }
+        let V::Inst(idx) = v else { return false };
+        let Some(next) = depth.checked_sub(1) else { return false };
+        let inst = &self.insts[idx as usize];
+        match &inst.op {
+            Op::Select(_, t, f) => {
+                self.is_provably_nonzero_float(*t, next) && self.is_provably_nonzero_float(*f, next)
+            }
+            Op::Bin(Bin::Sub, a, b)
+                if matches!(self.types[inst.ty.0 as usize], TypeDef::Float)
+                    && self.f32_value(*a) == Some(0.0) =>
+            {
+                self.is_provably_nonzero_float(*b, next)
+            }
+            Op::Call(f, args)
+                if self.funcs[*f as usize].name == "dx.op.binary.f32"
+                    && args.first().and_then(|&op| self.int_value(op)) == Some(36) =>
+            {
+                args.get(1)
+                    .and_then(|&a| self.f32_value(a))
+                    .is_some_and(|k| k.is_finite() && k < 0.0)
+                    || args
+                        .get(2)
+                        .and_then(|&b| self.f32_value(b))
+                        .is_some_and(|k| k.is_finite() && k < 0.0)
+            }
+            _ => false,
+        }
     }
 
     /// Whether `v` may hold a non-finite float (`±Inf` or `NaN`) from a direct
@@ -502,15 +993,47 @@ impl Module {
             V::Inst(idx) => {
                 let inst = &self.insts[idx as usize];
                 match &inst.op {
-                    Op::Bin(Bin::SDiv, _, _) => {
-                        matches!(self.types[inst.ty.0 as usize], TypeDef::Float)
+                    Op::Bin(Bin::SDiv, a, b) => {
+                        if !matches!(self.types[inst.ty.0 as usize], TypeDef::Float) {
+                            return false;
+                        }
+                        !(depth > 0
+                            && !self.may_be_non_finite(*a, depth - 1)
+                            && (self.min_positive_bound(*b, depth - 1).is_some()
+                                || self
+                                    .float_bounds(*b, depth - 1)
+                                    .is_some_and(|(_, hi)| hi < 0.0)))
                     }
                     Op::Call(f, args) => {
                         let name = self.funcs[*f as usize].name.as_str();
                         if name == "dx.op.unary.f32" {
                             match args.first().and_then(|&op| self.int_value(op)) {
-                                // 21 = Exp, 23 = Log, 25 = Rsqrt
-                                Some(21 | 23 | 25) => true,
+                                // 21 = Exp: exp2(<= 120.0) is always finite (even for -Inf).
+                                Some(21) => {
+                                    !(depth > 0
+                                        && args.get(1).is_some_and(|&a| {
+                                            self.is_nonpos_not_nan(a, depth - 1)
+                                                || self
+                                                    .float_bounds(a, depth - 1)
+                                                    .is_some_and(|(_, hi)| hi <= 120.0)
+                                        }))
+                                }
+                                // 23 = Log: log2(>= eps > 0) of a finite value is strictly finite.
+                                Some(23) => {
+                                    !(depth > 0
+                                        && args.get(1).is_some_and(|&a| {
+                                            !self.may_be_non_finite(a, depth - 1)
+                                                && self.min_positive_bound(a, depth - 1).is_some()
+                                        }))
+                                }
+                                // 25 = Rsqrt: rsqrt(>= eps > 0) is always finite.
+                                Some(25) => {
+                                    !(depth > 0
+                                        && args
+                                            .get(1)
+                                            .and_then(|&a| self.min_positive_bound(a, depth - 1))
+                                            .is_some())
+                                }
                                 // 6 = FAbs
                                 Some(6) if depth > 0 => {
                                     args.get(1).is_some_and(|&a| self.may_be_non_finite(a, depth - 1))
@@ -545,8 +1068,35 @@ impl Module {
         }
     }
 
-    /// Instructions whose f32 binary ops must stay strictly IEEE-exact (no
-    /// LLVM `fast` flags and no `FMad` contraction):
+    /// Protect both the strict dataflow cone and local operations that can
+    /// produce or consume non-finite values from `fast` and `FMad` contraction.
+    pub(super) fn strict_fp_insts(&self) -> Vec<bool> {
+        // Cone split adapted from Arkenoz's vodka PR #1141 (1dad346e).
+        // The walk uses the strict bit as its visited marker. Setting it for
+        // local guards first would stop the walk before their operands.
+        let mut strict = self.strict_fp_cone();
+        // Even outside the cone, keep expected infinities such as 1.0 / 0.0
+        // in ShallowWaterSim and log2(0.0) * 0.25 in PS_FoamIntensity.
+        for blk in &self.blocks {
+            for &i in &blk.body {
+                let inst = &self.insts[i as usize];
+                if strict[i as usize] || !matches!(self.types[inst.ty.0 as usize], TypeDef::Float)
+                {
+                    continue;
+                }
+                strict[i as usize] = match &inst.op {
+                    Op::Bin(Bin::SDiv, _, _) => true,
+                    Op::Bin(Bin::Add | Bin::Sub | Bin::Mul, a, b) => {
+                        self.may_be_non_finite(*a, 2) || self.may_be_non_finite(*b, 2)
+                    }
+                    _ => false,
+                };
+            }
+        }
+        strict
+    }
+
+    /// Instructions contributing to outputs and checks that require strict math:
     /// - The full backward dataflow cone of every `storeOutput` /
     ///   `storeVertexOutput` targeting `self.strict_outputs` (`SV_Position`,
     ///   `SV_Depth*`, `SV_ClipDistance`, `SV_CullDistance`), including through
@@ -554,52 +1104,25 @@ impl Module {
     /// - The full backward dataflow cone of `dx.op.isSpecialFloat.*` and
     ///   `fcmp ord` / `uno` so `nnan`/`ninf` never eliminates NaN/Inf checks
     ///   in iterative simulations (`ShallowWaterSim`, `PS_InteractionFoam`).
-    /// - Float `fdiv` (`v_rcp_f32`) and float binary ops directly consuming a
-    ///   potentially non-finite operand (`fdiv`, `log2`, `rsqrt`, `exp2`) so
-    ///   expected `±Inf` values (e.g. `log2(0.0) * 0.25 -> exp2(-Inf) = 0.0`
-    ///   in `PS_FoamIntensity`, or `1.0 / 0.0` in `ShallowWaterSim`) are never
-    ///   poisoned by LLVM `ninf`/`nnan`.
-    /// Split strict-FP masks:
-    /// - `exact`: backward cone of `SV_Position`/`SV_Depth*`/clip/cull, `ord`/`uno`,
-    ///   and `isSpecialFloat` — must stay 100% IEEE-exact (no fast-math flags, no `FMad`).
-    /// - `preserve_nonfinite`: `exact` plus float `SDiv` and `Add`/`Sub`/`Mul`
-    ///   within 2 ops of a possible `±Inf`/`NaN` producer — must NOT receive
-    ///   `nnan`/`ninf` (`0x1f`) so `0 * Inf` / `1.0 / 0.0` are never poisoned,
-    ///   while `1.0 / x` may still receive `arcp` (`0x10`) for 1-cycle `MUFU.RCP`
-    ///   and `Add`/`Sub`/`Mul` may still contract to `dx.op.tertiary.f32(FMad)`.
-    pub(super) fn strict_fp_masks(&self) -> (Vec<bool>, Vec<bool>) {
-        let mut exact = vec![false; self.insts.len()];
-        let mut preserve_nonfinite = vec![false; self.insts.len()];
+    fn strict_fp_cone(&self) -> Vec<bool> {
+        let mut strict = vec![false; self.insts.len()];
         let mut work: Vec<u32> = Vec::new();
-        let mark = |v: V, exact: &mut [bool], work: &mut Vec<u32>| {
+        let mark = |v: V, strict: &mut [bool], work: &mut Vec<u32>| {
             if let V::Inst(idx) = v
-                && !exact[idx as usize]
+                && !strict[idx as usize]
             {
-                exact[idx as usize] = true;
+                strict[idx as usize] = true;
                 work.push(idx);
             }
         };
         let mut has_stores = false;
         for blk in &self.blocks {
             for &i in &blk.body {
-                let inst = &self.insts[i as usize];
-                match &inst.op {
+                match &self.insts[i as usize].op {
                     Op::Store(..) => has_stores = true,
-                    Op::Bin(Bin::SDiv, _, _)
-                        if matches!(self.types[inst.ty.0 as usize], TypeDef::Float) =>
-                    {
-                        preserve_nonfinite[i as usize] = true;
-                    }
-                    Op::Bin(Bin::Add | Bin::Sub | Bin::Mul, a, b)
-                        if matches!(self.types[inst.ty.0 as usize], TypeDef::Float)
-                            && (self.may_be_non_finite(*a, 2)
-                                || self.may_be_non_finite(*b, 2)) =>
-                    {
-                        preserve_nonfinite[i as usize] = true;
-                    }
                     Op::Cmp(p, a, b) if matches!(*p, pred::ORD | pred::UNO) => {
-                        mark(*a, &mut exact, &mut work);
-                        mark(*b, &mut exact, &mut work);
+                        mark(*a, &mut strict, &mut work);
+                        mark(*b, &mut strict, &mut work);
                     }
                     Op::Call(f, args) => {
                         let name = self.funcs[*f as usize].name.as_str();
@@ -613,11 +1136,11 @@ impl Module {
                                 .is_some_and(|id| self.strict_outputs.contains(&id))
                             && let Some(&val) = args.get(4)
                         {
-                            mark(val, &mut exact, &mut work);
+                            mark(val, &mut strict, &mut work);
                         } else if name.starts_with("dx.op.isSpecialFloat.")
                             && let Some(&val) = args.get(1)
                         {
-                            mark(val, &mut exact, &mut work);
+                            mark(val, &mut strict, &mut work);
                         }
                     }
                     _ => {}
@@ -631,495 +1154,16 @@ impl Module {
                 for blk in &self.blocks {
                     for &s in &blk.body {
                         if let Op::Store(_, val) = self.insts[s as usize].op {
-                            mark(val, &mut exact, &mut work);
+                            mark(val, &mut strict, &mut work);
                         }
                     }
                 }
             }
             for_each_operand(&self.insts[i as usize].op, |v| {
-                mark(v, &mut exact, &mut work);
+                mark(v, &mut strict, &mut work);
             });
         }
-        for (p, &e) in preserve_nonfinite.iter_mut().zip(&exact) {
-            *p |= e;
-        }
-        (exact, preserve_nonfinite)
-    }
-
-    pub(super) fn strict_fp_insts(&self) -> Vec<bool> {
-        self.strict_fp_masks().0
-    }
-
-    /// Computes exact per-input-scalar output dependency bitmasks for
-    /// `dx.viewIdState` and `PSV0`'s `InputToOutputTable`.
-    ///
-    /// Returns a `Vec<u128>` of length `ni` (allocated input scalar count),
-    /// where bit `out_idx` (`0..no`) of `result[in_idx]` is set iff output
-    /// scalar `out_idx` depends on input scalar `in_idx` via SSA dataflow,
-    /// control dependence, or writable memory / LDS round-trips.
-    pub(crate) fn view_id_deps(
-        &self,
-        inputs: &[super::container::SigElement],
-        outputs: &[super::container::SigElement],
-        ni: u32,
-        no: u32,
-    ) -> Vec<u128> {
-        if ni == 0 {
-            return Vec::new();
-        }
-        if no == 0 {
-            return vec![0; ni as usize];
-        }
-        let n = self.blocks.len();
-        if ni > 128 || no > 128 || n == 0 {
-            let full_out = if no >= 128 {
-                u128::MAX
-            } else {
-                (1u128 << no) - 1
-            };
-            return vec![full_out; ni as usize];
-        }
-        let all_inputs = if ni == 128 {
-            u128::MAX
-        } else {
-            (1u128 << ni) - 1
-        };
-
-        // 1. Reachable blocks in forward RPO from entry (block 0).
-        let mut reachable = vec![false; n];
-        let mut post = Vec::with_capacity(n);
-        let mut stack = vec![(0usize, 0usize)];
-        reachable[0] = true;
-        while let Some(top) = stack.last_mut() {
-            let (b, k) = *top;
-            top.1 += 1;
-            match successors(self.blocks[b].term).get(k) {
-                Some(&s) if !reachable[s] => {
-                    reachable[s] = true;
-                    stack.push((s, 0));
-                }
-                Some(_) => {}
-                None => {
-                    post.push(b);
-                    stack.pop();
-                }
-            }
-        }
-        post.reverse();
-        let rpo = post;
-
-        // 2. Post-dominator tree rooted at virtual `exit = n`, and direct
-        //    control-dependence lists `ctrl_deps[b]`.
-        let exit = n;
-        let mut rev_succs = vec![Vec::<usize>::new(); n + 1];
-        for &b in &rpo {
-            match self.blocks[b].term {
-                Some(Term::Br(t)) => rev_succs[t].push(b),
-                Some(Term::CondBr(_, t, f)) => {
-                    rev_succs[t].push(b);
-                    if f != t {
-                        rev_succs[f].push(b);
-                    }
-                }
-                Some(Term::Ret) | None => rev_succs[exit].push(b),
-            }
-        }
-        // Reverse-CFG RPO from `exit`; attach any reachable block inside a loop
-        // without a path to `Ret` as an auxiliary exit root so every reachable
-        // block participates in post-dominance.
-        let rev_rpo;
-        loop {
-            let mut seen = vec![false; n + 1];
-            let mut rpost = Vec::with_capacity(rpo.len() + 1);
-            let mut rstack = vec![(exit, 0usize)];
-            seen[exit] = true;
-            while let Some(top) = rstack.last_mut() {
-                let (u, k) = *top;
-                top.1 += 1;
-                match rev_succs[u].get(k) {
-                    Some(&s) if !seen[s] => {
-                        seen[s] = true;
-                        rstack.push((s, 0));
-                    }
-                    Some(_) => {}
-                    None => {
-                        rpost.push(u);
-                        rstack.pop();
-                    }
-                }
-            }
-            if let Some(&orphan) = rpo.iter().rev().find(|&&b| !seen[b]) {
-                rev_succs[exit].push(orphan);
-                continue;
-            }
-            rpost.reverse();
-            rev_rpo = rpost;
-            break;
-        }
-        let mut rev_order = vec![usize::MAX; n + 1];
-        for (i, &u) in rev_rpo.iter().enumerate() {
-            rev_order[u] = i;
-        }
-        let mut rev_preds = vec![Vec::<usize>::new(); n + 1];
-        for &u in &rev_rpo {
-            for &s in &rev_succs[u] {
-                rev_preds[s].push(u);
-            }
-        }
-        let mut ipdom = vec![usize::MAX; n + 1];
-        ipdom[exit] = exit;
-        let mut pdom_changed = true;
-        while pdom_changed {
-            pdom_changed = false;
-            for &u in rev_rpo.iter().skip(1) {
-                let mut new = usize::MAX;
-                for &p in &rev_preds[u] {
-                    if ipdom[p] == usize::MAX {
-                        continue;
-                    }
-                    new = if new == usize::MAX {
-                        p
-                    } else {
-                        let (mut x, mut y) = (p, new);
-                        while x != y {
-                            while rev_order[x] > rev_order[y] {
-                                x = ipdom[x];
-                            }
-                            while rev_order[y] > rev_order[x] {
-                                y = ipdom[y];
-                            }
-                        }
-                        x
-                    };
-                }
-                if new != ipdom[u] {
-                    ipdom[u] = new;
-                    pdom_changed = true;
-                }
-            }
-        }
-
-        // Direct control dependence (Ferrante-Ottenstein-Warren).
-        let mut ctrl_deps = vec![Vec::<usize>::new(); n];
-        for &x in &rpo {
-            if let Some(Term::CondBr(_, t, f)) = self.blocks[x].term
-                && t != f
-            {
-                let stop = ipdom[x];
-                for s in [t, f] {
-                    let mut cur = s;
-                    while cur != exit && cur != stop && cur != usize::MAX {
-                        if !ctrl_deps[cur].contains(&x) {
-                            ctrl_deps[cur].push(x);
-                        }
-                        let next = ipdom[cur];
-                        if next == cur {
-                            break;
-                        }
-                        cur = next;
-                    }
-                }
-            }
-        }
-
-        let is_const_global_ptr = |mut v: V| -> bool {
-            let mut hops = 0u8;
-            while hops < 16 {
-                hops += 1;
-                match v {
-                    V::Global(g) => return self.globals[g as usize].init.is_some(),
-                    V::Inst(idx) => match self.insts[idx as usize].op {
-                        Op::Gep(_, base, _) => v = base,
-                        Op::Cast(Cast::Bitcast, inner) => v = inner,
-                        _ => return false,
-                    },
-                    _ => return false,
-                }
-            }
-            false
-        };
-
-        let dx_op_code = |f: u32, args: &[V]| -> Option<i64> {
-            if self.funcs[f as usize].name.starts_with("dx.op.") {
-                args.first().and_then(|&op| self.int_value(op))
-            } else {
-                None
-            }
-        };
-
-        let input_read_mask = |args: &[V]| -> u128 {
-            let Some(&sig_v) = args.get(1) else {
-                return all_inputs;
-            };
-            let Some(sig_id) = self
-                .int_value(sig_v)
-                .and_then(|x| usize::try_from(x).ok())
-            else {
-                return all_inputs;
-            };
-            let Some(el) = inputs.get(sig_id) else {
-                return all_inputs;
-            };
-            let Some(start_row) = el.row else {
-                return 0;
-            };
-            let Some(row_off) = args
-                .get(2)
-                .and_then(|&v| self.int_value(v))
-                .and_then(|x| u32::try_from(x).ok())
-            else {
-                // Dynamic row index: conservatively tag all input bits.
-                return all_inputs;
-            };
-            let Some(packed_row) = start_row.checked_add(row_off) else {
-                return all_inputs;
-            };
-            if let Some(col_off) = args
-                .get(3)
-                .and_then(|&v| self.int_value(v))
-                .and_then(|x| u32::try_from(x).ok())
-            {
-                let scalar = packed_row
-                    .saturating_mul(4)
-                    .saturating_add(u32::from(el.col))
-                    .saturating_add(col_off);
-                if scalar < ni {
-                    1u128 << scalar
-                } else {
-                    all_inputs
-                }
-            } else {
-                let mut m = 0u128;
-                for c in 0..u32::from(el.cols) {
-                    let scalar = packed_row
-                        .saturating_mul(4)
-                        .saturating_add(u32::from(el.col))
-                        .saturating_add(c);
-                    if scalar < ni {
-                        m |= 1u128 << scalar;
-                    }
-                }
-                if m != 0 { m } else { all_inputs }
-            }
-        };
-
-        // 3. Monotone fixed-point forward propagation over SSA values,
-        //    transitive control dependences, and writable memory / LDS taint.
-        let mut inst_mask = vec![0u128; self.insts.len()];
-        let mut block_ctrl_mask = vec![0u128; n];
-        let mut mem_taint = 0u128;
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for &b in &rpo {
-                let mut cm = block_ctrl_mask[b];
-                for &x in &ctrl_deps[b] {
-                    cm |= block_ctrl_mask[x];
-                    if let Some(Term::CondBr(V::Inst(ci), _, _)) = self.blocks[x].term {
-                        cm |= inst_mask[ci as usize];
-                    }
-                }
-                if cm != block_ctrl_mask[b] {
-                    block_ctrl_mask[b] = cm;
-                    changed = true;
-                }
-            }
-            for &b in &rpo {
-                let bctrl = block_ctrl_mask[b];
-                for &i in &self.blocks[b].phis {
-                    let mut m = inst_mask[i as usize];
-                    if let Op::Phi(arms) = &self.insts[i as usize].op {
-                        let mut first_val: Option<V> = None;
-                        let mut all_same = true;
-                        for &(val, pred) in arms {
-                            if !reachable[pred] {
-                                continue;
-                            }
-                            if let V::Inst(vi) = val {
-                                m |= inst_mask[vi as usize];
-                            }
-                            match first_val {
-                                None => first_val = Some(val),
-                                Some(fv) if fv != val => all_same = false,
-                                _ => {}
-                            }
-                        }
-                        if !all_same {
-                            for &(_, pred) in arms {
-                                if !reachable[pred] {
-                                    continue;
-                                }
-                                m |= block_ctrl_mask[pred];
-                                if let Some(Term::CondBr(V::Inst(ci), t, f)) =
-                                    self.blocks[pred].term
-                                    && t != f
-                                {
-                                    m |= inst_mask[ci as usize];
-                                }
-                            }
-                        }
-                    }
-                    if m != inst_mask[i as usize] {
-                        inst_mask[i as usize] = m;
-                        changed = true;
-                    }
-                }
-                for &i in &self.blocks[b].body {
-                    let inst = &self.insts[i as usize];
-                    let mut m = inst_mask[i as usize];
-                    for_each_operand(&inst.op, |v| {
-                        if let V::Inst(vi) = v {
-                            m |= inst_mask[vi as usize];
-                        }
-                    });
-                    match &inst.op {
-                        Op::Call(f, args) => match dx_op_code(*f, args) {
-                            // loadInput, evalSnapped, evalSampleIndex,
-                            // evalCentroid, attributeAtVertex
-                            Some(4 | 87 | 88 | 89 | 137) => m |= input_read_mask(args),
-                            // Wave & quad ops observe the active lane mask of
-                            // enclosing conditional branches.
-                            Some(110..=123 | 135..=136) => m |= bctrl,
-                            _ => {}
-                        },
-                        Op::Load(ptr) => {
-                            if !is_const_global_ptr(*ptr) {
-                                m |= mem_taint;
-                            }
-                        }
-                        Op::Store(_, _) => {
-                            let store_taint = m | bctrl;
-                            if (mem_taint | store_taint) != mem_taint {
-                                mem_taint |= store_taint;
-                                changed = true;
-                            }
-                        }
-                        Op::AtomicRmw(_, _, _) | Op::CmpXchg(_, _, _) => {
-                            let store_taint = m | bctrl;
-                            if (mem_taint | store_taint) != mem_taint {
-                                mem_taint |= store_taint;
-                                changed = true;
-                            }
-                            m |= mem_taint;
-                        }
-                        _ => {}
-                    }
-                    if m != inst_mask[i as usize] {
-                        inst_mask[i as usize] = m;
-                        changed = true;
-                    }
-                }
-            }
-        }
-
-        // 4. Collect output scalar dependencies at every `storeOutput`
-        //    (and conditional `emitStream` / `emitThenCutStream`).
-        let val_mask = |v: V| -> u128 {
-            match v {
-                V::Inst(vi) => inst_mask[vi as usize],
-                _ => 0,
-            }
-        };
-        let mut out_deps = vec![0u128; no as usize];
-        for &b in &rpo {
-            let bctrl = block_ctrl_mask[b];
-            for &i in &self.blocks[b].body {
-                if let Op::Call(f, args) = &self.insts[i as usize].op {
-                    match dx_op_code(*f, args) {
-                        // dx.op.storeOutput
-                        Some(5) => {
-                            let dep = args.get(4).map_or(0, |&v| val_mask(v))
-                                | args.get(2).map_or(0, |&v| val_mask(v))
-                                | args.get(3).map_or(0, |&v| val_mask(v))
-                                | bctrl;
-                            if dep == 0 {
-                                continue;
-                            }
-                            let sig_el = args
-                                .get(1)
-                                .and_then(|&v| self.int_value(v))
-                                .and_then(|x| usize::try_from(x).ok())
-                                .and_then(|id| outputs.get(id));
-                            let Some(el) = sig_el else {
-                                for d in &mut out_deps {
-                                    *d |= dep;
-                                }
-                                continue;
-                            };
-                            let Some(start_row) = el.row else {
-                                continue;
-                            };
-                            let row_off = args
-                                .get(2)
-                                .and_then(|&v| self.int_value(v))
-                                .and_then(|x| u32::try_from(x).ok());
-                            let Some(packed_row) =
-                                row_off.and_then(|r| start_row.checked_add(r))
-                            else {
-                                for d in &mut out_deps {
-                                    *d |= dep;
-                                }
-                                continue;
-                            };
-                            if let Some(col_off) = args
-                                .get(3)
-                                .and_then(|&v| self.int_value(v))
-                                .and_then(|x| u32::try_from(x).ok())
-                            {
-                                let out_idx = packed_row
-                                    .saturating_mul(4)
-                                    .saturating_add(u32::from(el.col))
-                                    .saturating_add(col_off);
-                                if out_idx < no {
-                                    out_deps[out_idx as usize] |= dep;
-                                } else {
-                                    for d in &mut out_deps {
-                                        *d |= dep;
-                                    }
-                                }
-                            } else {
-                                let mut any = false;
-                                for c in 0..u32::from(el.cols) {
-                                    let out_idx = packed_row
-                                        .saturating_mul(4)
-                                        .saturating_add(u32::from(el.col))
-                                        .saturating_add(c);
-                                    if out_idx < no {
-                                        out_deps[out_idx as usize] |= dep;
-                                        any = true;
-                                    }
-                                }
-                                if !any {
-                                    for d in &mut out_deps {
-                                        *d |= dep;
-                                    }
-                                }
-                            }
-                        }
-                        // dx.op.emitStream / dx.op.emitThenCutStream
-                        Some(97 | 99) if bctrl != 0 => {
-                            for d in &mut out_deps {
-                                *d |= bctrl;
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
-
-        // 5. Transpose output->input bitmasks into DXIL's input->output layout.
-        let mut in_to_out = vec![0u128; ni as usize];
-        for (out_idx, &in_mask) in out_deps.iter().enumerate() {
-            let mut rem = in_mask;
-            let out_bit = 1u128 << out_idx;
-            while rem != 0 {
-                let in_idx = rem.trailing_zeros() as usize;
-                in_to_out[in_idx] |= out_bit;
-                rem &= rem - 1;
-            }
-        }
-        in_to_out
+        strict
     }
 
     pub fn mark_whole_quad(&mut self, block: usize) {
@@ -1195,8 +1239,22 @@ impl Module {
             ptr,
             space,
             init: None,
+            private: false,
         });
         V::Global(self.globals.len() as u32 - 1)
+    }
+
+    /// A per-invocation variable (an internal, written global, `static` in
+    /// HLSL terms), first undefined.
+    pub fn private_global(&mut self, name: &str, ty: Ty) -> V {
+        let undef = self.undef(ty);
+        let V::Const(u) = undef else { unreachable!() };
+        let g = self.global(name, ty, 0);
+        if let V::Global(n) = g {
+            self.globals[n as usize].init = Some(u);
+            self.globals[n as usize].private = true;
+        }
+        g
     }
 
     /// An internal constant global initialised with the constant `init`.
@@ -1315,6 +1373,13 @@ impl Module {
     pub fn store(&mut self, block: usize, ptr: V, value: V) {
         let void = self.void();
         self.push(block, void, Op::Store(ptr, value));
+    }
+    pub fn store_id(&mut self, block: usize, ptr: V, value: V) -> u32 {
+        let void = self.void();
+        let V::Inst(id) = self.push(block, void, Op::Store(ptr, value)) else {
+            unreachable!()
+        };
+        id
     }
     pub fn atomic(&mut self, block: usize, op: Rmw, ptr: V, value: V) -> V {
         let ty = self.type_of(value);
@@ -1574,6 +1639,290 @@ impl Module {
         (rpo, preds, idom)
     }
 
+    /// Coalesces consecutive independent same-block Wave64 half-wave exchanges
+    /// into a single `dx.op.barrier(80, 9)` by placing each merged exchange into
+    /// a disjoint 2-dword pair slice (`+2`, `+4`, `+6`) of the anchor's ping-pong
+    /// bank and hoisting its independent pure/wave pre-barrier slice above the
+    /// anchor's barrier.
+    pub(crate) fn coalesce_exchanges(
+        &mut self,
+        max_pairs: u8,
+        sites: &[ExchangeSite],
+        bank_adds: &mut HashSet<u32>,
+        trailing_syncs: &mut HashSet<u32>,
+    ) {
+        if max_pairs < 2 || sites.len() < 2 {
+            return;
+        }
+        let mut by_block: HashMap<usize, Vec<ExchangeSite>> = HashMap::new();
+        for &site in sites {
+            by_block.entry(site.block).or_default().push(site);
+        }
+        let mut block_ids: Vec<usize> = by_block.keys().copied().collect();
+        block_ids.sort_unstable();
+        for b in block_ids {
+            let block_sites = &by_block[&b];
+            if block_sites.len() < 2 {
+                continue;
+            }
+            let mut anchor = block_sites[0];
+            let mut used_pairs = anchor.pairs;
+            for &cand in &block_sites[1..] {
+                if used_pairs.saturating_add(cand.pairs) > max_pairs {
+                    anchor = cand;
+                    used_pairs = cand.pairs;
+                    continue;
+                }
+                let body = &self.blocks[b].body;
+                let Some(sync_pos) = body.iter().position(|&id| id == anchor.raw_sync) else {
+                    anchor = cand;
+                    used_pairs = cand.pairs;
+                    continue;
+                };
+                let Some(cand_sync_pos) = body.iter().position(|&id| id == cand.raw_sync) else {
+                    anchor = cand;
+                    used_pairs = cand.pairs;
+                    continue;
+                };
+                if cand_sync_pos <= sync_pos {
+                    anchor = cand;
+                    used_pairs = cand.pairs;
+                    continue;
+                }
+                let post = &body[sync_pos + 1..cand_sync_pos];
+                let cand_stores = &cand.stores[..usize::from(cand.store_count)];
+                let mut blocked = false;
+                for &id in post {
+                    if trailing_syncs.contains(&id) || cand_stores.contains(&id) {
+                        continue;
+                    }
+                    match &self.insts[id as usize].op {
+                        Op::Store(..) | Op::AtomicRmw(..) | Op::CmpXchg(..) => {
+                            blocked = true;
+                            break;
+                        }
+                        Op::Call(f, _) => {
+                            if let Some(code) = self.dx_code(id) {
+                                let ok = matches!(
+                                    code,
+                                    1..=46
+                                        | 59
+                                        | 68
+                                        | 82..=102
+                                        | 111..=122
+                                        | 131
+                                        | 132
+                                        | 139
+                                        | 216..=218
+                                );
+                                if !ok {
+                                    blocked = true;
+                                    break;
+                                }
+                            } else if !matches!(self.funcs[*f as usize].attr, Some(Attr::ReadNone | Attr::ReadOnly)) {
+                                blocked = true;
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if blocked {
+                    anchor = cand;
+                    used_pairs = cand.pairs;
+                    continue;
+                }
+                let mut pos_in_post: HashMap<u32, usize> = HashMap::with_capacity(post.len());
+                for (i, &id) in post.iter().enumerate() {
+                    pos_in_post.insert(id, i);
+                }
+                let mut need = vec![false; post.len()];
+                let mut ok = true;
+                for &st in cand_stores {
+                    if let Some(&idx) = pos_in_post.get(&st) {
+                        need[idx] = true;
+                    } else {
+                        ok = false;
+                    }
+                }
+                if let Some(&idx) = pos_in_post.get(&cand.bank_add) {
+                    need[idx] = true;
+                } else {
+                    ok = false;
+                }
+                if ok {
+                    for i in (0..post.len()).rev() {
+                        if !need[i] {
+                            continue;
+                        }
+                        let id = post[i];
+                        let is_cand_store = cand_stores.contains(&id);
+                        let is_cand_bank = id == cand.bank_add;
+                        let hoistable = is_cand_store
+                            || is_cand_bank
+                            || match &self.insts[id as usize].op {
+                                Op::Bin(..)
+                                | Op::Cast(..)
+                                | Op::Cmp(..)
+                                | Op::Select(..)
+                                | Op::Extract(..)
+                                | Op::Gep(..) => true,
+                                Op::Load(..) | Op::Store(..) | Op::AtomicRmw(..) | Op::CmpXchg(..) | Op::Phi(..) => {
+                                    false
+                                }
+                                Op::Call(f, _) => {
+                                    matches!(self.funcs[*f as usize].attr, Some(Attr::ReadNone | Attr::ReadOnly))
+                                        || self.dx_code(id).is_some_and(|code| {
+                                            matches!(code, 1..=46 | 59 | 82..=102 | 111..=122 | 131 | 132 | 216..=218)
+                                        })
+                                }
+                            };
+                        if !hoistable {
+                            ok = false;
+                            break;
+                        }
+                        if is_cand_bank {
+                            continue;
+                        }
+                        let mark_v = |v: V, need: &mut [bool]| {
+                            if let V::Inst(op_id) = v
+                                && let Some(&p) = pos_in_post.get(&op_id)
+                            {
+                                need[p] = true;
+                            }
+                        };
+                        match &self.insts[id as usize].op {
+                            Op::Bin(_, a, b) | Op::Cmp(_, a, b) | Op::Store(a, b) => {
+                                mark_v(*a, &mut need);
+                                mark_v(*b, &mut need);
+                            }
+                            Op::Cast(_, a) | Op::Extract(a, _) => mark_v(*a, &mut need),
+                            Op::Select(a, b, c) => {
+                                mark_v(*a, &mut need);
+                                mark_v(*b, &mut need);
+                                mark_v(*c, &mut need);
+                            }
+                            Op::Gep(_, ptr, idxs) => {
+                                mark_v(*ptr, &mut need);
+                                for &idx in idxs {
+                                    mark_v(idx, &mut need);
+                                }
+                            }
+                            Op::Call(_, args) => {
+                                for &arg in args {
+                                    mark_v(arg, &mut need);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                if !ok {
+                    anchor = cand;
+                    used_pairs = cand.pairs;
+                    continue;
+                }
+                let offset_const = self.i32(u32::from(used_pairs) * 2);
+                self.insts[cand.bank_add as usize].op =
+                    Op::Bin(Bin::Add, V::Inst(anchor.bank_add), offset_const);
+                bank_adds.remove(&cand.bank_add);
+                trailing_syncs.insert(cand.trailing_sync);
+
+                let old_body = std::mem::take(&mut self.blocks[b].body);
+                let mut new_body = Vec::with_capacity(old_body.len());
+                new_body.extend_from_slice(&old_body[..sync_pos]);
+                for (i, &id) in old_body[sync_pos + 1..cand_sync_pos].iter().enumerate() {
+                    if need[i] {
+                        new_body.push(id);
+                    }
+                }
+                new_body.push(old_body[sync_pos]);
+                for (i, &id) in old_body[sync_pos + 1..cand_sync_pos].iter().enumerate() {
+                    if !need[i] {
+                        new_body.push(id);
+                    }
+                }
+                new_body.extend_from_slice(&old_body[cand_sync_pos + 1..]);
+                self.blocks[b].body = new_body;
+                used_pairs += cand.pairs;
+            }
+        }
+    }
+
+    /// Rewrites Wave64-on-Wave32 LDS exchange sites to alternate between two
+    /// disjoint banks (`0` and `stride`) and drops every trailing WAR barrier.
+    pub(crate) fn ping_pong_exchanges(
+        &mut self,
+        stride: u32,
+        bank_adds: &HashSet<u32>,
+        trailing_syncs: &HashSet<u32>,
+    ) {
+        if stride == 0 || bank_adds.is_empty() {
+            return;
+        }
+        let (rpo, preds, _) = self.analyze();
+        if rpo.is_empty() || !preds[0].is_empty() {
+            return;
+        }
+        let n = self.blocks.len();
+        let i32t = self.int(32);
+        let zero = self.i32(0);
+        let k_stride = self.i32(stride);
+
+        let mut in_val: Vec<Option<V>> = vec![None; n];
+        let mut out_val: Vec<Option<V>> = vec![None; n];
+        let mut phi_blocks: Vec<usize> = Vec::new();
+        for &b in &rpo {
+            if b == 0 {
+                in_val[b] = Some(zero);
+            } else if preds[b].len() > 1 || (preds[b].len() == 1 && preds[b][0] == b) {
+                let p = self.phi(b, i32t);
+                in_val[b] = Some(p);
+                phi_blocks.push(b);
+            }
+        }
+
+        for &b in &rpo {
+            let mut cur_p = match in_val[b] {
+                Some(v) => v,
+                None => out_val[preds[b][0]].expect("single predecessor precedes block in RPO"),
+            };
+            let body = std::mem::take(&mut self.blocks[b].body);
+            let mut new_body = Vec::with_capacity(body.len());
+            for id in body {
+                if trailing_syncs.contains(&id) {
+                    continue;
+                }
+                if bank_adds.contains(&id) {
+                    if let Op::Bin(Bin::Add, pair, _) = self.insts[id as usize].op {
+                        self.insts[id as usize].op = Op::Bin(Bin::Add, pair, cur_p);
+                    }
+                    new_body.push(id);
+                    let next_id = self.insts.len() as u32;
+                    self.insts.push(Inst {
+                        ty: i32t,
+                        op: Op::Bin(Bin::Xor, cur_p, k_stride),
+                    });
+                    new_body.push(next_id);
+                    cur_p = V::Inst(next_id);
+                } else {
+                    new_body.push(id);
+                }
+            }
+            self.blocks[b].body = new_body;
+            out_val[b] = Some(cur_p);
+        }
+
+        for b in phi_blocks {
+            let phi = in_val[b].expect("phi");
+            let incoming: Vec<(V, usize)> = preds[b]
+                .iter()
+                .map(|&p| (out_val[p].expect("reachable predecessor"), p))
+                .collect();
+            self.set_phi(phi, incoming);
+        }
+    }
+
     pub fn write(&self) -> Vec<u8> {
         let est_words = self
             .insts
@@ -1621,6 +1970,7 @@ impl Module {
                 TypeDef::Int(b) => w.record(7, &[u64::from(*b)]),
                 TypeDef::Ptr(p, space) => w.record(8, &[u64::from(p.0), u64::from(*space)]),
                 TypeDef::Array(n, e) => w.record(11, &[u64::from(*n), u64::from(e.0)]),
+                TypeDef::Vector(n, e) => w.record(12, &[u64::from(*n), u64::from(e.0)]),
                 TypeDef::Struct(name, fields) => {
                     r.clear();
                     r.push(0);
@@ -1655,7 +2005,7 @@ impl Module {
             // + 1, linkage (external 0, internal 3), log2 alignment + 1,
             // section]
             let (constant, init, linkage) = match g.init {
-                Some(i) => (1, first_const + u64::from(i) + 1, 3),
+                Some(i) => (u64::from(!g.private), first_const + u64::from(i) + 1, 3),
                 None => (0, 0, 0),
             };
             w.record(
@@ -1860,10 +2210,10 @@ impl Module {
         }
         w.exit();
 
-        let (strict_exact, preserve_nonfinite) = if self.fast_fp {
-            self.strict_fp_masks()
+        let strict_fp = if self.fast_fp {
+            self.strict_fp_insts()
         } else {
-            (Vec::new(), Vec::new())
+            Vec::new()
         };
 
         w.enter(FUNCTION_BLOCK, 4);
@@ -1880,29 +2230,21 @@ impl Module {
                 match &inst.op {
                     Op::Bin(op, a, b) => {
                         // Emit LLVM 3.7 `fast` (`0x1f`) on non-position/non-depth f32
-                        // arithmetic, and `arcp` (`0x10`, without `nnan`/`ninf`) on
-                        // non-strict `1.0 / x` reciprocals so NVIDIA/AMD/Intel emit
-                        // 1-cycle hardware `MUFU.RCP` / `v_rcp_f32` while preserving
-                        // `±Inf`/`NaN` for `1.0 / 0.0` and `0 * Inf`.
+                        // arithmetic so NVIDIA's DXIL->SASS backend can emit 1-inst
+                        // `MUFU.RCP` for `1.0 / x` and fuse `FFMA`, while keeping the
+                        // entire `SV_Position` / `SV_Depth*` / clip / cull backward cone,
+                        // `isSpecialFloat` / `ord` / `uno` inputs, and `fsub -0.0, x`
+                        // sign-bit negations strictly IEEE-exact.
                         let is_fneg = *op == Bin::Sub && self.f32_value(*a) == Some(0.0);
-                        let is_float = matches!(self.types[inst.ty.0 as usize], TypeDef::Float);
-                        if self.fast_fp && is_float && !is_fneg && !strict_exact[i as usize] {
-                            if *op == Bin::SDiv {
-                                if self.f32_value(*a) == Some(1.0) {
-                                    // `arcp` (`0x10`): hardware reciprocal, NaN/Inf preserved.
-                                    w.record(2, &[rel(*a), rel(*b), *op as u64, 0x10]);
-                                } else {
-                                    w.record(2, &[rel(*a), rel(*b), *op as u64]);
-                                }
-                            } else if !preserve_nonfinite[i as usize]
-                                && matches!(op, Bin::Add | Bin::Sub | Bin::Mul)
-                            {
-                                w.record(2, &[rel(*a), rel(*b), *op as u64, 0x1f]);
-                            } else {
-                                w.record(2, &[rel(*a), rel(*b), *op as u64]);
-                            }
+                        if self.fast_fp
+                            && !strict_fp[i as usize]
+                            && !is_fneg
+                            && matches!(self.types[inst.ty.0 as usize], TypeDef::Float)
+                            && matches!(op, Bin::Add | Bin::Sub | Bin::Mul | Bin::SDiv)
+                        {
+                            w.record(2, &[rel(*a), rel(*b), op.code(), 0x1f]);
                         } else {
-                            w.record(2, &[rel(*a), rel(*b), *op as u64]);
+                            w.record(2, &[rel(*a), rel(*b), op.code()]);
                         }
                     }
                     Op::Cast(op, v) => w.record(3, &[rel(*v), u64::from(inst.ty.0), *op as u64]),
@@ -2162,6 +2504,69 @@ impl Writer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn is_strict(strict: &[bool], value: V) -> bool {
+        let V::Inst(i) = value else { unreachable!() };
+        strict[i as usize]
+    }
+
+    #[test]
+    fn strict_fp_traces_denominator_through_division() {
+        let mut m = Module::default();
+        let b = m.new_block();
+        let float = m.float();
+        let ptr = m.global("in", float, 3);
+        let [a, x, y] = std::array::from_fn(|_| m.load(b, ptr));
+        let one = m.f32(1.0f32.to_bits());
+        let product = m.bin(b, Bin::Mul, a, x);
+        let denominator = m.bin(b, Bin::Add, product, y);
+        let reciprocal = m.bin(b, Bin::SDiv, one, denominator);
+        m.cmp(b, pred::UNO, reciprocal, one);
+
+        let strict = m.strict_fp_insts();
+        assert!(is_strict(&strict, reciprocal));
+        assert!(is_strict(&strict, denominator));
+        assert!(is_strict(&strict, product));
+    }
+
+    #[test]
+    fn strict_fp_traces_both_inputs_of_guarded_output_consumers() {
+        for op in [Bin::Add, Bin::Sub, Bin::Mul] {
+            let mut s = crate::emit::shader::Shader::new(false);
+            let b = s.entry;
+            let ptr = s.m.global("in", s.t.f32, 3);
+            let [x, y] = std::array::from_fn(|_| s.m.load(b, ptr));
+            let one = s.m.f32(1.0f32.to_bits());
+            let denominator = s.m.bin(b, Bin::Add, x, one);
+            let reciprocal = s.m.bin(b, Bin::SDiv, one, denominator);
+            let scale = s.m.bin(b, Bin::Mul, x, y);
+            let output = s.m.bin(b, op, reciprocal, scale);
+            let zero = s.m.i32(0);
+            let col = s.m.i8(0);
+            s.op(
+                b,
+                "storeOutput.f32",
+                Attr::NoUnwind,
+                s.t.void,
+                5,
+                &[zero, zero, col, output],
+            );
+            s.m.set_strict_outputs(vec![0]);
+
+            let strict = s.m.strict_fp_insts();
+            assert!(is_strict(&strict, output));
+            assert!(is_strict(&strict, denominator));
+            assert!(is_strict(&strict, scale));
+
+            // Ordinary shading keeps the local guards without making their inputs strict.
+            s.m.set_strict_outputs(vec![]);
+            let local = s.m.strict_fp_insts();
+            assert!(is_strict(&local, reciprocal));
+            assert!(is_strict(&local, output));
+            assert!(!is_strict(&local, denominator));
+            assert!(!is_strict(&local, scale));
+        }
+    }
 
     #[test]
     fn writer_record_bytes_and_finish_match_reference() {

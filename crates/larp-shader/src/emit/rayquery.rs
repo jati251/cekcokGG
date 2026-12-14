@@ -67,6 +67,16 @@ pub(super) struct OpenQuery {
     ray: [V; 8],
 }
 
+/// Validate, trace and sample the same interval in both traversal paths.
+/// Ordered <= maps -0 to +0 and leaves NaNs for ray_valid to reject.
+pub(super) fn clamp_tmin(s: &mut super::Shader, c: usize, bits: V) -> V {
+    let t = s.m.cast(c, Cast::Bitcast, bits, s.t.f32);
+    let zero = s.m.f32(0);
+    let non_positive = s.m.cmp(c, pred::OLE, t, zero);
+    let zero_bits = s.m.i32(0);
+    s.m.select(c, non_positive, zero_bits, bits)
+}
+
 impl<'a> Lower<'a> {
     /// A synthetic instruction of [`sites`].
     pub(super) fn synthetic(&mut self, inst: &Inst, b: usize, i: usize, s: Synthetic) -> Result<(), Why> {
@@ -177,45 +187,59 @@ impl<'a> Lower<'a> {
             bits.push(self.i32_of(v)?);
         }
         let tmin_bits = match site.tmin {
-            Tmin::Const(f) => self.s.m.i32(f.to_bits()),
+            Tmin::Const(f) => self.s.m.i32(if f <= 0.0 { 0 } else { f.to_bits() }),
             Tmin::Reg { reg, .. } => {
                 let v = inst.read(Reg::V(reg)).ok_or("an unread t min register")?;
-                self.i32_of(v)?
+                let bits = self.i32_of(v)?;
+                clamp_tmin(&mut self.s, self.cur, bits)
             }
         };
         bits.push(tmin_bits);
         let x: Vec<V> = bits.iter().map(|&b| self.as_float(b)).collect();
-        // Console BVH walks accept negative tmin, but D3D12 TraceRayInline requires
-        // TMin >= 0.0f (negative TMin is UB / device removal). Clamp negative tmin to
-        // +0.0f while preserving NaN so `ray_valid` still rejects NaN rays.
-        let tmin = match site.tmin {
-            Tmin::Const(f) if f >= 0.0 => x[7],
-            _ => {
-                let zero = self.s.m.f32(0);
-                let neg = self.s.m.cmp(self.cur, pred::OLT, x[7], zero);
-                self.s.m.select(self.cur, neg, zero, x[7])
-            }
-        };
         Ok(Ray {
             handle,
             tmax: x[0],
             origin: [x[1], x[2], x[3]],
             direction: [x[4], x[5], x[6]],
-            tmin,
+            tmin: x[7],
             // (as samples keep it: origin, direction, t min, t max)
             ray: [bits[1], bits[2], bits[3], bits[4], bits[5], bits[6], bits[7], bits[0]],
         })
     }
 
     /// Whether the ray is valid: every input ordered, t min <= t max (in `self.cur`).
+    /// t min <= t max is compared on the endpoints' bits (as ordered integers, -0 taken as +0),
+    /// so the guard agrees with the range the host traces even where the GPU's float compare
+    /// flushes subnormals to zero (SousaTrashBin/larp 188da6b, larp #4550).
     fn ray_valid(&mut self, tmin: V, tmax: V, origin: [V; 3], direction: [V; 3]) -> V {
         let c = self.cur;
-        let mut valid = self.s.m.cmp(c, pred::OLE, tmin, tmax);
+        let lo = self.order_key(tmin);
+        let hi = self.order_key(tmax);
+        let in_order = self.s.m.cmp(c, pred::SLE, lo, hi);
+        let ordered = self.s.m.cmp(c, pred::ORD, tmin, tmax);
+        let mut valid = self.s.m.bin(c, Bin::And, ordered, in_order);
         for &v in origin.iter().chain(&direction) {
             let ordered = self.s.m.cmp(c, pred::ORD, v, v);
             valid = self.s.m.bin(c, Bin::And, valid, ordered);
         }
         valid
+    }
+
+    /// `v`'s bits as an i32 that orders as the float does (in `self.cur`): -0 becomes +0, a
+    /// negative value's magnitude bits are flipped so it sorts below every positive one.
+    fn order_key(&mut self, v: V) -> V {
+        let c = self.cur;
+        let i32t = self.s.t.i32;
+        let bits = self.s.m.cast(c, Cast::Bitcast, v, i32t);
+        let neg_zero = self.s.m.i32((-0.0_f32).to_bits());
+        let zero = self.s.m.i32(0);
+        let is_neg_zero = self.s.m.cmp(c, pred::EQ, bits, neg_zero);
+        let bits = self.s.m.select(c, is_neg_zero, zero, bits);
+        let k31 = self.s.m.i32(31);
+        let sign = self.s.m.bin(c, Bin::AShr, bits, k31);
+        let low = self.s.m.i32(0x7fff_ffff);
+        let flip = self.s.m.bin(c, Bin::And, sign, low);
+        self.s.m.bin(c, Bin::Xor, bits, flip)
     }
 
     /// The root parameter slot and table dword of the structure view the scalar load at
@@ -434,37 +458,17 @@ impl<'a> Lower<'a> {
         // (COMMITTED_TRIANGLE_HIT)
         let one = self.s.m.i32(1);
         let hit = self.s.m.cmp(d, pred::EQ, status, one);
-        let (fls, zero, no_t) = (self.s.m.bool(false), self.s.m.i32(0), self.s.m.f32(0));
-        // Guard Committed* DXR getters behind `hit` so missed rays (50-90% of
-        // rays) skip 7-9 RT-state reads and stay strictly DXR 1.1 compliant.
-        let hit_gate = self.begin_guarded(Some(hit));
-        let hd = self.cur;
-        let t = self.s.op(hd, "rayQuery_StateScalar.f32", Attr::ReadOnly, f32t, 200, &[rq]);
-        let front = self.s.op(hd, "rayQuery_StateScalar.i1", Attr::ReadOnly, i1, 192, &[rq]);
+        let t = self.s.op(d, "rayQuery_StateScalar.f32", Attr::ReadOnly, f32t, 200, &[rq]);
+        let front = self.s.op(d, "rayQuery_StateScalar.i1", Attr::ReadOnly, i1, 192, &[rq]);
         let needs_bary = site.outputs.iter().any(|o| matches!(o.1, Meaning::BaryI | Meaning::BaryJ));
-        let bary = needs_bary.then(|| self.query_barycentrics(hd, rq, true));
-        let fields = self.query_fields(hd, rq, true);
-        // (for the samples: the geometry index itself; skip in release when uncounted)
-        let geometry = if sites::counted() {
-            self.s.op(hd, "rayQuery_StateScalar.i32", Attr::ReadOnly, i32t, 209, &[rq])
-        } else {
-            zero
-        };
-        let mut hit_values = vec![(t, no_t), (front, fls), (geometry, zero)];
-        hit_values.extend(bary.iter().flatten().map(|&v| (v, no_t)));
-        hit_values.extend(fields.iter().map(|&v| (v, zero)));
-        let hit_out = self.end_guarded(hit_gate, &hit_values);
-        let mut values = Vec::with_capacity(1 + hit_out.len());
-        values.push((hit, fls));
-        values.push((hit_out[0], no_t));
-        values.push((hit_out[1], fls));
-        values.push((hit_out[2], zero));
-        for &v in &hit_out[3..3 + 2 * usize::from(needs_bary)] {
-            values.push((v, no_t));
-        }
-        for &v in &hit_out[3 + 2 * usize::from(needs_bary)..] {
-            values.push((v, zero));
-        }
+        let bary = needs_bary.then(|| self.query_barycentrics(d, rq, true));
+        let fields = self.query_fields(d, rq, true);
+        // (for the samples: the geometry index itself)
+        let geometry = self.s.op(d, "rayQuery_StateScalar.i32", Attr::ReadOnly, i32t, 209, &[rq]);
+        let (fls, zero, no_t) = (self.s.m.bool(false), self.s.m.i32(0), self.s.m.f32(0));
+        let mut values = vec![(hit, fls), (t, no_t), (front, fls), (geometry, zero)];
+        values.extend(bary.iter().flatten().map(|&v| (v, no_t)));
+        values.extend(fields.iter().map(|&v| (v, zero)));
         let out = self.end_guarded(gate, &values);
         let j = self.cur;
         let (hit, t, front, geometry) = (out[0], self.as_int(out[1]), out[2], out[3]);

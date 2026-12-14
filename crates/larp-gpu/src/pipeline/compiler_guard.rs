@@ -2,26 +2,9 @@
 //! VGLALALA/vodka-rdna bbd26617 (v1.2.3). Only the D3D12 call is in SEH.
 
 use larp_shader::HwStage;
-use windows::Win32::Graphics::Direct3D12::{
-    D3D12_COMPUTE_PIPELINE_STATE_DESC, D3D12_GRAPHICS_PIPELINE_STATE_DESC,
-    D3D12_PIPELINE_STATE_STREAM_DESC, ID3D12Device, ID3D12Device2, ID3D12PipelineState,
-};
+use larp_shader::emit::host::{PipelineDesc, create_pipeline};
+use windows::Win32::Graphics::Direct3D12::ID3D12PipelineState;
 use windows::core::Result;
-
-#[derive(Clone, Copy)]
-pub(crate) enum PipelineDesc<'a> {
-    Compute(&'a ID3D12Device, &'a D3D12_COMPUTE_PIPELINE_STATE_DESC),
-    Graphics(&'a ID3D12Device, &'a D3D12_GRAPHICS_PIPELINE_STATE_DESC),
-    Stream(&'a ID3D12Device2, &'a D3D12_PIPELINE_STATE_STREAM_DESC),
-}
-
-unsafe fn create_pipeline(desc: PipelineDesc<'_>) -> Result<ID3D12PipelineState> {
-    match desc {
-        PipelineDesc::Compute(device, d) => unsafe { device.CreateComputePipelineState(d) },
-        PipelineDesc::Graphics(device, d) => unsafe { device.CreateGraphicsPipelineState(d) },
-        PipelineDesc::Stream(device, d) => unsafe { device.CreatePipelineState(d) },
-    }
-}
 
 thread_local! {
     // The shared Host calls its creator synchronously on the preparation worker.
@@ -30,7 +13,6 @@ thread_local! {
 }
 
 /// Identify the shader under test for one offline check, including replacements.
-#[allow(dead_code)]
 pub fn with_offline_shader<T>(hash: &str, stage: HwStage, check: impl FnOnce() -> T) -> T {
     struct Restore(Option<(u64, HwStage)>);
     impl Drop for Restore {
@@ -66,7 +48,6 @@ fn shader_label(blob: Option<&str>) -> String {
 
 /// The offline host uses the selected hardware device. WARP uses the
 /// shader crate's direct creator and never enters this function.
-#[allow(dead_code)]
 pub(crate) unsafe fn offline(desc: PipelineDesc<'_>) -> Result<ID3D12PipelineState> {
     #[cfg(feature = "diagnostics")]
     tracing::trace!(shaders = %shader_label(None), "offline pipeline: entering driver");
@@ -106,10 +87,10 @@ mod native {
     use std::ffi::c_void;
     use std::sync::OnceLock;
 
-    use super::{PipelineDesc, Result};
-
     use windows::Win32::Graphics::Direct3D12::*;
     use windows::core::{GUID, HRESULT, Interface, Type};
+
+    use super::{PipelineDesc, Result};
 
     fn policy(amd: bool, wine: bool, value: Option<&str>) -> bool {
         amd && !wine
