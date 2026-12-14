@@ -416,21 +416,51 @@ fn create_desktop_shortcut() -> Reply<()> {
 #[used]
 static BUILD_ID: &str = concat!("CEKCOKGG-BUILD-ID:", env!("CEKCOKGG_BUILD_ID"), ";");
 
+#[cfg(windows)]
+fn window_error_message(error: &str, runtime_available: bool) -> String {
+    let mut message = format!("cekcokGG could not open the launcher window.\n\n{error}");
+    if !runtime_available {
+        message.push_str(
+            "\n\nThe launcher uses Microsoft Edge WebView2 to display its interface. \
+             Windows could not detect the runtime. Install or repair the Evergreen WebView2 Runtime, \
+             then reopen the launcher.\n\nhttps://developer.microsoft.com/en-us/microsoft-edge/webview2/",
+        );
+    }
+    message
+}
+
+#[cfg(windows)]
+fn show_window_error(error: &tauri::Error) {
+    use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+    use windows::core::{HSTRING, w};
+
+    let message = window_error_message(&error.to_string(), tauri::webview_version().is_ok());
+    // The webview failed to open, so there is no parent window or web UI to show this error.
+    unsafe {
+        let _ = MessageBoxW(
+            None,
+            &HSTRING::from(message),
+            w!("cekcokGG Launcher"),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+}
+
 fn main() {
     std::hint::black_box(BUILD_ID);
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             updater::cleanup_old_launcher();
-            let user_data = Path::new("F:/UserData");
+            let legacy = Path::new("F:/UserData/larp-launcher");
             let portable = std::env::current_exe()
                 .ok()
                 .and_then(|exe| exe.parent().map(Path::to_owned))
-                .filter(|dir| dir.join("launcher-config.json").is_file());
+                .filter(|dir| portable_directory(dir));
             let base = if let Some(dir) = portable {
                 dir
-            } else if user_data.is_dir() {
-                user_data.join("larp-launcher")
+            } else if use_legacy_directory(legacy, cfg!(debug_assertions)) {
+                legacy.to_owned()
             } else {
                 app.path().app_config_dir()?
             };
@@ -443,9 +473,14 @@ fn main() {
                 runner: process::Runner::default(),
             });
             let window = &app.config().app.windows[0];
-            tauri::WebviewWindowBuilder::from_config(app, window)?
+            let result = tauri::WebviewWindowBuilder::from_config(app, window)?
                 .data_directory(webview_data)
-                .build()?;
+                .build();
+            #[cfg(windows)]
+            if let Err(error) = &result {
+                show_window_error(error);
+            }
+            result?;
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -481,4 +516,60 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("LARP Launcher failed to start");
+}
+
+// Preserve existing installations without selecting a developer-specific drive
+// on a new player's PC just because a folder happens to exist there.
+fn use_legacy_directory(dir: &Path, debug: bool) -> bool {
+    dir.join("launcher-config.json").is_file() || (debug && dir.parent().is_some_and(Path::is_dir))
+}
+
+fn portable_directory(dir: &Path) -> bool {
+    dir.join("launcher-config.json").is_file()
+        || dir.join("cekcokgg-portable.txt").is_file()
+        || dir.join("vodka-portable.txt").is_file()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn webview_guidance_only_appears_when_runtime_detection_fails() {
+        let missing = window_error_message("window creation failed", false);
+        assert!(missing.contains("window creation failed"));
+        assert!(missing.contains("Evergreen WebView2 Runtime"));
+        let other = window_error_message("access denied", true);
+        assert!(other.contains("access denied"));
+        assert!(!other.contains("WebView2"));
+    }
+
+    #[test]
+    fn release_only_reuses_an_existing_legacy_configuration() {
+        let tmp = tempfile::tempdir().unwrap();
+        let old = tmp.path().join("larp-launcher");
+        assert!(use_legacy_directory(&old, true));
+        assert!(!use_legacy_directory(&old, false));
+        fs::create_dir(&old).unwrap();
+        assert!(!use_legacy_directory(&old, false));
+        fs::write(old.join("launcher-config.json"), b"{}").unwrap();
+        assert!(use_legacy_directory(&old, false));
+    }
+
+    #[test]
+    fn portable_mode_accepts_a_marker_or_an_existing_configuration() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        assert!(!portable_directory(dir));
+        let marker = dir.join("cekcokgg-portable.txt");
+        fs::write(&marker, b"").unwrap();
+        assert!(portable_directory(dir));
+        assert!(!dir.join("launcher-config.json").exists());
+        fs::remove_file(&marker).unwrap();
+        fs::create_dir(&marker).unwrap();
+        assert!(!portable_directory(dir));
+        fs::write(dir.join("launcher-config.json"), b"{}").unwrap();
+        assert!(portable_directory(dir));
+    }
 }

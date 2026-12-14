@@ -317,13 +317,24 @@ fn refresh_look(l: &mut Look) -> bool {
     if budget_changed
         && let Some(f) = l.figures
     {
-        tracing::info!(
-            prev_budget_mb = prev_budget >> 20,
-            budget_mb = f.budget >> 20,
-            used_mb = f.used >> 20,
-            over_target,
-            "card memory: DXGI budget change event processed (frame {frame})"
-        );
+        let significant_drop = prev_budget > f.budget && (prev_budget - f.budget) >= (256 << 20);
+        if over_target || significant_drop {
+            tracing::info!(
+                prev_budget_mb = prev_budget >> 20,
+                budget_mb = f.budget >> 20,
+                used_mb = f.used >> 20,
+                over_target,
+                "card memory: DXGI budget change event processed (frame {frame})"
+            );
+        } else {
+            tracing::debug!(
+                prev_budget_mb = prev_budget >> 20,
+                budget_mb = f.budget >> 20,
+                used_mb = f.used >> 20,
+                over_target,
+                "card memory: DXGI budget change event processed (frame {frame})"
+            );
+        }
     }
     if new_frame {
         let enabled = auto_texture_drop_enabled();

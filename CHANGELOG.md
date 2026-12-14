@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.5 — Cutscene & Dialogue Subtitle Hook, Launcher & DXGI Budget Log Polish
+
+### Localization
+- **Cutscene & Dialogue Subtitle Resolver Hook (`crates/larp-game/src/localize.rs`):** Added the 4th localization detour at `SUBTITLE_RESOLVE_RVA` (`0x02A91C10`, paired with `atString::Reset` at `0x003C9020` and `atString::Append` at `0x01A66930`) to intercept cutscene and dialogue subtitles that bypass `CTextDatabase::Lookup`, preserving leading RAGE `~...~` timing/speaker tags.
+- **650,331-Entry Encrypted `id-ID.lpack`:** Expanded and deduplicated Indonesian localization coverage across `story000.rpf`, `data.rpf`, `levels.rpf`, `packs.rpf`, `shared_minigame000.rpf`, and `story000_restofworld.rpf` (`650,331` unique entries).
+
+### GPU & Launcher
+- **DXGI Budget Log Noise Reduction (`crates/larp-gpu/src/cardmem.rs`):** Demoted minor DXGI budget change events (< 256 MiB drop when not over target) from `info` to `debug`.
+- **Launcher & Runtime Downloader (`launcher/src-tauri/src/main.rs`, `runtimes.rs`, `scripts/get-runtimes.ps1`):** Improved runtime download error classification (`transfer_problem`) and launcher window/process handling.
+
 ## 0.6.4 — Interior RTGI Blotch Fix & Embedded Binary Localization Pack
 
 ### Ray Tracing & Visual Stability

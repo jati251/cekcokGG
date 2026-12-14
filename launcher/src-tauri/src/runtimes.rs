@@ -418,6 +418,45 @@ pub fn list(root: Option<&Path>) -> Vec<Status> {
         .collect()
 }
 
+// reqwest's outer display often contains only the URL. Classify the causes
+// without sending network details or URL parameters to the UI (#819).
+fn transfer_problem(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut cause = Some(error);
+    let mut connection = false;
+    while let Some(err) = cause {
+        if let Some(request) = err.downcast_ref::<reqwest::Error>() {
+            if let Some(code) = request.status() {
+                return format!("HTTP error {}.", code.as_u16());
+            }
+            if request.is_timeout() {
+                return "Connection timed out.".into();
+            }
+            connection |= request.is_connect();
+        } else {
+            let text = err.to_string().to_ascii_lowercase();
+            if text.contains("certificate") || text.contains("unknownissuer") {
+                return "Certificate verification failed.".into();
+            }
+            if text.contains("dns") || text.contains("failed to lookup address") {
+                return "DNS lookup failed.".into();
+            }
+            if err
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::TimedOut)
+            {
+                return "Connection timed out.".into();
+            }
+        }
+        cause = err.source();
+    }
+    if connection {
+        "Connection failed."
+    } else {
+        "Network request failed."
+    }
+    .into()
+}
+
 fn download(
     app: &AppHandle,
     client: &Client,
@@ -426,12 +465,14 @@ fn download(
     url: &str,
     name: &str,
 ) -> Result<NamedTempFile> {
+    let problem = |error: &(dyn std::error::Error + 'static)| {
+        anyhow::anyhow!("Could not download {}. {}", package.title, transfer_problem(error))
+    };
     let mut response = client
         .get(url)
         .send()
-        .with_context(|| format!("Downloading {name}"))?
-        .error_for_status()
-        .with_context(|| format!("Downloading {name}"))?;
+        .and_then(reqwest::blocking::Response::error_for_status)
+        .map_err(|error| problem(&error))?;
     let total = response.content_length();
     ensure!(
         total.is_none_or(|bytes| bytes <= MAX_DOWNLOAD),
@@ -443,7 +484,7 @@ fn download(
     let mut last = Instant::now();
     progress(app, package, name, 0, total);
     loop {
-        let read = response.read(&mut buffer)?;
+        let read = response.read(&mut buffer).map_err(|error| problem(&error))?;
         if read == 0 {
             break;
         }

@@ -46,6 +46,23 @@ pub const TEXT_RESOLVE_RVA: u32 = 0x00c3_fa80;
 /// `push r15; push r14; push r13; push r12; push rsi; push rdi; push rbp; push rbx` (zero RIP-relative ops).
 pub const TEXT_RESOLVE_ENTRY: &[u8] = &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53];
 
+/// RVA of the dialogue/cutscene subtitle resolver `ResolveSubtitle(slot*, u32 hash, atString* out)`
+/// in Scarlett 1.0.2.1 (calls `0x0375dd10` + `0x0375dd50` directly, bypassing `CTextDatabase::Lookup`).
+pub const SUBTITLE_RESOLVE_RVA: u32 = 0x02a9_1c10;
+
+/// Verified 16-byte prologue at `0x02A91C10`:
+/// `push r15..rbx; sub rsp, 0x78` (zero RIP-relative ops, zero branches).
+pub const SUBTITLE_RESOLVE_ENTRY: &[u8] = &[
+    0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54,
+    0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x78,
+];
+
+/// RVA of RAGE `atString::Reset(atString*)` in Scarlett 1.0.2.1.
+pub const AT_STRING_RESET_RVA: u32 = 0x003c_9020;
+
+/// RVA of RAGE `atString::Append(atString*, const char* ptr, u32 len)` in Scarlett 1.0.2.1.
+pub const AT_STRING_APPEND_RVA: u32 = 0x01a6_6930;
+
 /// Maximum string byte length considered for translation or capture.
 const MAX_TEXT_BYTES: usize = 2048;
 
@@ -375,6 +392,24 @@ type TextResolveFn = unsafe extern "system" fn(*mut c_void, *const c_char) -> u8
 
 #[cfg(windows)]
 static TEXT_RESOLVE_ORIG: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(windows)]
+type SubtitleResolveFn = unsafe extern "system" fn(*mut c_void, u32, *mut c_void);
+
+#[cfg(windows)]
+static SUBTITLE_RESOLVE_ORIG: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(windows)]
+type AtStringResetFn = unsafe extern "system" fn(*mut c_void);
+
+#[cfg(windows)]
+static AT_STRING_RESET_FN: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(windows)]
+type AtStringAppendFn = unsafe extern "system" fn(*mut c_void, *const u8, u32);
+
+#[cfg(windows)]
+static AT_STRING_APPEND_FN: AtomicUsize = AtomicUsize::new(0);
 
 /// Returns `true` if `raw` requests the Indonesian (`id-ID`) translation mod.
 pub fn is_indonesian_locale(raw: Option<&str>) -> bool {
@@ -730,6 +765,88 @@ unsafe extern "system" fn text_resolve_hook(obj: *mut c_void, text_ptr: *const c
     unsafe { orig(obj, text_ptr) }
 }
 
+/// Splits any leading RAGE `~...~` tokens (e.g. `~z~`, `~sl:0.0:1.5~`, `~rp~`)
+/// from the text body so subtitle lookups match both tagged and untagged entries
+/// while preserving timing/speaker tokens on output.
+fn split_leading_rage_tags(text: &str) -> (&str, &str) {
+    let mut pos = 0usize;
+    let bytes = text.as_bytes();
+    while pos < bytes.len() && bytes[pos] == b'~' {
+        if let Some(rel_end) = text[pos + 1..].find('~') {
+            pos = pos + 1 + rel_end + 1;
+        } else {
+            break;
+        }
+    }
+    (&text[..pos], &text[pos..])
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn subtitle_resolve_hook(
+    slot: *mut c_void,
+    hash: u32,
+    out_str: *mut c_void,
+) {
+    let orig_addr = SUBTITLE_RESOLVE_ORIG.load(Ordering::Acquire);
+    if orig_addr == 0 {
+        return;
+    }
+    let orig: SubtitleResolveFn = unsafe { std::mem::transmute(orig_addr) };
+    unsafe { orig(slot, hash, out_str) };
+    if out_str.is_null() {
+        return;
+    }
+    let reset_addr = AT_STRING_RESET_FN.load(Ordering::Acquire);
+    let append_addr = AT_STRING_APPEND_FN.load(Ordering::Acquire);
+    if reset_addr == 0 || append_addr == 0 {
+        return;
+    }
+
+    // Read RAGE `atString` (16-byte SSO struct verified at 0x02A91CC3 / 0x003C9020).
+    let flag = unsafe { *(out_str.cast::<u8>().add(0x0f)) };
+    let (ptr, len) = if (flag & 0x80) != 0 {
+        (out_str.cast::<u8>().cast_const(), ((flag & 0x7f) as usize).min(15))
+    } else {
+        let heap_ptr = unsafe { *(out_str.cast::<*const u8>()) };
+        let heap_len = unsafe { *(out_str.cast::<u8>().add(0x08).cast::<u16>()) } as usize;
+        (heap_ptr, heap_len)
+    };
+    if ptr.is_null() || len == 0 || len > MAX_TEXT_BYTES {
+        return;
+    }
+    let slice = unsafe { std::slice::from_raw_parts(ptr, len) };
+    let Ok(text) = std::str::from_utf8(slice) else {
+        return;
+    };
+
+    if CAPTURE.get().is_some() {
+        record_capture_hash(hash, text);
+    }
+
+    let replacement_owned: Option<String> = if let Some(hit) = lookup_hash_or_text(hash, text) {
+        hit.to_str().ok().map(str::to_owned)
+    } else {
+        let (prefix, body) = split_leading_rage_tags(text);
+        if !prefix.is_empty() && !body.is_empty() {
+            lookup_text(body)
+                .and_then(|hit| hit.to_str().ok())
+                .map(|tr| format!("{prefix}{tr}"))
+        } else {
+            None
+        }
+    };
+
+    if let Some(translated) = replacement_owned {
+        let reset: AtStringResetFn = unsafe { std::mem::transmute(reset_addr) };
+        let append: AtStringAppendFn = unsafe { std::mem::transmute(append_addr) };
+        let bytes = translated.as_bytes();
+        unsafe {
+            reset(out_str);
+            append(out_str, bytes.as_ptr(), bytes.len() as u32);
+        }
+    }
+}
+
 /// Installs the Indonesian runtime localization hooks (`CTextDatabase::Lookup`
 /// for subtitles/HUD/UI labels + `string_assign` for Scaleform UI) and/or
 /// opt-in English string auto-capture (`LARP_TEXT_DUMP=1`) on 1.0.2.1.
@@ -824,6 +941,32 @@ pub unsafe fn install(
         )
     }
     .map_err(|e| format!("CTextObject::SetResolvedText detour failed: {e}"))?;
+
+    // 4. Dialogue/cutscene subtitle resolver (`ResolveSubtitle` -> `atString`).
+    let reset_addr = image
+        .code_address(AT_STRING_RESET_RVA)
+        .map_err(|e| e.to_string())?;
+    let append_addr = image
+        .code_address(AT_STRING_APPEND_RVA)
+        .map_err(|e| e.to_string())?;
+    AT_STRING_RESET_FN.store(reset_addr, Ordering::Release);
+    AT_STRING_APPEND_FN.store(append_addr, Ordering::Release);
+
+    let sub_at = image
+        .code_address(SUBTITLE_RESOLVE_RVA)
+        .map_err(|e| e.to_string())?;
+    let sub_replacement = subtitle_resolve_hook as SubtitleResolveFn as usize;
+    // SAFETY: verified 16-byte prologue at `0x02A91C10` with no RIP-relative ops.
+    unsafe {
+        larp_loader::detour(
+            sub_at,
+            SUBTITLE_RESOLVE_ENTRY,
+            &[],
+            sub_replacement,
+            &SUBTITLE_RESOLVE_ORIG,
+        )
+    }
+    .map_err(|e| format!("ResolveSubtitle detour failed: {e}"))?;
     Ok(dict_len)
 }
 
