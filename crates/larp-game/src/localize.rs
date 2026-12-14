@@ -63,6 +63,14 @@ pub const AT_STRING_RESET_RVA: u32 = 0x003c_9020;
 /// RVA of RAGE `atString::Append(atString*, const char* ptr, u32 len)` in Scarlett 1.0.2.1.
 pub const AT_STRING_APPEND_RVA: u32 = 0x01a6_6930;
 
+/// RVA of `LookupTextToAtString(atString* out, u32 hash) -> bool` in Scarlett 1.0.2.1
+/// (8 callers resolving Help Tips, cutscene/script text, and UI strings directly to `atString`).
+pub const AT_STRING_LOOKUP_RVA: u32 = 0x022d_b6c0;
+
+/// Verified 8-byte prologue at `0x022DB6C0`:
+/// `push rsi; push rdi; push rbp; push rbx; sub rsp, 0x38` (zero RIP-relative ops).
+pub const AT_STRING_LOOKUP_ENTRY: &[u8] = &[0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x38];
+
 /// Maximum string byte length considered for translation or capture.
 const MAX_TEXT_BYTES: usize = 2048;
 
@@ -120,6 +128,12 @@ pub const BUILTIN_ID_ID: &[(&str, &str)] = &[
     ("Follow", "Ikuti"),
     ("Wait", "Tunggu"),
     ("Goodbye", "Sampai Jumpa"),
+    ("My Bad", "Maaf"),
+    ("Civil?", "Baik-baik?"),
+    ("Go with the ~o~prison guard~s~", "Ikuti ~o~sipir penjara~s~"),
+    ("Go with the ~p~prison guard~s~", "Ikuti ~p~sipir penjara~s~"),
+    ("Go with the ~q~prison guard~s~", "Ikuti ~q~sipir penjara~s~"),
+    ("Go with the prison guard", "Ikuti sipir penjara"),
     ("Workers", "Pekerja"),
     ("Worker", "Pekerja"),
     ("RESUME", "LANJUTKAN"),
@@ -296,8 +310,18 @@ impl Dictionary {
         {
             return Some(exact.as_c_str());
         }
-        let lower = core.to_lowercase();
-        let (normal, upper) = self.by_lower.get(&lower)?;
+        let mut stack = [0u8; 256];
+        let (normal, upper) = if core.is_ascii() && core.len() <= stack.len() {
+            for (dst, &src) in stack.iter_mut().zip(core.as_bytes()) {
+                *dst = src.to_ascii_lowercase();
+            }
+            // SAFETY: lowercasing ASCII bytes preserves valid UTF-8.
+            let lower = unsafe { std::str::from_utf8_unchecked(&stack[..core.len()]) };
+            self.by_lower.get(lower)?
+        } else {
+            let lower = core.to_lowercase();
+            self.by_lower.get(&lower)?
+        };
         if is_all_caps(core) {
             Some(upper.as_c_str())
         } else {
@@ -410,6 +434,12 @@ type AtStringAppendFn = unsafe extern "system" fn(*mut c_void, *const u8, u32);
 
 #[cfg(windows)]
 static AT_STRING_APPEND_FN: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(windows)]
+type AtStringLookupFn = unsafe extern "system" fn(*mut c_void, u32) -> u8;
+
+#[cfg(windows)]
+static AT_STRING_LOOKUP_ORIG: AtomicUsize = AtomicUsize::new(0);
 
 /// Returns `true` if `raw` requests the Indonesian (`id-ID`) translation mod.
 pub fn is_indonesian_locale(raw: Option<&str>) -> bool {
@@ -702,11 +732,11 @@ unsafe extern "system" fn text_lookup_hook(
     // SAFETY: non-null return from `CTextDatabase::Lookup` is a NUL-terminated UTF-8 string.
     let cstr = unsafe { CStr::from_ptr(result) };
     if let Ok(text) = cstr.to_str() {
-        if CAPTURE.get().is_some() {
-            record_capture_hash(hash, text);
-        }
         if let Some(translated) = lookup_hash_or_text(hash, text) {
             return translated.as_ptr();
+        }
+        if CAPTURE.get().is_some() {
+            record_capture_hash(hash, text);
         }
     }
     result
@@ -728,13 +758,13 @@ unsafe extern "system" fn string_assign_hook(dst: *mut c_void, src: *const c_cha
     // SAFETY: `src` is a NUL-terminated C string passed by the title to `string_assign`.
     let cstr = unsafe { CStr::from_ptr(src) };
     if let Ok(text) = cstr.to_str() {
-        if CAPTURE.get().is_some() {
-            record_capture(text);
-        }
         if let Some(translated) = lookup_text(text) {
             // SAFETY: `translated` points into `'static` `OnceLock` storage, valid & NUL-terminated.
             unsafe { orig(dst, translated.as_ptr()) };
             return;
+        }
+        if CAPTURE.get().is_some() {
+            record_capture(text);
         }
     }
     // SAFETY: pass-through to original function.
@@ -755,11 +785,11 @@ unsafe extern "system" fn text_resolve_hook(obj: *mut c_void, text_ptr: *const c
     // SAFETY: `text_ptr` is a NUL-terminated UTF-8 string passed to `CTextObject::SetResolvedText`.
     let cstr = unsafe { CStr::from_ptr(text_ptr) };
     if let Ok(text) = cstr.to_str() {
-        if CAPTURE.get().is_some() {
-            record_capture(text);
-        }
         if let Some(translated) = lookup_text(text) {
             return unsafe { orig(obj, translated.as_ptr()) };
+        }
+        if CAPTURE.get().is_some() {
+            record_capture(text);
         }
     }
     unsafe { orig(obj, text_ptr) }
@@ -782,17 +812,7 @@ fn split_leading_rage_tags(text: &str) -> (&str, &str) {
 }
 
 #[cfg(windows)]
-unsafe extern "system" fn subtitle_resolve_hook(
-    slot: *mut c_void,
-    hash: u32,
-    out_str: *mut c_void,
-) {
-    let orig_addr = SUBTITLE_RESOLVE_ORIG.load(Ordering::Acquire);
-    if orig_addr == 0 {
-        return;
-    }
-    let orig: SubtitleResolveFn = unsafe { std::mem::transmute(orig_addr) };
-    unsafe { orig(slot, hash, out_str) };
+unsafe fn rewrite_at_string(hash: u32, out_str: *mut c_void) {
     if out_str.is_null() {
         return;
     }
@@ -807,8 +827,8 @@ unsafe extern "system" fn subtitle_resolve_hook(
     let (ptr, len) = if (flag & 0x80) != 0 {
         (out_str.cast::<u8>().cast_const(), ((flag & 0x7f) as usize).min(15))
     } else {
-        let heap_ptr = unsafe { *(out_str.cast::<*const u8>()) };
-        let heap_len = unsafe { *(out_str.cast::<u8>().add(0x08).cast::<u16>()) } as usize;
+        let heap_ptr = unsafe { out_str.cast::<*const u8>().read_unaligned() };
+        let heap_len = unsafe { out_str.cast::<u8>().add(0x08).cast::<u16>().read_unaligned() } as usize;
         (heap_ptr, heap_len)
     };
     if ptr.is_null() || len == 0 || len > MAX_TEXT_BYTES {
@@ -819,24 +839,20 @@ unsafe extern "system" fn subtitle_resolve_hook(
         return;
     };
 
-    if CAPTURE.get().is_some() {
-        record_capture_hash(hash, text);
-    }
-
-    let replacement_owned: Option<String> = if let Some(hit) = lookup_hash_or_text(hash, text) {
-        hit.to_str().ok().map(str::to_owned)
+    let replacement: Option<std::borrow::Cow<'_, str>> = if let Some(hit) = lookup_hash_or_text(hash, text) {
+        hit.to_str().ok().map(std::borrow::Cow::Borrowed)
     } else {
         let (prefix, body) = split_leading_rage_tags(text);
         if !prefix.is_empty() && !body.is_empty() {
             lookup_text(body)
                 .and_then(|hit| hit.to_str().ok())
-                .map(|tr| format!("{prefix}{tr}"))
+                .map(|tr| std::borrow::Cow::Owned(format!("{prefix}{tr}")))
         } else {
             None
         }
     };
 
-    if let Some(translated) = replacement_owned {
+    if let Some(translated) = replacement {
         let reset: AtStringResetFn = unsafe { std::mem::transmute(reset_addr) };
         let append: AtStringAppendFn = unsafe { std::mem::transmute(append_addr) };
         let bytes = translated.as_bytes();
@@ -844,7 +860,41 @@ unsafe extern "system" fn subtitle_resolve_hook(
             reset(out_str);
             append(out_str, bytes.as_ptr(), bytes.len() as u32);
         }
+    } else if CAPTURE.get().is_some() {
+        record_capture_hash(hash, text);
     }
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn subtitle_resolve_hook(
+    slot: *mut c_void,
+    hash: u32,
+    out_str: *mut c_void,
+) {
+    let orig_addr = SUBTITLE_RESOLVE_ORIG.load(Ordering::Acquire);
+    if orig_addr == 0 {
+        return;
+    }
+    let orig: SubtitleResolveFn = unsafe { std::mem::transmute(orig_addr) };
+    unsafe { orig(slot, hash, out_str) };
+    unsafe { rewrite_at_string(hash, out_str) };
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn at_string_lookup_hook(out_str: *mut c_void, hash: u32) -> u8 {
+    let orig_addr = AT_STRING_LOOKUP_ORIG.load(Ordering::Acquire);
+    if orig_addr == 0 {
+        return 0;
+    }
+    let orig: AtStringLookupFn = unsafe { std::mem::transmute(orig_addr) };
+    let changed = unsafe { orig(out_str, hash) };
+    // `orig` returns `0` when `hash` matches the cached hash at `[out_str + 0x10]`,
+    // yet still calls `0x0375dd50` and overwrites `out_str` back to English.
+    // Always rewrite whenever `hash != 0` so prompts like SAPA/EJEK never revert.
+    if hash != 0 {
+        unsafe { rewrite_at_string(hash, out_str) };
+    }
+    changed
 }
 
 /// Installs the Indonesian runtime localization hooks (`CTextDatabase::Lookup`
@@ -967,6 +1017,23 @@ pub unsafe fn install(
         )
     }
     .map_err(|e| format!("ResolveSubtitle detour failed: {e}"))?;
+
+    // 5. Direct `atString` text resolver (`LookupTextToAtString`, 8 callers incl. tips & cutscenes).
+    let at_lookup_at = image
+        .code_address(AT_STRING_LOOKUP_RVA)
+        .map_err(|e| e.to_string())?;
+    let at_lookup_replacement = at_string_lookup_hook as AtStringLookupFn as usize;
+    // SAFETY: verified 8-byte prologue at `0x022DB6C0` with no RIP-relative ops.
+    unsafe {
+        larp_loader::detour(
+            at_lookup_at,
+            AT_STRING_LOOKUP_ENTRY,
+            &[],
+            at_lookup_replacement,
+            &AT_STRING_LOOKUP_ORIG,
+        )
+    }
+    .map_err(|e| format!("LookupTextToAtString detour failed: {e}"))?;
     Ok(dict_len)
 }
 
