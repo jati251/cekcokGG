@@ -5,8 +5,8 @@
 # cekcokGG `v0.6.5`
 
 <p>
-  <a href="README.md"><img src="https://img.shields.io/badge/EN_%C2%B7_English-6366f1?style=for-the-badge" alt="English" /></a>
-  <a href="README.id.md"><img src="https://img.shields.io/badge/ID_%C2%B7_Bahasa_Indonesia-334155?style=for-the-badge" alt="Bahasa Indonesia" /></a>
+  <a href="README.md"><img src="https://img.shields.io/badge/EN-6366f1?style=for-the-badge" alt="EN" /></a>
+  <a href="README.id.md"><img src="https://img.shields.io/badge/ID-334155?style=for-the-badge" alt="ID" /></a>
 </p>
 
 **Windows x64 Xbox Series compatibility layer** (forked from **VODKA** / `larp`) focused on smooth frame rates, lower RAM/VRAM usage, NVIDIA RTX, AMD Radeon, Intel Arc UMA handhelds, experimental Linux (Proton/Wine), and built-in **Bahasa Indonesia (`id-ID`)** localization.

@@ -5,8 +5,8 @@
 # cekcokGG `v0.6.5`
 
 <p>
-  <a href="README.md"><img src="https://img.shields.io/badge/EN_%C2%B7_English-334155?style=for-the-badge" alt="English" /></a>
-  <a href="README.id.md"><img src="https://img.shields.io/badge/ID_%C2%B7_Bahasa_Indonesia-6366f1?style=for-the-badge" alt="Bahasa Indonesia" /></a>
+  <a href="README.md"><img src="https://img.shields.io/badge/EN-334155?style=for-the-badge" alt="EN" /></a>
+  <a href="README.id.md"><img src="https://img.shields.io/badge/ID-6366f1?style=for-the-badge" alt="ID" /></a>
 </p>
 
 **Compatibility layer Xbox Series untuk Windows x64** (fork dari **VODKA** / `larp`) yang berfokus pada frame rate mulus, penggunaan RAM/VRAM lebih hemat, dukungan NVIDIA RTX, AMD Radeon, handheld Intel Arc UMA, dukungan eksperimental Linux (Proton/Wine), serta lokalisasi bawaan **Bahasa Indonesia (`id-ID`)**.
