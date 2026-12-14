@@ -484,8 +484,11 @@ const DLSS_MV_LOW_RES: i32 = 1 << 1;
 const DLSS_MV_JITTERED: i32 = 1 << 2;
 const DLSS_DEPTH_INVERTED: i32 = 1 << 3;
 const DLSS_AUTO_EXPOSURE: i32 = 1 << 6;
+/// `NVSDK_NGX_DLSS_Hint_Render_Preset_E`: latest CNN model, ~1.5-2.5x faster
+/// on Turing/Ampere (RTX 20/30) and UltraLight than Transformer.
+const PRESET_E: u32 = 5;
 /// `NVSDK_NGX_DLSS_Hint_Render_Preset_K`: the transformer model's default
-/// for DLAA, Quality and Balanced.
+/// for Ada/Blackwell (RTX 40/50) on Balanced/High.
 const PRESET_K: u32 = 11;
 
 /// `NVSDK_NGX_SUCCEED`.
@@ -792,8 +795,16 @@ fn probe(allocate: GetParams, destroy: DestroyParams) -> Option<Layout> {
     None
 }
 
-/// The preset asked (`LARP_DLSS_PRESET`: a letter or the number), else K.
+/// Default DLSS preset when `LARP_DLSS_PRESET` is unset: CNN (`Preset E`) on
+/// pre-Ada NVIDIA GPUs (RTX 20/30) or `ultra-light` to avoid the 1.5-2.5x
+/// Transformer Tensor Core penalty, else Transformer (`Preset K`).
+fn default_preset_for(pre_ada: bool, ultra_light: bool) -> u32 {
+    if pre_ada || ultra_light { PRESET_E } else { PRESET_K }
+}
+
+/// The preset asked (`LARP_DLSS_PRESET`: a letter or the number), else architecture-aware default.
 fn preset() -> u32 {
+    let fallback = default_preset_for(crate::host::is_nvidia_pre_ada(), crate::console::is_ultra_light());
     match std::env::var("LARP_DLSS_PRESET") {
         Ok(v) => {
             let v = v.trim();
@@ -801,11 +812,11 @@ fn preset() -> u32 {
                 Ok(n) => n,
                 Err(_) => match v.to_ascii_uppercase().as_bytes() {
                     [c @ b'A'..=b'O'] => u32::from(c - b'A') + 1,
-                    _ => PRESET_K,
+                    _ => fallback,
                 },
             }
         }
-        Err(_) => PRESET_K,
+        Err(_) => fallback,
     }
 }
 
@@ -1043,6 +1054,7 @@ pub(crate) fn dispatch_sizes() -> Option<[u32; 4]> {
     (bits != 0).then(|| [48, 32, 16, 0].map(|shift| ((bits >> shift) & 0xffff) as u32))
 }
 /// The jitter passed since the last report: x and y, least and most.
+#[cfg(feature = "diagnostics")]
 static JITTER: Mutex<Option<[f32; 4]>> = Mutex::new(None);
 /// Diagnostics: the pre-exposure passed since the last report, least and
 /// most, and how many were not finite.
@@ -1689,6 +1701,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     if upscale[0] > 0 && render[0] > 0 {
         crate::mip_bias::set_scale(Some(render[0] as f32 / upscale[0] as f32));
     }
+    #[cfg(feature = "diagnostics")]
     {
         let mut j = JITTER.lock().unwrap_or_else(|e| e.into_inner());
         let j = j.get_or_insert([f32::MAX, f32::MIN, f32::MAX, f32::MIN]);
@@ -1822,9 +1835,9 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         let fov = read(desc, 0x1A4);
         let depth_inverted = ctx.flags & FFX_DEPTH_INVERTED != 0;
         let sharpen_src = crate::sharpen::prepare_dlss_target(out, hdr);
-        let dlss_out = sharpen_src.as_ref().map_or(out, |(r, _, _)| {
-            list.keep(r);
-            r.as_raw()
+        let dlss_out = sharpen_src.as_ref().map_or(out, |p| {
+            list.keep(&p.src);
+            p.src.as_raw()
         });
 
         if let Some(guides) = crate::rr::gather(list, render, ctx.flags, color_res.as_ref()) {
@@ -1855,7 +1868,9 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                     feature.evaluated(dispatch, result);
                     (result, rr_reset)
                 };
-                state.after_foreign(list);
+                if sharpen_src.is_none() || !succeeded(result) {
+                    state.after_foreign(list);
+                }
                 list.hold(Box::new(feature));
                 if succeeded(result) {
                     if !keep_sr_with_rr() {
@@ -1901,7 +1916,9 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 feature.evaluated(dispatch, result);
                 (result, sr_reset)
             };
-            state.after_foreign(list);
+            if sharpen_src.is_none() || !succeeded(result) {
+                state.after_foreign(list);
+            }
             list.hold(Box::new(feature));
             if succeeded(result) {
                 crate::rr::took(false);
@@ -1922,8 +1939,8 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                     "DLSS: first frame evaluated"
                 );
             }
-            if let Some((src, strength, mode)) = sharpen_src {
-                crate::sharpen::record_from(list, state, &src, out, hdr, strength, mode);
+            if let Some(prepared) = sharpen_src {
+                crate::sharpen::record_from(list, state, &prepared, out, hdr);
             }
             // The frame's depth, motion vectors and camera, for the frame
             // generated at its present.
@@ -2161,5 +2178,13 @@ mod tests {
                 assert_eq!(perf_quality(width as f32 / output as f32), expected, "{output} at {scale}");
             }
         }
+    }
+
+    #[test]
+    fn default_preset_picks_cnn_e_on_pre_ada_or_ultra_light_and_transformer_k_otherwise() {
+        assert_eq!(super::default_preset_for(true, false), super::PRESET_E);
+        assert_eq!(super::default_preset_for(false, true), super::PRESET_E);
+        assert_eq!(super::default_preset_for(true, true), super::PRESET_E);
+        assert_eq!(super::default_preset_for(false, false), super::PRESET_K);
     }
 }

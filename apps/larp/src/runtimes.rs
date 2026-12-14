@@ -485,7 +485,11 @@ fn set_env_if_unset(key: &str, value: &Path) {
 
 /// Computes the `(env_var, path)` pairs to wire up for runtime components
 /// already present beside `cekcokgg.exe` whose env vars are currently unset.
-fn present_env_bindings(exe_dir: &Path, env: &EnvSnapshot) -> Vec<(&'static str, PathBuf)> {
+fn present_env_bindings(
+    exe_dir: &Path,
+    env: &EnvSnapshot,
+    settings: &SettingsSnapshot,
+) -> Vec<(&'static str, PathBuf)> {
     let mut bindings = Vec::new();
     let mut seen_dlss = false;
     for component in Component::ALL {
@@ -511,8 +515,24 @@ fn present_env_bindings(exe_dir: &Path, env: &EnvSnapshot) -> Vec<(&'static str,
                 }
             }
             Component::Mfg => {
-                // Never auto-inject NVIDIA MFG-Unlocker in Handheld or Pascal 4GB mode.
-                if !env.handheld && !env.pascal_4gb && env.mfg_unlocker.is_none() {
+                // Never auto-inject NVIDIA MFG-Unlocker in Handheld or Pascal 4GB mode,
+                // or when frame generation is explicitly disabled / set to FSR or XeSS.
+                let fg_explicitly_off = env
+                    .frame_generation
+                    .as_deref()
+                    .or(settings.frame_generation.as_deref())
+                    .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no" | "disabled"));
+                let fg_non_dlss = env
+                    .frame_generator
+                    .as_deref()
+                    .or(settings.frame_generator.as_deref())
+                    .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "fsr" | "xess" | "2" | "3"));
+                if !env.handheld
+                    && !env.pascal_4gb
+                    && !fg_explicitly_off
+                    && !fg_non_dlss
+                    && env.mfg_unlocker.is_none()
+                {
                     bindings.push(("LARP_MFG_UNLOCKER", dir.join("MFGUnlocker.dll")));
                 }
             }
@@ -532,8 +552,8 @@ fn present_env_bindings(exe_dir: &Path, env: &EnvSnapshot) -> Vec<(&'static str,
     bindings
 }
 
-fn populate_present_env(exe_dir: &Path, env: &EnvSnapshot) {
-    for (key, path) in present_env_bindings(exe_dir, env) {
+fn populate_present_env(exe_dir: &Path, env: &EnvSnapshot, settings: &SettingsSnapshot) {
+    for (key, path) in present_env_bindings(exe_dir, env, settings) {
         set_env_if_unset(key, &path);
     }
 }
@@ -555,17 +575,18 @@ pub fn ensure_before_run(settings_file: &Path) {
         return;
     };
 
+    let settings = SettingsSnapshot::load(settings_file);
+
     // Always wire up locally present runtimes beside cekcokgg.exe (e.g. when
     // launched from Americas Launcher's `custom` slot or standalone CLI where
     // LARP_MFG_UNLOCKER / LARP_FSR_PATH / LARP_XESS_PATH are not pre-populated).
-    populate_present_env(exe_dir, &env);
+    populate_present_env(exe_dir, &env, &settings);
 
     if is_disabled(&env) {
         tracing::debug!("runtimes: pre-flight auto-download disabled by LARP_NO_AUTO_RUNTIMES");
         return;
     }
 
-    let settings = SettingsSnapshot::load(settings_file);
     let missing = missing_components(exe_dir, &settings, &env);
     if missing.is_empty() {
         return;
@@ -585,7 +606,7 @@ pub fn ensure_before_run(settings_file: &Path) {
 
     match run_get_runtimes(exe_dir, &missing) {
         Ok(true) => {
-            populate_present_env(exe_dir, &env);
+            populate_present_env(exe_dir, &env, &settings);
             tracing::info!(
                 installed = %joined,
                 destination = %exe_dir.display(),
@@ -594,7 +615,7 @@ pub fn ensure_before_run(settings_file: &Path) {
             println!("runtimes       verified and ready [{joined}]");
         }
         Ok(false) => {
-            populate_present_env(exe_dir, &env);
+            populate_present_env(exe_dir, &env, &settings);
             tracing::warn!(
                 missing = %joined,
                 destination = %exe_dir.display(),
@@ -900,8 +921,9 @@ mod tests {
             dir.install(component);
         }
 
+        let empty_settings = SettingsSnapshot::default();
         // Desktop: wires DLSS, Streamline, MFG-Unlocker, FSR, and XeSS.
-        let bindings = present_env_bindings(dir.path(), &EnvSnapshot::default());
+        let bindings = present_env_bindings(dir.path(), &EnvSnapshot::default(), &empty_settings);
         assert!(bindings.contains(&("LARP_DLSS_PATH", dir.path().join("dlss"))));
         assert!(bindings.contains(&("LARP_STREAMLINE_DIR", dir.path().join("streamline"))));
         assert!(bindings.contains(&(
@@ -911,12 +933,17 @@ mod tests {
         assert!(bindings.contains(&("LARP_FSR_PATH", dir.path().join("fsr"))));
         assert!(bindings.contains(&("LARP_XESS_PATH", dir.path().join("xess"))));
 
+        // When frame_generation = off in settings.ini, MFG-Unlocker is not injected.
+        let fg_off = SettingsSnapshot::from_ini("frame_generation = off\n");
+        let fg_off_bindings = present_env_bindings(dir.path(), &EnvSnapshot::default(), &fg_off);
+        assert!(!fg_off_bindings.iter().any(|(k, _)| *k == "LARP_MFG_UNLOCKER"));
+
         // Handheld mode never auto-injects MFG-Unlocker, while still wiring XeSS/FSR.
         let handheld = EnvSnapshot {
             handheld: true,
             ..EnvSnapshot::default()
         };
-        let hh_bindings = present_env_bindings(dir.path(), &handheld);
+        let hh_bindings = present_env_bindings(dir.path(), &handheld, &empty_settings);
         assert!(!hh_bindings.iter().any(|(k, _)| *k == "LARP_MFG_UNLOCKER"));
         assert!(hh_bindings.contains(&("LARP_XESS_PATH", dir.path().join("xess"))));
         assert!(hh_bindings.contains(&("LARP_FSR_PATH", dir.path().join("fsr"))));
@@ -926,7 +953,7 @@ mod tests {
             mfg_unlocker: Some("off".into()),
             ..EnvSnapshot::default()
         };
-        let opt_out_bindings = present_env_bindings(dir.path(), &opt_out);
+        let opt_out_bindings = present_env_bindings(dir.path(), &opt_out, &empty_settings);
         assert!(!opt_out_bindings.iter().any(|(k, _)| *k == "LARP_MFG_UNLOCKER"));
     }
 }

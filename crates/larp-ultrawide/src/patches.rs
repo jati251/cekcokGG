@@ -1063,6 +1063,87 @@ impl Gate {
 /// The gate of this process's patcher.
 pub(crate) static GATE: Gate = Gate::new();
 
+/// Synchronously applies all requested ultrawide patches to the already-mapped
+/// game image at `base` before title execution begins.
+pub fn patch_mapped(base: usize, o: &Options) -> bool {
+    if GATE.closed() {
+        eprintln!("uw: the host went on without the patches; none made");
+        return false;
+    }
+    let read = |rva: usize, n: usize| -> Option<Vec<u8>> { peek(base + rva, n) };
+    let Some(id) = image_id(&read).filter(|id| id.1 >= GAME_MIN_SIZE) else {
+        eprintln!("uw: mapped image at {base:#x} is not a recognized game image; no ultrawide patches");
+        return false;
+    };
+    if !(is_game_image(id, &read) && version_ok(o, id)) {
+        eprintln!("uw: mapped image at {base:#x} did not pass version/image check; no ultrawide patches");
+        return false;
+    }
+    let hud_at = if hud_k(o).is_some() && read(SETVP, 6) == Some(hex("56574883ec68")) {
+        let mem = alloc_near(base, &read, HUD_MEM);
+        if mem.is_none() {
+            eprintln!("uw: no memory near the game for the HUD scale");
+        }
+        mem.map(|m| m - base)
+    } else {
+        None
+    };
+    let pages_at = if !o.hosted && pool_px(o).is_some() && read(0x1d488b1, 5) == Some(hex("be602c0000")) {
+        alloc_near(base, &read, PAGES_MEM).map(|m| m - base)
+    } else {
+        None
+    };
+    let native = o.disable_upscaling != DisableUpscaling::Off
+        || full_render_scale(&read).is_some_and(|p| p.is_empty());
+    let mut extra = memory_only(o, hud_at, pages_at);
+    extra.extend(lighting(o, native, tiles::create_device as *const () as u64));
+    let extra_bad = differing(&extra, &read);
+    let list = patch_list(o, &read).map(|mut l| {
+        if extra_bad.is_empty() {
+            l.extend(extra);
+        } else {
+            eprintln!(
+                "uw: game code differs at {}; HUD scale, menu and page pool patches left out",
+                offsets(&extra_bad)
+            );
+        }
+        l
+    });
+    match list {
+        Ok(list) => {
+            if o.disable_upscaling == DisableUpscaling::Full
+                && list.iter().any(|(at, _, _)| *at == 0x007e_9421 || *at == 0x028e_f69a)
+            {
+                eprintln!("uw: disable_upscaling = full: disabled active FSR_4K/upscaler patch in memory");
+            }
+            if !GATE.begin() {
+                eprintln!("uw: the host went on without the patches; none made");
+                return false;
+            }
+            tiles::GAME.store(base, std::sync::atomic::Ordering::Relaxed);
+            for (at, _, new) in &list {
+                let mut old = 0u32;
+                unsafe {
+                    VirtualProtect((base + at) as *mut c_void, new.len(), 0x40, &mut old);
+                    std::ptr::copy_nonoverlapping(new.as_ptr(), (base + at) as *mut u8, new.len());
+                    VirtualProtect((base + at) as *mut c_void, new.len(), old, &mut old);
+                }
+            }
+            GATE.finish();
+            eprintln!("uw: patched the game in memory at {base:#x} ({} patches)", list.len());
+            true
+        }
+        Err(bad) => {
+            if bad.is_empty() {
+                eprintln!("uw: game image not found in memory; no ultrawide patches");
+            } else {
+                eprintln!("uw: game code differs at {}; no ultrawide patches", offsets(&bad));
+            }
+            false
+        }
+    }
+}
+
 pub fn memory_patcher(o: Options) {
     let start = std::time::Instant::now();
     // VODKA: built into vodka.exe, whose own image is large enough to look like a candidate; skip it.

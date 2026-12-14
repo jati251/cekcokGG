@@ -98,7 +98,7 @@ pub(crate) fn run_nvprofile_elevated(_exe: &Path, _root: &Path) -> bool {
 
 /// Warns in the launcher console before Play / Prepare Shaders when foreign
 /// files (such as Victory/ReVictory or LarpCity shader packs) are mixed into
-/// VODKA's `shader-replace/` folder.
+/// cekcokGG's `shader-replace/` folder.
 fn warn_foreign_shaders(config: &Config, root: &Path, output: &mut Output) {
     let Some(dir) = crate::pcsetup::resolve_shader_replace_dir(config, root) else {
         return;
@@ -420,15 +420,22 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         None
     };
     let is_handheld = launch.handheld_mode || launch.console.eq_ignore_ascii_case("handheld");
+    let fg_off = saved_settings.get("frame_generation").map(String::as_str) == Some("off");
+    let fg_non_dlss = matches!(
+        saved_settings.get("frame_generator").map(String::as_str),
+        Some("fsr" | "xess")
+    );
     if let Some(mult) = xess_fg_mult {
         child.env("LARP_XESS_FG", mult);
-    } else if (!is_handheld
-        || saved_settings.get("frame_generator").map(String::as_str) == Some("dlss"))
+    } else if !fg_off
+        && !fg_non_dlss
+        && (!is_handheld
+            || saved_settings.get("frame_generator").map(String::as_str) == Some("dlss"))
         && let Some(mfg) =
             resolve_mfg_unlocker(root, &paths.game_dir, launch, streamline_dir.is_some())?
     {
         child.env("LARP_MFG_UNLOCKER", mfg);
-        // VODKA already configures the unlocker: keep its first-launch menu closed.
+        // cekcokGG already configures the unlocker: keep its first-launch menu closed.
         let ini = root.join(MFG_UI_INI);
         let text = fs::read_to_string(&ini).unwrap_or_default();
         if let Some(seen) = mfg_menu_marked_seen(&text)
@@ -679,11 +686,15 @@ impl Output {
 
 impl Runner {
     pub fn busy(&self) -> bool {
-        self.active.lock().unwrap().kind.is_some()
+        self.active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .kind
+            .is_some()
     }
 
     pub fn stop(&self) -> Result<()> {
-        let mut active = self.active.lock().unwrap();
+        let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
         if active.kind.is_some() {
             active.cancelled = true;
             if let Some(child) = active.child.as_mut()

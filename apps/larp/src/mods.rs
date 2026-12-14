@@ -142,7 +142,7 @@ fn mod_dirs() -> Vec<PathBuf> {
 /// then, and the back-buffer block, heaps and page pool stay this layer's
 /// (`hooks` capacities and `backbuffer_budget`, sized from that output).
 /// `game_dir` is the title's folder (its version check).
-pub fn start_ultrawide(game_dir: Option<&Path>) {
+pub fn start_ultrawide(game_dir: Option<&Path>, image_base: usize) {
     let toggled = std::env::var("LARP_ULTRAWIDE").is_ok_and(|v| v.trim() == "1");
     let custom = unlisted_resolution();
     if !toggled && custom.is_none() {
@@ -151,7 +151,7 @@ pub fn start_ultrawide(game_dir: Option<&Path>) {
     let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|d| d.join("ultrawide"))) else {
         return;
     };
-    let started = larp_ultrawide::start_at(dir, game_dir.map(Path::to_path_buf), custom);
+    let started = larp_ultrawide::start_at_mapped(dir, game_dir.map(Path::to_path_buf), custom, image_base);
     if started.patching && started.res.is_some() {
         // Asked at the title's first settings apply: whether the patches went
         // in, which the output size and the back-buffer budget follow.

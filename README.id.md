@@ -2,7 +2,7 @@
 
 ![cekcokGG Banner](assets/banner.png)
 
-# cekcokGG `v0.6.5`
+# cekcokGG `v0.6.7`
 
 <p>
   <a href="README.md"><img src="https://img.shields.io/badge/EN-334155?style=for-the-badge" alt="EN" /></a>
@@ -11,7 +11,7 @@
 
 **Compatibility layer Xbox Series untuk Windows x64** (fork dari **VODKA** / `larp`) yang berfokus pada frame rate mulus, penggunaan RAM/VRAM lebih hemat, dukungan NVIDIA RTX, AMD Radeon, handheld Intel Arc UMA, dukungan eksperimental Linux (Proton/Wine), serta lokalisasi bawaan **Bahasa Indonesia (`id-ID`)**.
 
-[![Versi](https://img.shields.io/badge/versi-v0.6.5-6366f1?style=flat-square)](CHANGELOG.md)
+[![Versi](https://img.shields.io/badge/versi-v0.6.7-6366f1?style=flat-square)](CHANGELOG.md)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20Linux%20(Proton%2FWine)-0ea5e9?style=flat-square)](#spesifikasi-minimum)
 [![GPU](https://img.shields.io/badge/GPU-NVIDIA%20%7C%20AMD%20Radeon%20%7C%20Intel%20Arc-10b981?style=flat-square)](#spesifikasi-minimum)
 [![Lokalisasi](https://img.shields.io/badge/id--ID-650%2C331%20entri-f59e0b?style=flat-square)](CHANGELOG.md)
@@ -38,14 +38,15 @@
 > **Tidak menyertakan file game.** Repositori ini dan arsip rilisnya tidak berisi binary game, aset, save data, cache, maupun DLL SDK berpemilik. Anda harus menyediakan salinan legal gim Xbox Series Anda sendiri (`game_scarlett_master.exe`).
 
 > [!WARNING]
-> **Proyek eksperimental.** `cekcokGG` adalah fork yang sedang aktif dikembangkan dari **VODKA** (`larp`). Selalu cadangkan (backup) save data Anda dan jangan pernah mengekstrak `cekcokGG` di dalam folder game asli Anda.
+> **Proyek eksperimental.** `cekcokGG` adalah fork yang sedang aktif dikembangkan dari **VODKA** (`larp`). Selalu cadangkan (backup) save data Anda dan ekstrak `cekcokGG` ke **subfolder tersendiri** (misalnya `<folder_game>\cekcokGG\`), jangan dicampur langsung di root folder yang sama dengan `game_scarlett_master.exe`.
 
 ---
 
 ## Mulai Cepat (Untuk Pemain)
 
-1. **Unduh & ekstrak** `cekcokgg-win64.zip` ke **foldernya sendiri** (misalnya `C:\Games\cekcokGG\`).
-   - **Jangan** ekstrak ke dalam folder game GTA VI.
+1. **Unduh & ekstrak** `cekcokgg-win64.zip` ke **subfolder di dalam folder game Anda** (misalnya `C:\Games\Grand Theft Auto VI\cekcokGG\`).
+   - Menaruhnya di subfolder dalam direktori game membuat `cekcokgg-launcher.exe` otomatis mendeteksi `game_scarlett_master.exe`.
+   - **Jangan** campur langsung file hasil ekstrak di folder yang sama persis dengan `game_scarlett_master.exe`.
    - Pastikan `cekcokgg.exe`, `cekcokgg-launcher.exe`, `shader-replace\`, dan `scripts\` tetap berada dalam satu folder.
 2. **Buka `cekcokgg-launcher.exe`.**
    - Pilih folder game Anda yang berisi `game_scarlett_master.exe`.
@@ -55,34 +56,34 @@
    - **Bahasa:** `English` atau `Bahasa Indonesia (Mod)` *(sudah tertanam langsung di `cekcokgg.exe` — berjalan offline tanpa perlu file JSON tambahan)*.
    - *(Disarankan sebelum main pertama kali)* Klik **Prepare Shaders** untuk mengurangi stutter saat bermain.
 
-[↑ Atas](#cekcokgg-v065)
+[↑ Atas](#cekcokgg-v067)
 
 ---
 
-## Yang Baru di v0.6.5
+## Yang Baru di v0.6.7
 
-- **Lokalisasi Bahasa Indonesia (`id-ID`) Offline Bawaan (`650.331` entri):**
-  - Sudah terpasang langsung di dalam `cekcokgg.exe` dan berjalan 100% offline — tidak memerlukan file JSON tambahan di disk.
-  - 5 runtime hook mencakup UI, Scaleform, Help Tips, prompt dunia 3D, dialog, dan subtitle cutscene (`CTextDatabase::Lookup`, `string_assign`, `CTextObject::SetResolvedText`, `ResolveSubtitle`, dan `LookupTextToAtString`).
-- **Audit & Penyempurnaan Performa:**
-  - Memperbaiki toggle **Async Compute Queue** di Launcher (`LARP_ASYNC_COMPUTE=0|1`) pada GPU AMD dan NVIDIA.
-  - Memperbaiki flag CLI `--console handheld` dan `--console pascal-4gb` agar mengaktifkan profilnya sebelum memuat pengaturan.
-  - Memperbaiki sanitasi D3D12 Enhanced Barrier untuk compute queue, race condition urutan antrean `submitahead`, pengecekan anggaran frame-cached `cardmem`, serta kompatibilitas descriptor-heap 1M/2M lintas vendor pada AMD/Intel.
-  - Mengaktifkan native RAGE VRS (`Mode::On`) di GPU Intel Arc serta mengurangi beban ALU/tekstur pada shadow ray tracing, volumetric froxel marching, dan shader cloud density blur.
-  - Menghilangkan alokasi heap per-miss pada text lookup, kunci mutex ganda di `call_after`, dan pemindaian tag linear saat mengemudi.
-- **Perbaikan Interior RTGI / Shadow Blotch (`v0.6.4`) & Startup Precompile (`v0.6.3`):**
-  - Menonaktifkan `LARP_RT_BEHIND_CULL` secara default untuk menghilangkan kedipan bercak (blotch) GI/bayangan temporal di dalam ruangan saat kamera diam.
-  - Precompile shader Phone, Gallery, dan Snapmatic saat startup, membatasi UMA RAM trim hanya saat sisa RAM < 2 GiB, dan menambahkan pintasan gamepad untuk F9/F10.
+- **Motion Blur Default Off:** `motion_blur` kini otomatis `off` di semua profil (`Low`, `Xbox S`, dan `Xbox X`) untuk visual lebih bersih dan FPS lebih baik saat kamera bergerak (tetap bisa diubah lewat `settings.ini`, Launcher, atau F10).
+- **Audit Performa Core GPU, DXIL & Engine:** Penambahan subsistem `async_residency`, `detile_gpu`, `perf_flags`, dan `refill`, penyempurnaan barrier/queue/cardmem/rt/shader-cache D3D12, pembaruan pass optimizer DXIL & shader pengganti, serta polesan HLE, ultrawide, dan launcher.
+- **Hook Lokalisasi ke-5 & Dokumentasi:** Penambahan hook `LookupTextToAtString`, pencegahan revert `SAPA`/`EJEK`, penambahan [`README.id.md`](README.id.md), panduan ekstrak ke subfolder game, dan dokumentasi workflow GitHub Actions.
 
 <details>
-<summary>Sorotan Versi Sebelumnya (v0.6.2)</summary>
+<summary>Sorotan Versi Sebelumnya (v0.6.5)</summary>
+
+- **Lokalisasi Bahasa Indonesia (`id-ID`) Offline Bawaan (`650.331` entri):** Tertanam langsung di `cekcokgg.exe` dengan 5 runtime hook yang mencakup UI, Scaleform, Help Tips, prompt 3D, dialog, dan subtitle cutscene.
+- **Performa & Kompatibilitas:** Perbaikan toggle **Async Compute Queue** di Launcher (`LARP_ASYNC_COMPUTE=0|1`), urutan startup `--console handheld` / `--console pascal-4gb`, sanitasi Enhanced Barrier compute, race `submitahead`, dan aktivasi native RAGE VRS di Intel Arc.
+- **v0.6.3–v0.6.4:** Menonaktifkan `LARP_RT_BEHIND_CULL` secara default (mengatasi kedipan bercak GI/bayangan interior), precompile shader Phone/Gallery/Snapmatic saat startup, dan pintasan gamepad F9/F10.
+
+</details>
+
+<details>
+<summary>Sorotan Versi Awal (v0.6.0–v0.6.2)</summary>
 
 - **Dukungan AMD Radeon & Linux Eksperimental (Porting dari VODKA v0.7.0–v0.7.1):** Kebijakan shader/pipeline AMD Radeon (`LARP_PLAIN_INTS`, `LARP_COHERENT_VIEWS`, `LARP_BVH_FENCES`, `LARP_HEAP_FIRST_LANE`, `LARP_NO_LIVE_QUADS`, `LARP_KILLS_GO_ON`, `LARP_AMD_FAST_FP`, `LARP_CLASSIFIER_UINT`, `LARP_HEAP_NONUNIFORM`, skip prepass kaca mobil RDNA 2 / RX 9000, guard compiler SEH `amdxc64.dll`, fallback Wave64→Wave32), launcher Linux Python/Tk, wrapper Proton/Wine di [`linux/`](linux/README.md), dan `--prepare-mode` (`full` / `balanced` / `fast`).
 - **Fondasi Inti (`v0.6.0–v0.6.1`):** Profil konsol 3 tingkat (`Low` / `Xbox S` / `Xbox X`), pengurangan pipeline warm startup (`106k → 8k`), desain ulang Launcher Home & overlay F9/F10, serta dokumentasi internal GTA VI di [`docs/game/`](docs/game/README.md).
 
 </details>
 
-Lihat [`CHANGELOG.md`](CHANGELOG.md) untuk riwayat versi lengkap. &nbsp;|&nbsp; [↑ Atas](#cekcokgg-v065)
+Lihat [`CHANGELOG.md`](CHANGELOG.md) untuk riwayat versi lengkap. &nbsp;|&nbsp; [↑ Atas](#cekcokgg-v067)
 
 ---
 
@@ -101,7 +102,7 @@ Mode CLI khusus **`--console handheld`** (Intel Arc / handheld UMA) dan **`--con
 > [!NOTE]
 > Jebakan visual/FPS yang sudah diketahui (`LARP_RAM_TRIM`, `LARP_RTGI_ONLY`, Foveated `VRS+` di desktop, dll.) didokumentasikan di [`docs/THINGS_THAT_DONT_WORK.md`](docs/THINGS_THAT_DONT_WORK.md).
 
-[↑ Atas](#cekcokgg-v065)
+[↑ Atas](#cekcokgg-v067)
 
 ---
 
@@ -117,7 +118,7 @@ Mode CLI khusus **`--console handheld`** (Intel Arc / handheld UMA) dan **`--con
 - **Runtime:** Direct3D 12 Agility SDK `1.620.2`, SDL3, dan DLL upscaler GPU Anda — diunduh otomatis sebelum bermain oleh `cekcokgg-launcher.exe`, `cekcokgg.exe`, atau `scripts\get-runtimes.ps1`.
 - **Memori:** Disarankan 16 GB RAM (Windows pagefile aktif — tab **Setup** di Launcher akan memeriksanya untuk Anda).
 
-[↑ Atas](#cekcokgg-v065)
+[↑ Atas](#cekcokgg-v067)
 
 ---
 
@@ -130,7 +131,7 @@ Mode CLI khusus **`--console handheld`** (Intel Arc / handheld UMA) dan **`--con
    Get-FileHash -Algorithm SHA256 .\cekcokgg-win64.zip
    ```
    Cocokkan hasilnya dengan `SHA256SUMS.txt`.
-2. Ekstrak `cekcokgg-win64.zip` ke folder terpisah di luar direktori game (mis. `C:\Games\cekcokGG\`).
+2. Ekstrak `cekcokgg-win64.zip` ke subfolder tersendiri di dalam direktori game Anda (mis. `C:\Games\Grand Theft Auto VI\cekcokGG\`) agar launcher otomatis mendeteksi `game_scarlett_master.exe` tanpa mencampur file di root folder game.
 3. Jalankan **`cekcokgg-launcher.exe`**.
 4. Arahkan ke folder game Anda yang berisi **`game_scarlett_master.exe`** (mis. `C:\Games\Grand Theft Auto VI\game`).
 5. Buka tab **Setup** (**PC Setup**) dan terapkan perbaikan yang disarankan (Windows pagefile, versi driver, DLL runtime).
@@ -167,7 +168,7 @@ Linux x86-64 berjalan secara eksperimental via **Proton (umu-launcher)** atau **
 - **Impor Save LarpCity:** Tersedia di tab **Setup** pada Launcher.
 - **Mod:** Letakkan mod `.dll` / `.asi` tepercaya di dalam folder `mods\` di samping `cekcokgg.exe` (atau atur `LARP_MODS_DIR`; nonaktifkan semua mod dengan `LARP_NO_MODS=1`).
 
-[↑ Atas](#cekcokgg-v065)
+[↑ Atas](#cekcokgg-v067)
 
 ---
 
@@ -178,7 +179,7 @@ Mendukung raw mouse aiming 1:1 native, kontrol mengemudi/perahu/pesawat yang kon
 | Tombol | Fungsi |
 | --- | --- |
 | **`F9`** | Ganti mode HUD performa: **Off → Simple** (FPS, FG, frametime, 1% low) **→ Full** (grafik, GPU/CPU, RAM/VRAM, pipeline) **→ Off** |
-| **`F10`** | Buka menu pengaturan in-game **cekcokGG v0.6.5** & editor **Controls** langsung (resolusi, profil, upscaler, HDR, post-FX, keybind) |
+| **`F10`** | Buka menu pengaturan in-game **cekcokGG v0.6.7** & editor **Controls** langsung (resolusi, profil, upscaler, HDR, post-FX, keybind) |
 | **`F5`** | Paksa toggle konteks kontrol Berjalan Kaki (On-Foot) |
 | **`F6`** | Kunci / buka kunci kursor |
 | **`F7`** | Toggle Kamera Orang Pertama (First-Person View) |
@@ -186,7 +187,7 @@ Mendukung raw mouse aiming 1:1 native, kontrol mengemudi/perahu/pesawat yang kon
 | **`[` / `]`** | Ubah `AimSensitivity` secara langsung |
 | **`Alt+Enter`** | Toggle Borderless Fullscreen / Windowed |
 
-[↑ Atas](#cekcokgg-v065)
+[↑ Atas](#cekcokgg-v067)
 
 ---
 
@@ -237,7 +238,7 @@ Periksa `%LOCALAPPDATA%\cekcokgg\data\<TITLE_ID>\crashes.log` serta laci **Conso
 
 </details>
 
-[↑ Atas](#cekcokgg-v065)
+[↑ Atas](#cekcokgg-v067)
 
 ---
 
@@ -286,9 +287,14 @@ Flag berguna:
 
 Untuk cross-build CLI Windows di Linux, lihat [`linux/README.md`](linux/README.md) (`bash linux/build.sh`).
 
+### GitHub Actions (CI & Rilis Otomatis)
+
+- **Rilis Windows (`.github/workflows/release.yml`):** Berjalan di `windows-2025` (otomatis jalan saat push tag `v*` atau manual lewat **Actions → Release → Run workflow** dengan input `tag` opsional). Mengompilasi `cekcokgg.exe` + `cekcokgg-launcher.exe`, mengemas `cekcokgg-win64.zip` + `SHA256SUMS.txt`, lalu mempublikasikan GitHub Release.
+- **Cek Linux (`.github/workflows/linux.yml`):** Berjalan di `ubuntu-24.04` pada pull request yang menyentuh `linux/` atau file build inti (serta lewat `workflow_dispatch`) untuk menjalankan `shellcheck`, `linux/tests/launcher.sh`, dan pengujian paket Python/Tk.
+
 </details>
 
-[↑ Atas](#cekcokgg-v065)
+[↑ Atas](#cekcokgg-v067)
 
 ---
 
@@ -327,7 +333,7 @@ Untuk cross-build CLI Windows di Linux, lihat [`linux/README.md`](linux/README.m
 
 </details>
 
-[↑ Atas](#cekcokgg-v065)
+[↑ Atas](#cekcokgg-v067)
 
 ---
 
@@ -360,7 +366,7 @@ flowchart LR
 
 </details>
 
-[↑ Atas](#cekcokgg-v065)
+[↑ Atas](#cekcokgg-v067)
 
 ---
 

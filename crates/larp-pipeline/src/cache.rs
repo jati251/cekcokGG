@@ -11,11 +11,18 @@ pub struct CacheKey(blake3::Hash);
 
 impl CacheKey {
     pub fn new(converter: &dyn Converter, input: &[u8]) -> Self {
+        Self::new_parts(converter, &[input])
+    }
+
+    /// Computes a cache key over multiple slices without allocating a concatenated buffer.
+    pub fn new_parts(converter: &dyn Converter, parts: &[&[u8]]) -> Self {
         let mut h = blake3::Hasher::new();
         h.update(converter.id().as_bytes());
         h.update(&[0]);
         h.update(&converter.version().to_le_bytes());
-        h.update(input);
+        for part in parts {
+            h.update(part);
+        }
         CacheKey(h.finalize())
     }
 
@@ -46,8 +53,18 @@ impl Cache {
 
     /// Returns the cached output for `input`, converting it first if needed.
     pub fn get_or_convert(&self, converter: &dyn Converter, input: &[u8]) -> Result<PathBuf> {
+        self.get_or_convert_parts(converter, &[], input)
+    }
+
+    /// Returns the cached output for `prefix || payload`, hashing both slices in
+    /// place on cache hits (zero temporary concatenation allocation).
+    pub fn get_or_convert_parts(&self, converter: &dyn Converter, prefix: &[u8], payload: &[u8]) -> Result<PathBuf> {
         let looking = larp_tracy::zone!("cache: look up");
-        let key = CacheKey::new(converter, input);
+        let key = if prefix.is_empty() {
+            CacheKey::new(converter, payload)
+        } else {
+            CacheKey::new_parts(converter, &[prefix, payload])
+        };
         let path = self.path_for(&key);
         let found = path.is_file();
         drop(looking);
@@ -55,6 +72,13 @@ impl Cache {
             tracing::trace!(converter = converter.id(), key = %key.to_hex(), "cache: hit");
             return Ok(path);
         }
+        let owned;
+        let input: &[u8] = if prefix.is_empty() {
+            payload
+        } else {
+            owned = [prefix, payload].concat();
+            &owned
+        };
         let output = converter
             .convert(input)
             .with_context(|| format!("converter {} v{}", converter.id(), converter.version()))?;
@@ -70,10 +94,15 @@ impl Cache {
         let written = file.write_all(&output);
         drop(file);
         let published = written.and_then(|()| std::fs::rename(&tmp, &path));
-        if published.is_err() {
+        if let Err(err) = published {
             let _ = std::fs::remove_file(&tmp);
+            // Another worker thread may have concurrently published the exact same
+            // content-addressed entry on Windows (rename returns ACCESS_DENIED / SHARING_VIOLATION).
+            if path.is_file() {
+                return Ok(path);
+            }
+            return Err(err.into());
         }
-        published?;
         Ok(path)
     }
 }

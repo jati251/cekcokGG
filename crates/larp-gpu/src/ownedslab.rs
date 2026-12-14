@@ -30,8 +30,9 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
 use windows::Win32::Graphics::Direct3D12::{
-    D3D12_HEAP_DESC, D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS, D3D12_HEAP_PROPERTIES,
-    D3D12_HEAP_TYPE_DEFAULT, ID3D12Heap,
+    D3D12_CPU_PAGE_PROPERTY_WRITE_BACK, D3D12_HEAP_DESC, D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
+    D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_CUSTOM, D3D12_HEAP_TYPE_DEFAULT,
+    D3D12_MEMORY_POOL_L0, ID3D12Heap,
 };
 
 /// The bytes of a heap.
@@ -196,26 +197,59 @@ impl<H: Clone> Slabs<H> {
     }
 }
 
+static SHARED_COUNTS: Counts = Counts {
+    live: AtomicU64::new(0),
+    kept: AtomicU64::new(0),
+};
+
 static SLABS: Mutex<Slabs<ID3D12Heap>> = Mutex::new(Slabs {
     counts: &COUNTS,
+    now: None,
+});
+
+static SHARED: Mutex<Slabs<ID3D12Heap>> = Mutex::new(Slabs {
+    counts: &SHARED_COUNTS,
     now: None,
 });
 
 /// Whether owned-copy slab placement is enabled (`LARP_COPY_SLAB`, default on).
 fn enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        !std::env::var("LARP_COPY_SLAB")
-            .ok()
-            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
-    })
+    crate::perf_flags::env_bool(&ON, "LARP_COPY_SLAB", "owned-copy slab heaps")
 }
 
 /// A heap and an offset in it, never placed before, for a buffer of
 /// `size` bytes, and the place to keep with the copy; `None` for a copy to
 /// commit on its own.
 pub(crate) fn place(size: u64) -> Option<(ID3D12Heap, u64, Placed)> {
-    if !enabled() || size == 0 || size > LARGEST {
+    if !enabled() {
+        return None;
+    }
+    place_in(&SLABS, size, false)
+}
+
+/// A small shadow buffer placed in a GPU (`shared = false`) or CPU-visible
+/// write-back (`shared = true`) slab heap (`LARP_SHADOW_SLABS`, default on).
+pub(crate) fn shadow_buffer(size: u64, shared: bool) -> Option<(windows::Win32::Graphics::Direct3D12::ID3D12Resource, Placed)> {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if size == 0 || size > LARGEST || !crate::perf_flags::env_bool(&ON, "LARP_SHADOW_SLABS", "pool small shadow buffers") {
+        return None;
+    }
+    let (heap, offset, placed) = if shared {
+        place_in(&SHARED, size, true)?
+    } else {
+        place(size)?
+    };
+    let buffer = crate::host::host()?.uav_buffer_from(&heap, offset, size)?;
+    if !crate::poolheap::hold(&buffer, &heap) {
+        return None;
+    }
+    crate::host::note_buffer(if shared { "shared" } else { "unordered access" }, &buffer, size);
+    Some((buffer, placed))
+}
+
+fn place_in(slabs_lock: &Mutex<Slabs<ID3D12Heap>>, size: u64, shared: bool) -> Option<(ID3D12Heap, u64, Placed)> {
+    if size == 0 || size > LARGEST {
         return None;
     }
     let (heap_size, slack) = slab_limits(
@@ -227,7 +261,7 @@ pub(crate) fn place(size: u64) -> Option<(ID3D12Heap, u64, Placed)> {
     // Fast path under lock: place into the current slab if it fits; otherwise check
     // `may_grow` and release the lock before calling D3D12 `CreateHeap` (1-3 ms kernel call).
     {
-        let mut slabs = SLABS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut slabs = slabs_lock.lock().unwrap_or_else(|e| e.into_inner());
         let counts = slabs.counts;
         if let Some(n) = slabs.now.as_mut()
             && let Some((at, end)) = fit_in(n.next, bytes, n.size)
@@ -242,9 +276,9 @@ pub(crate) fn place(size: u64) -> Option<(ID3D12Heap, u64, Placed)> {
         }
     }
     // Create the new heap with NO lock held so concurrent threads are never stalled.
-    let heap = make(heap_size)?;
+    let heap = make(heap_size, shared)?;
     let (result, unused_heap) = {
-        let mut slabs = SLABS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut slabs = slabs_lock.lock().unwrap_or_else(|e| e.into_inner());
         let counts = slabs.counts;
         if let Some(n) = slabs.now.as_mut()
             && let Some((at, end)) = fit_in(n.next, bytes, n.size)
@@ -273,14 +307,28 @@ pub(crate) fn place(size: u64) -> Option<(ID3D12Heap, u64, Placed)> {
     result
 }
 
-fn make(heap_size: u64) -> Option<ID3D12Heap> {
-    let host = crate::host::host()?;
-    let desc = D3D12_HEAP_DESC {
-        SizeInBytes: heap_size,
-        Properties: D3D12_HEAP_PROPERTIES {
+fn properties(shared: bool) -> D3D12_HEAP_PROPERTIES {
+    if shared {
+        D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_CUSTOM,
+            CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_WRITE_BACK,
+            MemoryPoolPreference: D3D12_MEMORY_POOL_L0,
+            ..Default::default()
+        }
+    } else {
+        D3D12_HEAP_PROPERTIES {
             Type: D3D12_HEAP_TYPE_DEFAULT,
             ..Default::default()
-        },
+        }
+    }
+}
+
+fn make(heap_size: u64, shared: bool) -> Option<ID3D12Heap> {
+    let host = crate::host::host()?;
+    let counts = if shared { &SHARED_COUNTS } else { &COUNTS };
+    let desc = D3D12_HEAP_DESC {
+        SizeInBytes: heap_size,
+        Properties: properties(shared),
         Alignment: 0,
         Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
     };
@@ -288,19 +336,26 @@ fn make(heap_size: u64) -> Option<ID3D12Heap> {
     // SAFETY: plain creation.
     let made = unsafe { host.device.CreateHeap(&desc, &mut heap) };
     let Some(heap) = made.as_ref().ok().and(heap) else {
-        static SAID: std::sync::Once = std::sync::Once::new();
-        SAID.call_once(|| {
-            tracing::warn!(error = ?made.err(), "host copies: no heap to place them in: each is made on its own (said once)")
+        static SAID: [std::sync::Once; 2] = [const { std::sync::Once::new() }; 2];
+        SAID[usize::from(shared)].call_once(|| {
+            tracing::warn!(error = ?made.err(), shared, "host copies: no heap to place them in: each is made on its own (said once)")
         });
         return None;
     };
     crate::hostmem::heap(crate::hostmem::Pool::Copies, &heap);
-    crate::host::name(&heap, || "host copies of memory the GPU owns".to_owned());
+    crate::host::name(&heap, || {
+        if shared {
+            "shared buffer copies".to_owned()
+        } else {
+            "GPU buffer copies".to_owned()
+        }
+    });
     tracing::debug!(
         heap_mb = heap_size >> 20,
-        live_mb = COUNTS.live.load(Relaxed) >> 20,
-        kept_mb = (COUNTS.kept.load(Relaxed) + heap_size) >> 20,
-        "host copies: a heap made for copies of memory the GPU owns"
+        shared,
+        live_mb = counts.live.load(Relaxed) >> 20,
+        kept_mb = (counts.kept.load(Relaxed) + heap_size) >> 20,
+        "host copies: a heap made for copies of memory"
     );
     Some(heap)
 }

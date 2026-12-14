@@ -80,7 +80,7 @@ ByteAddressBuffer open_cbv(int slot, out uint base)
 
 float mul_legacy(float a, float b)
 {
-    P float p = a * b;
+    float p = a * b;
     return (a == 0.0f || b == 0.0f) ? 0.0f : p;
 }
 
@@ -467,7 +467,7 @@ void intersect_shape2(
     float dy = g.ray_dir.y;
     float dz = g.ray_dir.z;
 
-    float hc = mul_legacy(cap_len, 0.5f);
+    float hc = ((cap_len) * (0.5f));
     float3 cv = float3(ldir_w.x * r_max, ldir_w.y * r_max, ldir_w.z * r_max);
     float3 pa = float3(mad(ldir_w.x, hc, -px), mad(ldir_w.y, hc, -py), mad(ldir_w.z, hc, -pz));
     float c1 = f16tof32(lh.w112_124.w & 65535u);
@@ -575,10 +575,10 @@ void intersect_shape3(
     float inv_u = rsqrt(dot(up_r, up_r));
     float3 u_v = float3(mul_legacy(inv_u, up_r.x), mul_legacy(inv_u, up_r.y), mul_legacy(inv_u, up_r.z));
     // Exact Rodrigues rotations around s_axis and u_v (%1502..%1694):
-    float r_p0 = mad(ang0, asfloat(0x3e22f983u), -trunc(mul_legacy(asfloat(0x3e22f983u), ang0)));
-    float r_n0 = mad(asfloat(0xbe22f983u), ang0, -trunc(mul_legacy(ang0, asfloat(0xbe22f983u))));
-    float r_p1 = mad(ang1, asfloat(0x3e22f983u), -trunc(mul_legacy(asfloat(0x3e22f983u), ang1)));
-    float r_n1 = mad(asfloat(0xbe22f983u), ang1, -trunc(mul_legacy(ang1, asfloat(0xbe22f983u))));
+    float r_p0 = mad(ang0, asfloat(0x3e22f983u), -trunc(((asfloat(0x3e22f983u)) * (ang0))));
+    float r_n0 = mad(asfloat(0xbe22f983u), ang0, -trunc(((ang0) * (asfloat(0xbe22f983u)))));
+    float r_p1 = mad(ang1, asfloat(0x3e22f983u), -trunc(((asfloat(0x3e22f983u)) * (ang1))));
+    float r_n1 = mad(asfloat(0xbe22f983u), ang1, -trunc(((ang1) * (asfloat(0xbe22f983u)))));
     float t0 = (r_p0 - round(r_p0)) * asfloat(0x40c90fdbu);
     float t1 = (r_n0 - round(r_n0)) * asfloat(0x40c90fdbu);
     float t2 = (r_p1 - round(r_p1)) * asfloat(0x40c90fdbu);
@@ -681,8 +681,8 @@ void march_segment(
     }
     else
     {
-        float s0_len = mad(sqrt(saturate(mul_legacy(asfloat(0x3e4ccccdu), proj_t0))), -20.0f, 32.0f);
-        float s1_len = ceil(mul_legacy(100.0f, proj_dt));
+        float s0_len = mad(sqrt(saturate(((asfloat(0x3e4ccccdu)) * (proj_t0)))), -20.0f, 32.0f);
+        float s1_len = ceil(((100.0f) * (proj_dt)));
         float target_steps = max(4.0f, min(s1_len, s0_len));
         // Distance-based step ceiling: distant fog is low-frequency so capping
         // march steps beyond 40 m / 80 m trims volumetric ALU with negligible visual loss.
@@ -698,7 +698,7 @@ void march_segment(
 
         uint w72 = lh.w64_76.z;
         float step_budget = (float)((w72 >> 10u) & 63u);
-        float step_coeff = mul_legacy(mul_legacy(asfloat(0x3d020821u), target_steps), step_budget);
+        float step_coeff = mul_legacy(((asfloat(0x3d020821u)) * (target_steps)), step_budget);
 
         float3 d0 = float3(p0_x - lh.pos_yxz.y, p0_y - lh.pos_yxz.x, p0_z - lh.pos_yxz.z);
         float inv_r2_16 = f16tof32(lh.w112_124.w >> 16u);
@@ -745,7 +745,7 @@ void march_segment(
                 float attk = d2k * inv_r2_16;
                 float fallk = saturate(mad(-attk, attk, 1.0f));
                 float invk = rcp(w80_lo_sq + d2k);
-                float clk = (k == 8u) ? saturate(mul_legacy(10000.0f, d2k)) : saturate(10000.0f * d2k);
+                float clk = (k == 8u) ? saturate(((10000.0f) * (d2k))) : saturate(10000.0f * d2k);
                 sum_inv = mad(w80_lo_sq, invk, sum_inv);
                 sum_fall = mad(fallk * fallk, clk, sum_fall);
                 if (k == 8u)
@@ -795,13 +795,13 @@ void march_segment(
         }
         else if (shape == 2u)
         {
-            float half_c = mul_legacy(cap_len, 0.5f);
+            float half_c = ((cap_len) * (0.5f));
             float3 cap_a = float3(mad(half_c, -ldir_w.x, lh.pos_yxz.y),
                                   mad(half_c, -ldir_w.y, lh.pos_yxz.x),
                                   mad(half_c, -ldir_w.z, lh.pos_yxz.z));
             float3 cap_ab = ldir_w * cap_len;
             float inv_ab2 = rcp(dot(cap_ab, cap_ab));
-            float dt9 = mul_legacy(asfloat(0x3de38e39u), dt);
+            float dt9 = ((asfloat(0x3de38e39u)) * (dt));
             float sum_inv = 0.0f;
             float sum_fall = 0.0f;
             for (uint k = 0u; k < 10u; ++k)
@@ -815,7 +815,7 @@ void march_segment(
                 float d2k = dot(cp, cp);
                 float attk = d2k * inv_r2_16;
                 float fallk = saturate(mad(-attk, attk, 1.0f));
-                float clk = (k == 9u) ? saturate(mul_legacy(10000.0f, d2k)) : saturate(10000.0f * d2k);
+                float clk = (k == 9u) ? saturate(((10000.0f) * (d2k))) : saturate(10000.0f * d2k);
                 sum_inv = mad(w80_lo_sq, rcp(d2k), sum_inv);
                 sum_fall = mad(fallk * fallk, clk, sum_fall);
             }
@@ -833,7 +833,7 @@ void march_segment(
             float d2 = dot(cp, cp);
             float att = d2 * inv_r2_16;
             float fall = saturate(mad(-att, att, 1.0f));
-            float cl = saturate(mul_legacy(10000.0f, d2));
+            float cl = saturate(((10000.0f) * (d2)));
             pre_last_z = -d0.z;
             float t2 = mul_legacy(rcp(d2), lum_val);
             integral_w = mul_legacy(t2, (fall * fall) * cl);
@@ -937,9 +937,9 @@ void march_segment(
     bool is_type_2 = (shape == 2u);
 
     float3 cap_half = float3(
-        lh.pos_yxz.y - mul_legacy(0.5f, cap_len) * ldir_w.x,
-        lh.pos_yxz.x - mul_legacy(0.5f, cap_len) * ldir_w.y,
-        lh.pos_yxz.z - mul_legacy(0.5f, cap_len) * ldir_w.z);
+        lh.pos_yxz.y - ((0.5f) * (cap_len)) * ldir_w.x,
+        lh.pos_yxz.x - ((0.5f) * (cap_len)) * ldir_w.y,
+        lh.pos_yxz.z - ((0.5f) * (cap_len)) * ldir_w.z);
     float3 cap_vec = ldir_w * cap_len;
     float cap_len2 = dot(cap_vec, cap_vec);
 
@@ -1012,7 +1012,7 @@ void march_segment(
         float denom_a = asfloat(0x3f800008u) - att_t - att_diff;
         float fog_h_k = saturate(high_att ? mul_legacy(mul_legacy(cb128_180.y, att_t), rcp(att_t + att_diff))
                                           : mad(mul_legacy(att_t - 1.0f, one_m_piv), rcp(denom_a), 1.0f));
-        float fog_u = exp2(mul_legacy(log2(saturate(mul_legacy(asfloat(0x3983126fu), env_d))), 0.5f));
+        float fog_u = exp2(mul_legacy(log2(saturate(((asfloat(0x3983126fu)) * (env_d)))), 0.5f));
         float fog_v_hi = saturate(mad(dist_cam, cb128_224.y, cb128_224.z));
         float3 fog_s0 = g.t0_tex2d_132.SampleLevel(s3, float2(fog_u, 0.375f), 0.0f).xyz;
         float3 fog_s1 = g.t0_tex2d_132.SampleLevel(s3, float2(fog_u, 0.625f), 0.0f).xyz;
@@ -1070,7 +1070,7 @@ void march_segment(
 
         if (grid_w < asfloat(0x3f800001u))
         {
-            uint z_idx = (uint)mul_legacy(32.0f, grid_w);
+            uint z_idx = (uint)((32.0f) * (grid_w));
             uint z_base = z_idx * 6u;
             uint hdr_word = g.t0_tex3d_u232.Load(int4(g.depth_uv_i.x, g.depth_uv_i.y, (int)(z_base + 5u), 0)).x;
             uint wave_hdr = WaveActiveBitOr(hdr_word);
@@ -1115,7 +1115,7 @@ void march_segment(
                         float m_rad_s = (m_box3.z != 0.0f) ? m_box3.z : 1e-4f;
                         uint m_shape = (m_3_tail.z >> 2u) & 1u;
                         float disc_b = mad(-m_box3.z, m_local.y, mad(m_box3.y, m_local.x, 1.0f));
-                        float disc = mad(mul_legacy(4.0f, m_local.y), m_rad_s, disc_b * disc_b);
+                        float disc = mad(((4.0f) * (m_local.y)), m_rad_s, disc_b * disc_b);
                         float u_m = mul_legacy(sqrt(disc) - disc_b, rcp(2.0f * m_rad_s));
                         float v_m = mul_legacy(m_local.x, rcp(mad(u_m, m_box3.z, 1.0f)));
                         float w_m = mul_legacy(m_local.z, rcp(mad(m_box3.x, v_m, mad(u_m, m_box3.w, 1.0f))));
@@ -1128,7 +1128,7 @@ void march_segment(
                             exp2(mul_legacy(log2(saturate(mad(m_box1.w, -m_fall.y, m_box1.w))), f16tof32(asuint(m_2.w) & 65535u))),
                             exp2(mul_legacy(log2(saturate(mad(m_box2.w, -m_fall.x, m_box2.w))), f16tof32(m_3_tail.z >> 16u))));
                         uint m_u_byte = g.media_cb.Load(raw_addr(g.media_cb_off, (med_base + 6u) * 16u + 12u)) & 255u;
-                        float m_fade = mul_legacy(mul_legacy(mul_legacy(asfloat(0x3b808081u), m_edge.x), m_edge.y), m_edge.z) * (float)m_u_byte;
+                        float m_fade = mul_legacy(mul_legacy(((asfloat(0x3b808081u)) * (m_edge.x)), m_edge.y), m_edge.z) * (float)m_u_byte;
                         float m_ns0 = f16tof32(m_3_tail.x & 65535u);
                         float m_ns1 = f16tof32(m_3_tail.x >> 16u);
                         float m_w_fin = m_fade;
@@ -1299,9 +1299,9 @@ void march_segment(
                         float sslice = (float)(sface >> ((sh_flags >> 6u) & 1u));
                         raw_sh = sh_tarr.SampleCmpLevelZero(s5, float3(su, sv, sslice), sh_cmp);
                     }
-                    sh_v = mad(mul_legacy(asfloat(0x3b808081u), raw_sh - 1.0f), sh_strength_b, 1.0f);
+                    sh_v = mad(((asfloat(0x3b808081u)) * (raw_sh - 1.0f)), sh_strength_b, 1.0f);
                 }
-                float att_sh = mul_legacy(mad(mul_legacy(asfloat(0x3b808081u), sh_v - 1.0f), sh_strength_b, 1.0f), att);
+                float att_sh = mul_legacy(mad(((asfloat(0x3b808081u)) * (sh_v - 1.0f)), sh_strength_b, 1.0f), att);
                 if (att_sh != 0.0f)
                 {
                     float dot_ld = mad(rel_l.z, ldir_w.z, mad(rel_l.y, ldir_w.y, rel_l.x * ldir_w.x));
@@ -1376,7 +1376,7 @@ void march_segment(
                                                         mad(qh.y, mul_legacy(-lx * c0_s.x, inv_z), 0.5f));
                                     acc_c0 += c0.SampleLevel(s3, uv0, 0.0f).xyz;
                                 }
-                                c0_rgb = float3(mul_legacy(0.25f, acc_c0.x), mul_legacy(0.25f, acc_c0.y), mul_legacy(0.25f, acc_c0.z));
+                                c0_rgb = float3(((0.25f) * (acc_c0.x)), ((0.25f) * (acc_c0.y)), ((0.25f) * (acc_c0.z)));
                             }
                         }
                         if (has_cookie1)
@@ -1409,7 +1409,7 @@ void march_segment(
                         if (has_cookie1)
                         {
                             TextureCube<float4> cb1 = ResourceDescriptorHeap[cookie1_idx];
-                            c1_rgb = cb1.SampleLevel(s4, cube_d, mul_legacy(40.0f, w44_lo)).xyz;
+                            c1_rgb = cb1.SampleLevel(s4, cube_d, ((40.0f) * (w44_lo))).xyz;
                         }
                     }
                     else if (is_type_2)
@@ -1438,7 +1438,7 @@ void march_segment(
                         if (has_cookie1)
                         {
                             TextureCube<float4> cb1 = ResourceDescriptorHeap[cookie1_idx];
-                            c1_rgb = cb1.SampleLevel(s4, cube_d, mul_legacy(40.0f, w44_lo)).xyz;
+                            c1_rgb = cb1.SampleLevel(s4, cube_d, ((40.0f) * (w44_lo))).xyz;
                         }
                     }
                     else
@@ -1534,9 +1534,9 @@ void march_segment(
         {
             float g_eff = mad(-phase_param, sc_phase, sc_phase);
             float cos_theta = dot(avg_l_dir, g.ray_dir);
-            float hg_denom = mad(mul_legacy(-2.0f, cos_theta), g_eff, mad(g_eff, g_eff, 1.0f));
+            float hg_denom = mad(((-2.0f) * (cos_theta)), g_eff, mad(g_eff, g_eff, 1.0f));
             float hg = mul_legacy(mad(-g_eff, g_eff, 1.0f), rcp(exp2(mul_legacy(1.5f, log2(hg_denom)))));
-            float pf = mul_legacy(asfloat(0x3da2f983u), hg);
+            float pf = ((asfloat(0x3da2f983u)) * (hg));
             float3 a_l = float3(mul_legacy(lit_rgb.x, att_light),
                                 mul_legacy(lit_rgb.y, att_light),
                                 mul_legacy(lit_rgb.z, att_light));
@@ -1562,7 +1562,7 @@ void march_segment(
             did_clamp = 1u;
         }
 
-        float neg_k = mul_legacy(asfloat(0xbfb8aa3bu), step_len);
+        float neg_k = ((asfloat(0xbfb8aa3bu)) * (step_len));
         float3 tr = float3(exp2(mul_legacy(neg_k, fin_s1.x)),
                            exp2(mul_legacy(neg_k, fin_s1.y)),
                            exp2(mul_legacy(neg_k, fin_s1.z)));
@@ -1803,7 +1803,7 @@ void main(uint3 gid3 : SV_GroupID, uint lane_id : SV_GroupIndex)
     float jt = frac(mad(0.25f, j_val, dither_v));
     g.step_jitter_t = (jt >= 1.0f) ? asfloat(0x3f7fffffu) : jt;
     g.fog_h_thresh = rcp(max(1e-4f, mul_legacy(cb24_0.x, fog_w_s)));
-    g.fog_neg_exp = mul_legacy(asfloat(0xbfb8aa3bu), fog_d_s);
+    g.fog_neg_exp = ((asfloat(0xbfb8aa3bu)) * (fog_d_s));
     g.fog_min_val = max(1e-6f, fog_d_s);
     g.fog_min_inv_d = max(1e-4f, mul_legacy(cb24_0.x, fog_w_s));
     g.fog_d_s = fog_d_s;

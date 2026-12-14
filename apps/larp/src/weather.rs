@@ -32,6 +32,10 @@ const RECENT_WINDOW: Duration = Duration::from_secs(600);
 /// night-time headlight protections stay active during startup.
 static IS_NIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
+/// Address of RAGE's in-game `DateTime` global in mapped title `.data`, populated
+/// whenever the build has a weather hook table even if `LARP_WEATHER_FIX` is off.
+static CLOCK_ADDR: AtomicUsize = AtomicUsize::new(0);
+
 /// Returns `true` for nighttime hours (`19:00..=05:59`), `false` for daytime (`06:00..=18:59`).
 #[inline]
 pub(crate) const fn is_night_hour(hour: i32) -> bool {
@@ -41,6 +45,19 @@ pub(crate) const fn is_night_hour(hour: i32) -> bool {
 /// Returns whether RAGE's in-game clock is currently at night (lock-free).
 #[inline]
 pub(crate) fn is_night() -> bool {
+    if AT.get().is_none() {
+        let addr = CLOCK_ADDR.load(Ordering::Acquire);
+        if addr != 0 {
+            // SAFETY: `CLOCK_ADDR` is `base + w.globals.clock` inside the mapped
+            // title image's `.data` section, verified for this build's BLAKE3 hash.
+            let clk = unsafe { get::<DateTime>(addr) };
+            if clock_is_valid(&clk) {
+                let night = is_night_hour(clk.hour);
+                IS_NIGHT.store(night, Ordering::Relaxed);
+                return night;
+            }
+        }
+    }
     IS_NIGHT.load(Ordering::Relaxed)
 }
 
@@ -1172,14 +1189,15 @@ unsafe fn restore_code_bytes(target: usize, orig: &[u8]) {
 /// if this build has a weather hook table (`larp_game::hooks::Hooks::weather`).
 /// Call before the title runs.
 pub fn install(blake3_hex: &str, base: usize) {
-    if !env_enabled() {
-        tracing::debug!("weather: not installed (LARP_WEATHER_FIX=1 installs the fixes)");
-        return;
-    }
     let Some(w) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.weather) else {
         tracing::debug!("weather: no hook table for this build");
         return;
     };
+    CLOCK_ADDR.store(base + w.globals.clock, Ordering::Release);
+    if !env_enabled() {
+        tracing::debug!("weather: not installed (LARP_WEATHER_FIX=1 installs the fixes)");
+        return;
+    }
 
     // Nothing is placed unless every one of the eleven sites is this build's
     // shape. A partial install leaves the title half-patched, and the fixes

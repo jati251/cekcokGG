@@ -671,10 +671,20 @@ pub extern "system" fn XMemAllocatePhysicalPages(
             )
         }
     };
+    // Default to lazy `SEC_RESERVE` (committed per mapped range in `commit()`)
+    // so large physical page pools (e.g. 6.1 GiB) never charge untouched pages
+    // to Windows commit / host RAM. Opt-in `LARP_XMEM_COMMIT_WHOLE=1` restores
+    // eager `SEC_COMMIT`.
+    static COMMIT_WHOLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let commit_whole = *COMMIT_WHOLE.get_or_init(|| {
+        std::env::var("LARP_XMEM_COMMIT_WHOLE")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+    });
     let pool = n == ALIAS_POOL_PAGES.load(std::sync::atomic::Ordering::Relaxed);
-    let mut handle = if pool { make(SEC_RESERVE) } else { make(SEC_COMMIT) };
-    let whole = !pool && !handle.is_null();
-    if !whole && !pool {
+    let mut handle = if pool || !commit_whole { make(SEC_RESERVE) } else { make(SEC_COMMIT) };
+    let whole = !pool && commit_whole && !handle.is_null();
+    if !whole && !pool && commit_whole {
         let error = std::io::Error::last_os_error();
         tracing::warn!(
             n,
@@ -1004,6 +1014,8 @@ const VIEW_MOST: usize = 64 * PAGE;
 fn map_joined(physical: &mut Physical, mut base: usize, mut len: usize, mut slice: Slice) -> bool {
     let fresh = (base, base + len);
     let mut joined = 0;
+    let mut lifted_left: Option<(usize, usize, Slice)> = None;
+    let mut lifted_right: Option<(usize, usize, Slice)> = None;
     if let Some((&at, (size, s))) = physical.views.range(..base).next_back()
         && at + size == base
         && size + len <= VIEW_MOST
@@ -1012,6 +1024,7 @@ fn map_joined(physical: &mut Physical, mut base: usize, mut len: usize, mut slic
     {
         let (size, s) = (*size, s.clone());
         lift(physical, at);
+        lifted_left = Some((at, size, s.clone()));
         (base, len, slice) = (at, len + size, s);
         joined += 1;
     }
@@ -1020,8 +1033,9 @@ fn map_joined(physical: &mut Physical, mut base: usize, mut len: usize, mut slic
         && Arc::ptr_eq(&s.section, &slice.section)
         && s.index == slice.index + len / PAGE
     {
-        let size = *size;
-        lift(physical, base + len);
+        let (right_at, size, s) = (base + len, *size, s.clone());
+        lift(physical, right_at);
+        lifted_right = Some((right_at, size, s));
         len += size;
         joined += 1;
     }
@@ -1030,7 +1044,16 @@ fn map_joined(physical: &mut Physical, mut base: usize, mut len: usize, mut slic
         // One placeholder under the view to be: `map` then maps at once.
         join(physical, base, len);
     }
-    map(physical, base, len, slice, fresh)
+    if map(physical, base, len, slice, fresh) {
+        return true;
+    }
+    // Roll back any live neighbor views we lifted so unrelated title memory
+    // is never left unmapped as PAGE_NOACCESS on a transient commit failure.
+    for neighbor in [lifted_left, lifted_right].into_iter().flatten() {
+        let (at, size, s) = neighbor;
+        let _ = map(physical, at, size, s, (0, 0));
+    }
+    false
 }
 
 /// The bytes a mapping of `[from, to)` changes with the neighbours

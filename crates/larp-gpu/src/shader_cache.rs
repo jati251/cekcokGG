@@ -230,23 +230,41 @@ pub(crate) fn is_open() -> bool {
 }
 
 pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
+    host_shader_with_path(container).map(|(shader, _)| shader)
+}
+
+/// Like [`host_shader`], also returning the resolved disk cache path when the
+/// entry is backed by the on-disk shader cache (enabling DXIL reload even after
+/// the console container is shed from RAM).
+pub(crate) fn host_shader_with_path(container: &[u8]) -> Result<(HostShader, Option<PathBuf>), String> {
     let translate = |c: &[u8]| larp_shader::emit::translate(c).map_err(|e| e.to_string());
-    translation(container, "shader.dxil", translate)
+    translation_with_path(container, "shader.dxil", translate)
 }
 
 /// The quad mask variant of a pixel program's translation
 /// (`larp_shader::emit::translate_quad_masked`), from the cache when there
 /// is one: an entry of its own, beside the program's translation.
 pub(crate) fn host_shader_quad_masked(container: &[u8]) -> Result<HostShader, String> {
-    let translate = |c: &[u8]| larp_shader::emit::translate_quad_masked(c).map_err(|e| e.to_string());
-    translation(container, "shader-quad-mask.dxil", translate)
+    host_shader_quad_masked_with_path(container).map(|(shader, _)| shader)
 }
 
-fn translation(
+pub(crate) fn host_shader_quad_masked_with_path(container: &[u8]) -> Result<(HostShader, Option<PathBuf>), String> {
+    let translate = |c: &[u8]| larp_shader::emit::translate_quad_masked(c).map_err(|e| e.to_string());
+    translation_with_path(container, "shader-quad-mask.dxil", translate)
+}
+
+/// Reloads only the translated DXIL bytes directly from a resolved on-disk
+/// shader cache entry without needing the original console container in RAM.
+pub(crate) fn load_dxil_from_path(path: &std::path::Path) -> Option<Vec<u8>> {
+    let bytes = std::fs::read(path).ok()?;
+    decode(&bytes).map(|host| host.dxil)
+}
+
+fn translation_with_path(
     container: &[u8],
     id: &'static str,
     translate: impl Fn(&[u8]) -> Result<HostShader, String> + Send + Sync,
-) -> Result<HostShader, String> {
+) -> Result<(HostShader, Option<PathBuf>), String> {
     // The screen effects left out of this program ([`postfx_strips`]): set around the
     // translation itself, so every way to it (a cache miss, the retry of an entry that does
     // not read back, no cache) on whatever thread asks for it (a pipeline worker, the prewarm
@@ -265,10 +283,11 @@ fn translation(
             container,
             translate,
         ),
-        None => translate(container),
+        None => translate(container).map(|s| (s, None)),
     };
     if strips.any() {
-        stripped(container, id, strips, &out);
+        let res = out.as_ref().map(|(s, _)| s).map_err(Clone::clone);
+        stripped_ref(container, id, strips, &res);
     }
     out
 }
@@ -395,7 +414,7 @@ fn postfx_key(rules: [u8; 32], strips: Strips) -> [u8; 32] {
 
 /// Says that a program was given out with screen effects left out: a warning when it does not
 /// translate without them.
-fn stripped(container: &[u8], id: &'static str, strips: Strips, out: &Result<HostShader, String>) {
+fn stripped_ref(container: &[u8], id: &'static str, strips: Strips, out: &Result<&HostShader, String>) {
     let hash = blake3::hash(container).to_hex();
     let hash = &hash[..16];
     match out {
@@ -456,9 +475,12 @@ fn cached(
     rules: &[u8; 32],
     container: &[u8],
     translate: impl Fn(&[u8]) -> Result<HostShader, String> + Send + Sync,
-) -> Result<HostShader, String> {
-    let input = [&build[..], &[u8::from(wave32)], &[u8::from(diagnostics)], &rules[..], container].concat();
-    debug_assert_eq!(input.len(), KEYED + container.len());
+) -> Result<(HostShader, Option<PathBuf>), String> {
+    let mut prefix = [0u8; KEYED];
+    prefix[..32].copy_from_slice(build);
+    prefix[32] = u8::from(wave32);
+    prefix[33] = u8::from(diagnostics);
+    prefix[34..66].copy_from_slice(rules);
     let converter = Translate {
         id,
         translate,
@@ -466,7 +488,7 @@ fn cached(
     };
     for _ in 0..2 {
         let path = cache
-            .get_or_convert(&converter, &input)
+            .get_or_convert_parts(&converter, &prefix, container)
             .map_err(|e| format!("{e:#}"))?;
         let read = {
             let _zone = larp_tracy::zone!("shader cache: read");
@@ -480,13 +502,13 @@ fn cached(
             };
             counter.fetch_add(1, Ordering::Relaxed);
             tracing::trace!(path = %path.display(), "shader cache: {what}");
-            return Ok(shader);
+            return Ok((shader, Some(path)));
         }
         tracing::debug!(path = %path.display(), "shader cache: entry unreadable, translated again");
         let _ = std::fs::remove_file(&path);
     }
     MISSES.fetch_add(1, Ordering::Relaxed);
-    (converter.translate)(container)
+    (converter.translate)(container).map(|s| (s, None))
 }
 
 const MAGIC: &[u8; 4] = b"VSH1";

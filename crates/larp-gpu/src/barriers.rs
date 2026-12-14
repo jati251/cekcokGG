@@ -250,9 +250,9 @@ fn side(layout: u32, access: u32, sync: u32, depth_unordered: bool) -> (u32, u32
     // (ALL names every stage: no other bit goes with it. NONE goes with no
     // access.)
     let with_copy = |sync: u32| if sync & SYNC_ALL != 0 || sync == SYNC_NONE { sync } else { sync | SYNC_COPY };
-    match layout {
+    let (layout, access, sync) = match layout {
         LAYOUT_DISPLAYED => (LAYOUT_COMMON, ACCESS_COMMON, SYNC_ALL),
-        LAYOUT_UNORDERED_ACCESS if depth_unordered => {
+        LAYOUT_UNORDERED_ACCESS | 20 | 26 if depth_unordered => {
             if access == ACCESS_NO_ACCESS {
                 (LAYOUT_COMMON, access, sync)
             } else {
@@ -268,7 +268,12 @@ fn side(layout: u32, access: u32, sync: u32, depth_unordered: bool) -> (u32, u32
             }
         }
         _ => (layout, access, sync),
-    }
+    };
+    // A title's scope the enhanced barriers do not take (#2389): NONE goes
+    // with NO_ACCESS only and ALL stands alone. Widened to ALL, which waits
+    // for more, never for less.
+    let sync = if sync & SYNC_ALL != 0 || (sync == SYNC_NONE && access != ACCESS_NO_ACCESS) { SYNC_ALL } else { sync };
+    (layout, access, sync)
 }
 
 /// The layout a title texture's host texture is made in for the layout the
@@ -868,16 +873,19 @@ fn layout_touches_twin(layout: u32) -> bool {
 /// `(emit_global, twin_copy)` where `twin_copy` is `Some(true)` for `twin_in`
 /// (`depth -> twin`), `Some(false)` for `twin_out` (`twin -> depth`), or `None`.
 fn twin_barrier_actions(from: u32, to: u32, flags: u32) -> (bool, Option<bool>) {
+    let is_uav = |l: u32| matches!(l, LAYOUT_UNORDERED_ACCESS | 20 | 26);
     let emit_global = layout_touches_twin(from) || layout_touches_twin(to);
     let discarded = (flags & BARRIER_FLAG_DISCARD) != 0;
-    let copy = if to == LAYOUT_UNORDERED_ACCESS
+    let copy = if is_uav(to)
         && !discarded
-        && !matches!(from, LAYOUT_UNORDERED_ACCESS | LAYOUT_UNDEFINED)
+        && !is_uav(from)
+        && from != LAYOUT_UNDEFINED
     {
         Some(true)
-    } else if from == LAYOUT_UNORDERED_ACCESS
+    } else if is_uav(from)
         && !discarded
-        && !matches!(to, LAYOUT_UNORDERED_ACCESS | LAYOUT_UNDEFINED)
+        && !is_uav(to)
+        && to != LAYOUT_UNDEFINED
     {
         Some(false)
     } else {
@@ -1394,7 +1402,7 @@ pub(crate) fn wait(list: &HostList, wait: Wait) {
     crate::passes::by(wait.site());
     list.note_gpu_barrier_work();
     list.bump_indirect_epoch();
-    record(&list.list7, &[wait.global()], &[]);
+    record_typed(&list.list7, list.compute, &[wait.global()], &[]);
 }
 
 /// Sanitizes an enhanced-barrier `D3D12_BARRIER_SYNC` mask for a
@@ -1403,7 +1411,7 @@ fn compute_sync(sync: u32) -> u32 {
     // Valid on COMPUTE: ALL(0x1), COMPUTE_SHADING(0x80), COPY(0x200),
     // EXECUTE_INDIRECT(0x800), EMIT_RTAS_POSTBUILD_INFO(0x4000),
     // CLEAR_UAV(0x8000), BUILD_RTAS(0x80_0000), COPY_RTAS(0x100_0000),
-    // EMIT_RTAS_POSTBUILD_INFO_ALT(0x200_0000), SPLIT(0x8000_0000).
+    // SPLIT(0x8000_0000).
     const VALID: u32 = 0x1
         | 0x80
         | 0x200
@@ -1412,11 +1420,13 @@ fn compute_sync(sync: u32) -> u32 {
         | 0x8000
         | 0x80_0000
         | 0x100_0000
-        | 0x200_0000
-        | 0x400_0000
         | 0x8000_0000;
-    if sync == SYNC_NONE || sync == SYNC_ALL {
+    if sync == SYNC_NONE || sync == SYNC_ALL || sync == SYNC_SPLIT {
         return sync;
+    }
+    if sync & SYNC_SPLIT != 0 {
+        // D3D12_BARRIER_SYNC_SPLIT must stand alone.
+        return SYNC_SPLIT;
     }
     let kept = sync & VALID;
     if kept & SYNC_ALL != 0 {
@@ -1517,8 +1527,15 @@ fn compute_texture_side(sync: u32, access: u32, layout: u32) -> (u32, u32, u32) 
 }
 
 fn sanitize_compute_global(b: &Global) -> Global {
-    let (sb, ab) = compute_global_side(b.sync[0], b.access[0]);
-    let (sa, aa) = compute_global_side(b.sync[1], b.access[1]);
+    let (sb, mut ab) = compute_global_side(b.sync[0], b.access[0]);
+    let (sa, mut aa) = compute_global_side(b.sync[1], b.access[1]);
+    // D3D12 Enhanced Barriers: if either side of a global barrier uses ACCESS_COMMON,
+    // the other active side (when not NO_ACCESS) must also be ACCESS_COMMON.
+    if ab == ACCESS_COMMON && aa != ACCESS_NO_ACCESS {
+        aa = ACCESS_COMMON;
+    } else if aa == ACCESS_COMMON && ab != ACCESS_NO_ACCESS {
+        ab = ACCESS_COMMON;
+    }
     Global { sync: [sb, sa], access: [ab, aa] }
 }
 
@@ -1539,7 +1556,12 @@ struct ComputeScratch {
 impl ComputeScratch {
     fn populate(&mut self, globals: &[Global], textures: &[Texture]) {
         self.globals.clear();
-        self.globals.extend(globals.iter().map(sanitize_compute_global));
+        self.globals.extend(
+            globals
+                .iter()
+                .map(sanitize_compute_global)
+                .filter(|g| g.sync[0] != SYNC_NONE || g.sync[1] != SYNC_NONE),
+        );
         self.textures.clear();
         self.textures.extend(textures.iter().map(sanitize_compute_texture));
     }
@@ -1574,11 +1596,14 @@ fn submit_barriers(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textu
 }
 
 /// One `Barrier` call of the global barriers `globals` and the texture
-/// barriers `textures` (not both empty), a group of each kind there is.
-fn record(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Texture]) {
-    let on_compute = crate::queues::async_compute()
-        && unsafe { list7.GetType() }
-            == windows::Win32::Graphics::Direct3D12::D3D12_COMMAND_LIST_TYPE_COMPUTE;
+/// barriers `textures` (not both empty), using a known `on_compute` flag to
+/// avoid a per-barrier COM `ID3D12GraphicsCommandList::GetType()` call.
+fn record_typed(
+    list7: &ID3D12GraphicsCommandList7,
+    on_compute: bool,
+    globals: &[Global],
+    textures: &[Texture],
+) {
     if on_compute {
         thread_local! {
             static COMPUTE_SCRATCH: std::cell::RefCell<ComputeScratch> = Default::default();
@@ -1590,6 +1615,15 @@ fn record(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Te
         return;
     }
     submit_barriers(list7, globals, textures);
+}
+
+/// One `Barrier` call of the global barriers `globals` and the texture
+/// barriers `textures` (not both empty), a group of each kind there is.
+fn record(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Texture]) {
+    let on_compute = crate::queues::async_compute()
+        && unsafe { list7.GetType() }
+            == windows::Win32::Graphics::Direct3D12::D3D12_COMMAND_LIST_TYPE_COMPUTE;
+    record_typed(list7, on_compute, globals, textures);
 }
 
 /// One title barrier call, in its original order and group boundaries.
@@ -1671,7 +1705,7 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
                 list.note_gpu_barrier_work();
             }
             list.bump_indirect_epoch();
-            record(&list.list7, &read.kept, &read.textures);
+            record_typed(&list.list7, list.compute, &read.kept, &read.textures);
             #[cfg(feature = "diagnostics")]
             recorded(list, stats::SITE_TITLE);
         }
@@ -1709,6 +1743,40 @@ pub(crate) fn title_transition(list: &HostList, resource: usize, subresource: u3
     title_groups(list, 1, std::ptr::from_ref(&group).cast());
 }
 
+/// Batched enhanced texture layout transitions for upscaler resources
+/// (`fsr::dispatch`): emits one `Barrier()` group for all resources with
+/// narrowed shading sync/access scopes instead of N separate `SYNC_ALL` drains.
+pub(crate) fn title_transitions_batched(list: &HostList, items: &[(usize, u32, u32)]) {
+    if items.is_empty() {
+        return;
+    }
+    let sync_access = |state: u32| -> (u32, u32) {
+        match state {
+            0x8 => (SYNC_ALL_SHADING, ACCESS_UNORDERED_ACCESS),
+            0x40 => (SYNC_ALL_SHADING, ACCESS_SHADER_RESOURCE),
+            0x80 => (SYNC_PIXEL_SHADING, ACCESS_SHADER_RESOURCE),
+            0xC0 => (SYNC_ALL_SHADING, ACCESS_SHADER_RESOURCE),
+            _ => (SYNC_ALL, ACCESS_COMMON),
+        }
+    };
+    let mut records: smallvec::SmallVec<[TextureRecord; 8]> = smallvec::SmallVec::with_capacity(items.len());
+    for &(resource, before, after) in items {
+        let (sync_before, access_before) = sync_access(before);
+        let (sync_after, access_after) = sync_access(after);
+        records.push(TextureRecord {
+            sync: [sync_before, sync_after],
+            access: [access_before, access_after],
+            layout: [state_layout(before), state_layout(after)],
+            resource,
+            sub: [u32::MAX, 0, 0, 0, 0, 0],
+            flags: 0,
+            _pad: 0,
+        });
+    }
+    let group = Group { kind: GROUP_TEXTURE, count: records.len() as u32, records: records.as_ptr().cast() };
+    title_groups(list, 1, std::ptr::from_ref(&group).cast());
+}
+
 /// The title's wait for earlier work (pipeline sync 0x420) on `list`: a
 /// global barrier ALL / COMMON to ALL / COMMON.
 pub(crate) fn sync_wait(list: &HostList) {
@@ -1716,7 +1784,7 @@ pub(crate) fn sync_wait(list: &HostList) {
     crate::passes::by(stats::SITE_SYNC);
     list.note_barriers(&[FULL], &[]);
     list.bump_indirect_epoch();
-    record(&list.list7, &[FULL], &[]);
+    record_typed(&list.list7, list.compute, &[FULL], &[]);
     #[cfg(feature = "diagnostics")]
     recorded(list, stats::SITE_SYNC);
 }
@@ -2281,9 +2349,10 @@ mod tests {
         );
         assert_eq!(twin_barrier_actions(LAYOUT_UNORDERED_ACCESS, LAYOUT_UNDEFINED, 0), (true, None));
 
-        // UAV -> UAV keeps global barrier without redundant copy; queue-specific UAV emits global.
+        // UAV -> UAV keeps global barrier without redundant copy; queue-specific UAV
+        // leaving to SRV emits global + twin_out copy consistently with generic UAV.
         assert_eq!(twin_barrier_actions(LAYOUT_UNORDERED_ACCESS, LAYOUT_UNORDERED_ACCESS, 0), (true, None));
-        assert_eq!(twin_barrier_actions(20, LAYOUT_SHADER_RESOURCE, 0), (true, None));
+        assert_eq!(twin_barrier_actions(20, LAYOUT_SHADER_RESOURCE, 0), (true, Some(false)));
     }
 
     #[test]

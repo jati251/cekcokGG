@@ -66,7 +66,10 @@ pub(crate) struct Shader {
     /// Phone, Gallery, Snapmatic, photo mode, or UI overlay/footage shader
     /// that should always be precompiled and kept resident at startup.
     pub(crate) phone_ui: bool,
-    container: Vec<u8>,
+    /// Raw Xbox shader container; shed after warmup once its translation is safely
+    /// backed by the on-disk shader cache (non-pixel shaders, or pixel shaders
+    /// whose quad-mask variant is also cached).
+    container: Mutex<Vec<u8>>,
     /// Cached [`Shader::is_builder_spilled`] result (#1700).
     builder_spilled: OnceLock<bool>,
     translated: OnceLock<Option<Translated>>,
@@ -131,12 +134,10 @@ fn reload_dxil(container: &[u8], quad: bool) -> Option<Arc<[u8]>> {
     }
 }
 
-/// Drops translated DXIL bytecodes from non-replaced shaders once warmup has
-/// finished, keeping `Shader::container` and binding metadata resident. Late
-/// pipelines reload DXIL on demand via `Shader::dxil_bytes` without re-pinning.
-/// Sheds held translated DXIL blobs after warmup without re-reading every
-/// shader from disk (only runs when the on-disk shader cache is open, so any
-/// shed entry is reloaded on demand via `dxil_bytes()`).
+/// Drops translated DXIL bytecodes and safely cached non-pixel console
+/// containers once warmup has finished, keeping binding metadata and resolved
+/// on-disk cache paths resident. Late pipelines reload DXIL directly from the
+/// disk cache path without re-pinning.
 pub(crate) fn shed_dxil() {
     if !shed_dxil_enabled() || !crate::shader_cache::is_open() {
         return;
@@ -145,24 +146,32 @@ pub(crate) fn shed_dxil() {
         let guard = SHADERS.lock().unwrap_or_else(|e| e.into_inner());
         guard.as_ref().map(|m| m.values().cloned().collect()).unwrap_or_default()
     };
+    let queued = created::queued_shader_hashes();
     let mut count = 0u64;
     let mut freed = 0u64;
+    let mut containers_shed = 0u64;
+    let mut containers_freed = 0u64;
     for s in &snapshot {
-        if s.container.is_empty() {
-            continue;
-        }
         for slot in [&s.translated, &s.quad, &s.unreplaced] {
             if let Some(bytes) = shed_slot_fast(slot) {
                 count += 1;
                 freed += bytes;
             }
         }
+        if !queued.contains(&s.hash)
+            && let Some(bytes) = s.try_shed_container()
+        {
+            containers_shed += 1;
+            containers_freed += bytes;
+        }
     }
-    if count > 0 {
+    if count > 0 || containers_shed > 0 {
         tracing::info!(
-            count,
-            freed_mb = format_args!("{:.1}", freed as f64 / (1024.0 * 1024.0)),
-            "shader translations: shed DXIL blobs after warmup (zero-I/O fast path; reloaded from shader cache on demand)"
+            dxil_count = count,
+            dxil_freed_mb = format_args!("{:.1}", freed as f64 / (1024.0 * 1024.0)),
+            containers_shed,
+            containers_freed_mb = format_args!("{:.1}", containers_freed as f64 / (1024.0 * 1024.0)),
+            "shader translations: shed DXIL blobs and cached console containers after warmup"
         );
     }
 }
@@ -182,7 +191,7 @@ fn shader(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
                 hash: full.to_hex()[..16].to_owned(),
                 cull: crate::cullfirst::on() && crate::cullfirst::of_container(stage, bytes),
                 phone_ui: make::is_phone_ui_container(stage, bytes),
-                container: bytes.to_vec(),
+                container: Mutex::new(bytes.to_vec()),
                 builder_spilled: OnceLock::new(),
                 translated: OnceLock::new(),
                 unreplaced: OnceLock::new(),
@@ -212,6 +221,8 @@ pub(crate) struct Translated {
     pub(crate) replaced: bool,
     /// Host DXIL bytecode; shed after warmup ([`shed_dxil`]) and reloaded from the on-disk shader cache on demand.
     dxil: Mutex<Option<Arc<[u8]>>>,
+    /// Resolved on-disk shader cache path for zero-container DXIL reload.
+    cache_path: Option<std::path::PathBuf>,
     plan: OnceLock<Arc<host::Plan>>,
 }
 
@@ -232,6 +243,39 @@ impl Translated {
 }
 
 impl Shader {
+    /// Drops the raw Xbox container from RAM when this shader's translation is
+    /// already persisted on disk and no late translation variant can need it:
+    /// non-pixel shaders (`compute`, `vertex`, `mesh`, `hull`, `domain`,
+    /// `geometry`) once `translated` is cached & non-replaced (after caching
+    /// `is_builder_spilled`), and pixel shaders once `quad` is also cached.
+    fn try_shed_container(&self) -> Option<u64> {
+        let t = self.translated.get()?.as_ref()?;
+        if t.replaced || t.cache_path.is_none() {
+            return None;
+        }
+        if self.stage == "pixel" {
+            let q = self.quad.get()?.as_ref()?;
+            if q.replaced || q.cache_path.is_none() {
+                return None;
+            }
+        } else if self.stage == "compute" {
+            // Ensure `builder_spilled` is cached before dropping the container.
+            let _ = self.is_builder_spilled();
+        }
+        let mut guard = self.container.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_empty() {
+            return None;
+        }
+        let freed = guard.capacity() as u64;
+        *guard = Vec::new();
+        KEPT[1].fetch_sub(freed.min(KEPT[1].load(std::sync::atomic::Ordering::Relaxed)), std::sync::atomic::Ordering::Relaxed);
+        Some(freed)
+    }
+
+    fn container_len(&self) -> usize {
+        self.container.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
     /// Returns whether this compute shader has a spilled user-data table
     /// (console ray-tracing structure builder), caching the result (#1700).
     pub(crate) fn is_builder_spilled(&self) -> bool {
@@ -240,7 +284,11 @@ impl Shader {
             if self.stage != "compute" {
                 return false;
             }
-            let Ok(c) = Container::parse(&self.container) else {
+            let guard = self.container.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.is_empty() {
+                return false;
+            }
+            let Ok(c) = Container::parse(&guard) else {
                 return false;
             };
             c.part(FourCC::DXIL)
@@ -271,10 +319,19 @@ impl Shader {
         if let Some(bytes) = t.dxil.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             return Some(Arc::clone(bytes));
         }
-        if t.replaced || self.container.is_empty() {
+        if t.replaced {
             return None;
         }
-        reload(&self.container, quad)
+        if let Some(path) = t.cache_path.as_deref()
+            && let Some(dxil) = crate::shader_cache::load_dxil_from_path(path)
+        {
+            return Some(Arc::from(dxil));
+        }
+        let guard = self.container.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_empty() {
+            return None;
+        }
+        reload(&guard, quad)
     }
 
     #[cfg(test)]
@@ -284,11 +341,12 @@ impl Shader {
         enabled: bool,
         reload: &dyn Fn(&[u8], bool) -> Option<Arc<[u8]>>,
     ) -> Option<u64> {
-        if !enabled || self.container.is_empty() {
+        let guard = self.container.lock().unwrap_or_else(|e| e.into_inner());
+        if !enabled || guard.is_empty() {
             return None;
         }
         let slot = if quad { &self.quad } else { &self.translated };
-        shed_slot(slot, &self.container, quad, reload)
+        shed_slot(slot, &guard, quad, reload)
     }
 
     /// The translation, made on first use; a shader that does not
@@ -307,15 +365,19 @@ impl Shader {
         timed(
             &self.translated,
             || {
+                let container = self.container.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                if container.is_empty() {
+                    return None;
+                }
                 let spill_cell = (self.stage == "compute").then_some(&self.builder_spilled);
                 let zone = larp_tracy::zone!("shader translation", "{} {}", self.stage, self.hash);
-                let mut done = translate(&self.container, false, spill_cell);
+                let mut done = translate(&container, false, spill_cell);
                 drop(zone);
                 // A program that does not translate, with a replacement whose interface is made
                 // from the console layout (`shader_replace::without_translation`).
                 let mut without = false;
                 if let Err(e) = &done
-                    && let Some(t) = untranslated(&self.container, &self.hash, self.stage, spill_cell)
+                    && let Some(t) = untranslated(&container, &self.hash, self.stage, spill_cell)
                 {
                     tracing::debug!(
                         stage = self.stage,
@@ -332,7 +394,7 @@ impl Shader {
                     let dir = std::path::PathBuf::from(dir);
                     let _ = std::fs::create_dir_all(&dir);
                     let stem = format!("{}.{}", self.hash, self.stage);
-                    let _ = std::fs::write(dir.join(format!("{stem}.cdxil")), &self.container);
+                    let _ = std::fs::write(dir.join(format!("{stem}.cdxil")), &container);
                     if let Ok(t) = &done {
                         let _ = std::fs::write(dir.join(format!("{stem}.dxil")), &t.host.dxil);
                     }
@@ -346,7 +408,7 @@ impl Shader {
                 // replacement's, as it was: there is no translation to leave them out of.
                 let stripped = !without
                     && done.is_ok()
-                    && crate::shader_cache::postfx_strips(&self.container).any()
+                    && crate::shader_cache::postfx_strips(&container).any()
                     && crate::shader_replace::has(&self.hash, self.stage);
                 if stripped {
                     tracing::info!(
@@ -415,7 +477,7 @@ impl Shader {
                 }
                 #[cfg(feature = "diagnostics")]
                 if done.is_ok() && self.stage == "pixel" {
-                    let kills = larp_shader::emit::live_quad_kills(&self.container);
+                    let kills = larp_shader::emit::live_quad_kills(&container);
                     if kills > 0 {
                         use std::sync::atomic::Ordering::Relaxed;
                         LIVE_QUADS[0].fetch_add(1, Relaxed);
@@ -426,7 +488,7 @@ impl Shader {
                 #[cfg(feature = "diagnostics")]
                 if done.is_ok() {
                     use std::sync::atomic::Ordering::Relaxed;
-                    for (k, n) in larp_shader::emit::lane_reads(&self.container).into_iter().enumerate() {
+                    for (k, n) in larp_shader::emit::lane_reads(&container).into_iter().enumerate() {
                         if n > 0 {
                             LANE_READS[2 * k].fetch_add(1, Relaxed);
                             LANE_READS[2 * k + 1].fetch_add(n as u64, Relaxed);
@@ -453,12 +515,13 @@ impl Shader {
     #[inline(never)]
     fn unreplaced_translated_slow(&self) -> Option<&Translated> {
         timed(&self.unreplaced, || {
-            if self.container.is_empty() {
+            let container = self.container.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if container.is_empty() {
                 return None;
             }
             let spill_cell = (self.stage == "compute").then_some(&self.builder_spilled);
             let zone = larp_tracy::zone!("shader translation (unreplaced fallback)", "{} {}", self.stage, self.hash);
-            let done = translate(&self.container, false, spill_cell);
+            let done = translate(&container, false, spill_cell);
             drop(zone);
             match done {
                 Ok(mut t) => {
@@ -509,13 +572,17 @@ impl Shader {
                     }
                     return None;
                 }
+                let container = self.container.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                if container.is_empty() {
+                    return None;
+                }
                 let zone = larp_tracy::zone!("shader translation (quad mask variant)", "{}", self.hash);
-                let done = translate(&self.container, true, None);
+                let done = translate(&container, true, None);
                 drop(zone);
                 match done {
                     Ok(mut t) => {
                         t.store_dxil();
-                        let first = depth_first(&self.container);
+                        let first = depth_first(&container);
                         let stores = t.stores || t.stores_images;
                         tracing::trace!(
                             hash = %self.hash,
@@ -647,6 +714,7 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         threads: None,
         replaced: false,
         dxil: Mutex::new(Some(dxil)),
+        cache_path: None,
         plan: OnceLock::new(),
     }));
     Some(Arc::new(Shader {
@@ -655,7 +723,7 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         hash: format!("{}-quad-mask", first.hash),
         cull: false,
         phone_ui: false,
-        container: Vec::new(),
+        container: Mutex::new(Vec::new()),
         builder_spilled: OnceLock::new(),
         translated,
         unreplaced: OnceLock::new(),
@@ -702,12 +770,14 @@ fn translate(
     if let Some(cell) = builder_spilled {
         let _ = cell.set(programs.iter().any(larp_shader::spill::is_spilled));
     }
-    let host = if quad_masked {
-        crate::shader_cache::host_shader_quad_masked(container)?
+    let (host, cache_path) = if quad_masked {
+        crate::shader_cache::host_shader_quad_masked_with_path(container)?
     } else {
-        crate::shader_cache::host_shader(container)?
+        crate::shader_cache::host_shader_with_path(container)?
     };
-    Ok(native_half(host, programs))
+    let mut out = native_half(host, programs);
+    out.cache_path = cache_path;
+    Ok(out)
 }
 
 /// [`Translated`] of `host` and the console programs of its container.
@@ -750,6 +820,7 @@ fn native_half(host: larp_shader::emit::HostShader, programs: Vec<larp_shader::N
         threads,
         replaced: false,
         dxil: Mutex::new(None),
+        cache_path: None,
         plan: OnceLock::new(),
     }
 }
@@ -853,7 +924,7 @@ pub(crate) fn bound(this: This) {
     }
     let frame = crate::frame::current();
     for shader in &p.shaders {
-        tracing::trace!(pipeline = ?this, frame, stage = shader.stage, size = shader.container.len(), hash = %shader.hash, "pipeline: first bind");
+        tracing::trace!(pipeline = ?this, frame, stage = shader.stage, size = shader.container_len(), hash = %shader.hash, "pipeline: first bind");
     }
 }
 
@@ -1407,6 +1478,7 @@ mod shed_tests {
             threads: None,
             replaced,
             dxil: Mutex::new(None),
+            cache_path: None,
             plan: OnceLock::new(),
         };
         t.store_dxil();
@@ -1423,7 +1495,7 @@ mod shed_tests {
             hash: "0123456789abcdef".to_owned(),
             cull: false,
             phone_ui: false,
-            container: container.to_vec(),
+            container: Mutex::new(container.to_vec()),
             builder_spilled: OnceLock::new(),
             translated,
             unreplaced: OnceLock::new(),
@@ -1459,6 +1531,7 @@ mod shed_tests {
             threads: None,
             replaced: false,
             dxil: Mutex::new(None),
+            cache_path: None,
             plan: OnceLock::new(),
         };
         let before = kept();
@@ -1479,7 +1552,7 @@ mod shed_tests {
             Some(Arc::from(&[1u8, 2, 3, 4][..]))
         };
         assert_eq!(s.shed_dxil_if_safe_with(false, true, &reload), Some(4));
-        assert_eq!(s.container, b"fake-container-normal".to_vec(), "container must never be shed");
+        assert_eq!(*s.container.lock().unwrap(), b"fake-container-normal".to_vec(), "pixel container stays until quad cached");
         assert!(s.translated().unwrap().dxil.lock().unwrap().is_none());
         assert_eq!(s.dxil_bytes_with(false, false, &reload).as_deref(), Some(&[1u8, 2, 3, 4][..]));
         assert!(s.translated().unwrap().dxil.lock().unwrap().is_none(), "reload must not re-pin");
@@ -1489,7 +1562,7 @@ mod shed_tests {
             Some(Arc::from(&[5u8, 6, 7][..]))
         };
         assert_eq!(q.shed_dxil_if_safe_with(true, true, &reload_q), Some(3));
-        assert_eq!(q.container, b"fake-container-quad".to_vec(), "container must never be shed");
+        assert_eq!(*q.container.lock().unwrap(), b"fake-container-quad".to_vec(), "pixel container stays when normal uncached");
         assert_eq!(q.dxil_bytes_with(true, false, &reload_q).as_deref(), Some(&[5u8, 6, 7][..]));
         assert!(q.quad_translated().unwrap().dxil.lock().unwrap().is_none(), "reload must not re-pin");
     }
@@ -1509,5 +1582,22 @@ mod shed_tests {
         assert_eq!(u.shed_dxil_if_safe_with(false, true, &reload), None);
         assert!(u.translated().unwrap().dxil.lock().unwrap().is_some());
         rebalance(u.translated().unwrap());
+    }
+
+    #[test]
+    fn non_pixel_cached_container_is_shed_while_pixel_without_quad_is_kept() {
+        let mut t = translated(vec![1, 2, 3], false);
+        t.cache_path = Some(std::path::PathBuf::from("dummy-cache-entry"));
+        let cs = shader("compute", b"raw-compute-container", Some(t), None);
+        assert!(cs.try_shed_container().is_some());
+        assert!(cs.container.lock().unwrap().is_empty());
+        rebalance(cs.translated().unwrap());
+
+        let mut tp = translated(vec![4, 5, 6], false);
+        tp.cache_path = Some(std::path::PathBuf::from("dummy-pixel-entry"));
+        let ps = shader("pixel", b"raw-pixel-container", Some(tp), None);
+        assert!(ps.try_shed_container().is_none(), "pixel container needed until quad variant cached");
+        assert!(!ps.container.lock().unwrap().is_empty());
+        rebalance(ps.translated().unwrap());
     }
 }

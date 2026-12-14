@@ -235,9 +235,11 @@ const CARD_LEAST: u64 = 1 << 20;
 /// The most bytes of copies in the card's memory (their "before" twins not
 /// counted: a copy shaders write takes its size twice).
 const CARD_MOST: u64 = 1024 << 20;
-const CARD_MOST_TIGHT: u64 = 768 << 20;
-const CARD_MOST_ULTRA_TIGHT: u64 = 512 << 20;
+const CARD_MOST_MID: u64 = 768 << 20;
+const CARD_MOST_TIGHT: u64 = 512 << 20;
+const CARD_MOST_ULTRA_TIGHT: u64 = 384 << 20;
 const CARD_MOST_HANDHELD: u64 = 256 << 20;
+const ROOMY_CARD_BUDGET: u64 = 14 << 30;
 
 fn card_most_for(budget: Option<u64>, pc_optimized: bool, handheld: bool) -> u64 {
     if handheld {
@@ -249,6 +251,7 @@ fn card_most_for(budget: Option<u64>, pc_optimized: bool, handheld: bool) -> u64
     match budget {
         Some(b) if b < crate::cardmem::ULTRA_TIGHT_UNDER => CARD_MOST_ULTRA_TIGHT,
         Some(b) if b < crate::cardmem::SHARE_UNDER => CARD_MOST_TIGHT,
+        Some(b) if b < ROOMY_CARD_BUDGET => CARD_MOST_MID,
         _ => CARD_MOST,
     }
 }
@@ -346,6 +349,35 @@ fn card_for(size: u64, spilled: &mut bool) -> Option<ID3D12Resource> {
 /// A window is mapped while the bytes are under this number and the card
 /// has room by the layer's budget, as for title buffers (`card_for`).
 const WINDOW_MAPPED_MOST: u64 = 4096 << 20;
+const WINDOW_MAPPED_MIN: u64 = 512 << 20;
+
+fn window_mapped_most_for(override_mb: Option<&str>, budget: Option<u64>, handheld: bool) -> u64 {
+    if let Some(raw) = override_mb
+        && let Ok(mb) = raw.trim().parse::<u64>()
+        && (256..=8192).contains(&mb)
+    {
+        return mb << 20;
+    }
+    if handheld {
+        return WINDOW_MAPPED_MIN;
+    }
+    match budget {
+        Some(b) if b > 0 => (b / 4).clamp(WINDOW_MAPPED_MIN, WINDOW_MAPPED_MOST),
+        _ => WINDOW_MAPPED_MOST,
+    }
+}
+
+fn window_mapped_most() -> u64 {
+    static OVERRIDE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let raw = OVERRIDE
+        .get_or_init(|| std::env::var("LARP_WINDOW_MAPPED_MB").ok())
+        .as_deref();
+    window_mapped_most_for(
+        raw,
+        crate::cardmem::figures().map(|f| f.budget),
+        crate::console::is_handheld(),
+    )
+}
 
 /// Mapped windows ([`WINDOW_MAPPED_MOST`]): bytes alive, windows made,
 /// windows left in the PC's memory for room, and declarations of shader
@@ -409,7 +441,7 @@ pub(crate) fn race(kind: usize, what: impl FnOnce() -> String) {
 fn window_mapped_for(size: u64, spilled: &mut bool) -> Option<(ID3D12Resource, *mut u8)> {
     let host = host()?;
     let room = crate::cardmem::may_place(size);
-    if !room || MAPPED[0].fetch_add(size, Ordering::Relaxed) + size > WINDOW_MAPPED_MOST {
+    if !room || MAPPED[0].fetch_add(size, Ordering::Relaxed) + size > window_mapped_most() {
         if room {
             MAPPED[0].fetch_sub(size, Ordering::Relaxed);
         }
@@ -2467,7 +2499,10 @@ impl Shadow {
     fn uploaded_copy(object: Arc<crate::bufobj::Object>) -> Option<Shadow> {
         let (start, len) = (object.start as u64, object.len as u64);
         let size = len.next_multiple_of(1 << 16);
-        let buffer = host()?.uav_buffer(crate::hostmem::Pool::Copies, size)?;
+        let (buffer, slab) = match crate::ownedslab::shadow_buffer(size, false) {
+            Some((buffer, placed)) => (buffer, Some(placed)),
+            None => (host()?.uav_buffer(crate::hostmem::Pool::Copies, size)?, None),
+        };
         crate::host::name(&buffer, || format!("buffer object {start:#x}+{len:#x}, uploaded"));
         // SAFETY: a live buffer.
         let gpu = unsafe { buffer.GetGPUVirtualAddress() };
@@ -2475,6 +2510,7 @@ impl Shadow {
         *shadow.watched.get_mut() = NOT_WATCHED;
         shadow.owned = true;
         shadow.uploaded = Some(object);
+        shadow.slab = slab;
         UPLOADED_LIVE[0].fetch_add(1, Ordering::Relaxed);
         UPLOADED_LIVE[1].fetch_add(size, Ordering::Relaxed);
         Some(shadow)
@@ -5200,7 +5236,18 @@ fn mirrored(start: u64, len: u64, card_only: bool) -> Option<Shadow> {
         // If placement fails, the caller still has a usable system shadow.
         on_card = Some(card_for(size, &mut spilled)?);
     }
-    let Some((buffer, data)) = host.shared_buffer(crate::hostmem::Pool::Copies, size) else {
+    let mut slab = None;
+    let placed_shared = crate::ownedslab::shadow_buffer(size, true).and_then(|(buffer, place)| {
+        let mut data = std::ptr::null_mut();
+        // SAFETY: fresh buffer placed in the CPU-visible WRITE_BACK slab pool.
+        unsafe { buffer.Map(0, None, Some(&mut data)) }.ok()?;
+        if data.is_null() {
+            return None;
+        }
+        slab = Some(place);
+        Some((buffer, data.cast::<u8>()))
+    });
+    let Some((buffer, data)) = placed_shared.or_else(|| host.shared_buffer(crate::hostmem::Pool::Copies, size)) else {
         if on_card.is_some() {
             CARD_BYTES[0].fetch_sub(size, Ordering::Relaxed);
         }
@@ -5235,6 +5282,7 @@ fn mirrored(start: u64, len: u64, card_only: bool) -> Option<Shadow> {
         SMALL[0].fetch_add(1, Ordering::Relaxed);
     }
     shadow.card = card;
+    shadow.slab = slab;
     if spilled {
         shadow.place.spilled();
     }
@@ -5426,7 +5474,7 @@ fn window_mirror(start: u64, len: u64, card_only: bool) -> Option<Shadow> {
 pub(crate) fn place_move(copy: &Arc<Shadow>, bytes: u64, frame: u64) -> bool {
     let (start, len) = copy.span();
     let replacement = if copy.window {
-        if MAPPED[0].load(Ordering::Relaxed) + bytes > WINDOW_MAPPED_MOST {
+        if MAPPED[0].load(Ordering::Relaxed) + bytes > window_mapped_most() {
             return false;
         }
         window_mirror(start, len, true)
@@ -6081,16 +6129,24 @@ mod wide_chunk_tests {
 
     #[test]
     fn pc_optimized_scales_card_most_by_vram_budget() {
-        use super::card_most_for;
+        use super::{card_most_for, window_mapped_most_for};
         const GIB: u64 = 1 << 30;
         assert_eq!(card_most_for(Some(6 * GIB), false, false), 1024 << 20);
-        assert_eq!(card_most_for(Some(6 * GIB), true, false), 512 << 20);
-        assert_eq!(card_most_for(Some(8 * GIB), true, false), 768 << 20);
-        assert_eq!(card_most_for(Some(10 * GIB), true, false), 1024 << 20);
+        assert_eq!(card_most_for(Some(6 * GIB), true, false), 384 << 20);
+        assert_eq!(card_most_for(Some(8 * GIB), true, false), 512 << 20);
+        assert_eq!(card_most_for(Some(11 * GIB), true, false), 768 << 20);
+        assert_eq!(card_most_for(Some(15 * GIB), true, false), 1024 << 20);
         assert_eq!(card_most_for(None, true, false), 1024 << 20);
         // Handheld caps CARD_MOST to 256 MiB across all budgets.
         assert_eq!(card_most_for(Some(6 * GIB), true, true), 256 << 20);
         assert_eq!(card_most_for(Some(16 * GIB), true, true), 256 << 20);
         assert_eq!(card_most_for(None, true, true), 256 << 20);
+
+        // Mapped window cap scales to budget/4 clamped to [512 MiB, 4096 MiB].
+        assert_eq!(window_mapped_most_for(None, Some(12 * GIB), false), 3072 << 20);
+        assert_eq!(window_mapped_most_for(None, Some(8 * GIB), false), 2048 << 20);
+        assert_eq!(window_mapped_most_for(None, Some(24 * GIB), false), 4096 << 20);
+        assert_eq!(window_mapped_most_for(None, Some(12 * GIB), true), 512 << 20);
+        assert_eq!(window_mapped_most_for(Some("1024"), Some(12 * GIB), false), 1024 << 20);
     }
 }

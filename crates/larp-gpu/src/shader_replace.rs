@@ -980,6 +980,23 @@ fn with_views(host: &HostShader, views: &[View]) -> Result<HostShader, String> {
 /// declares added to the interface. The file's path when it did.
 pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static Path> {
     let file = file(hash, stage)?;
+    // Precompiled replacement `.dxil` shaders target the portable 1M view heap layout
+    // (HEAP_VIEW_SLOT = 606783, NULL_SLOT = 999999). When `LARP_2M_VIEWS=1` expands
+    // the view heap limit beyond 999,999, refuse replacements so they do not index
+    // wrong descriptor slots.
+    let limit = larp_shader::emit::view_heap_limit();
+    if limit != 999_999 {
+        REFUSED.fetch_add(1, Relaxed);
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        WARNED.call_once(|| {
+            tracing::warn!(
+                view_heap_limit = limit,
+                "shader replacement refused under LARP_2M_VIEWS=1 (view heap limit {limit} != 999999); \
+                 using translated shaders instead"
+            );
+        });
+        return None;
+    }
     let with = match with_views(host, &file.views) {
         Ok(with) => with,
         Err(why) => {

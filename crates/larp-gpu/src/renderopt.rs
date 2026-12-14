@@ -16,13 +16,15 @@ pub(crate) fn release_held() -> bool {
     *ENABLED.get_or_init(|| enabled("LARP_OPT_RELEASE_HELD"))
 }
 
-const STRIPES: usize = 64;
+// Streaming bursts can touch several thousand descriptors in one drain.
+// Allocate the padded locks directly on the heap (256 KiB at most).
+const STRIPES: usize = 4096;
 
 #[repr(align(64))]
 struct Stripe(Mutex<()>);
 
 pub(crate) struct Striped {
-    locks: [Stripe; STRIPES],
+    locks: Box<[Stripe]>,
     keys: Box<[AtomicU64]>,
 }
 
@@ -43,10 +45,16 @@ pub(crate) enum MadeSlot<'a> {
 
 impl Made {
     pub(crate) fn new(count: usize) -> Self {
-        static ENABLED: OnceLock<bool> = OnceLock::new();
-        if *ENABLED.get_or_init(|| enabled("LARP_VIEW_STRIPES")) {
+        // Default ON (matching VODKA): serialize descriptor writes by slot stripe
+        // so streaming bursts don't block the whole heap; opt-out via LARP_VIEW_STRIPES=0|off|false.
+        static STRIPED: OnceLock<bool> = OnceLock::new();
+        let striped = *STRIPED.get_or_init(|| {
+            !std::env::var("LARP_VIEW_STRIPES")
+                .is_ok_and(|v| matches!(v.trim(), "0" | "off" | "false" | "OFF" | "FALSE"))
+        });
+        if striped && count > 0 {
             Self::Striped(Box::new(Striped {
-                locks: std::array::from_fn(|_| Stripe(Mutex::new(()))),
+                locks: (0..count.min(STRIPES)).map(|_| Stripe(Mutex::new(()))).collect(),
                 keys: (0..count).map(|_| AtomicU64::new(0)).collect(),
             }))
         } else {
@@ -59,7 +67,7 @@ impl Made {
         match self {
             Self::Single(keys) => MadeSlot::Single(lock(keys), index),
             Self::Striped(table) => MadeSlot::Striped {
-                _lock: lock(&table.locks[index % STRIPES].0),
+                _lock: lock(&table.locks[index % table.locks.len()].0),
                 key: &table.keys[index],
             },
         }
@@ -70,7 +78,7 @@ impl Made {
         match self {
             Self::Single(keys) => Some(MadeSlot::Single(try_lock(keys)?, index)),
             Self::Striped(table) => Some(MadeSlot::Striped {
-                _lock: try_lock(&table.locks[index % STRIPES].0)?,
+                _lock: try_lock(&table.locks[index % table.locks.len()].0)?,
                 key: &table.keys[index],
             }),
         }

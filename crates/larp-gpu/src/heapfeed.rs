@@ -1545,7 +1545,7 @@ struct Pending {
 impl Pending {
     fn take(self) {
         take(self.src, self.dst, self.len);
-        self.writer.fetch_sub(1, Ordering::Release);
+        WRITER_WAITERS.finish(self.writer, crate::fence::wake_address);
     }
 }
 
@@ -1574,6 +1574,46 @@ fn next_generation() -> usize {
     GENERATION.fetch_add(1, Ordering::Relaxed) & 1
 }
 
+/// Only submissions past the spin and yield phases register here.
+struct WriterWaiters(std::sync::atomic::AtomicUsize);
+
+static WRITER_WAITERS: WriterWaiters = WriterWaiters(std::sync::atomic::AtomicUsize::new(0));
+
+impl WriterWaiters {
+    fn finish(
+        &self,
+        writing: &std::sync::atomic::AtomicUsize,
+        wake: impl FnOnce(*const std::ffi::c_void),
+    ) {
+        // Pair with the registration and recheck below. Either the final writer
+        // sees a waiter, or the waiter sees the completed copy before sleeping.
+        if writing.fetch_sub(1, Ordering::SeqCst) == 1 && self.0.load(Ordering::SeqCst) != 0 {
+            wake(writing.as_ptr().cast());
+        }
+    }
+
+    fn wait(&self, writing: &std::sync::atomic::AtomicUsize) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        loop {
+            let count = writing.load(Ordering::SeqCst);
+            if count == 0 {
+                break;
+            }
+            // SAFETY: Both values are live, aligned and the same width for this
+            // call. Falls back cleanly to a 1 ms wait if address waits are absent.
+            unsafe {
+                crate::fence::wait_on_address(
+                    writing.as_ptr().cast(),
+                    std::ptr::from_ref(&count).cast(),
+                    size_of::<usize>(),
+                    1,
+                );
+            }
+        }
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// With the locks released: waits until every writer of `generation` has
 /// finished copying its bytes into upload memory.
 fn writers_done(generation: usize) {
@@ -1591,11 +1631,15 @@ fn writers_done(generation: usize) {
             since.get_or_insert_with(std::time::Instant::now);
             std::thread::yield_now();
         } else {
-            // Escalate from `SwitchToThread` (`yield_now`) to a 1 ms sleep so
-            // a higher-priority submitting thread cannot starve a lower-priority
-            // title thread that is finishing its copy (@recompdev / issue #266).
+            // Block on `WaitOnAddress` so a lower-priority writer finishes and
+            // wakes us immediately instead of stalling for a 1–15 ms OS sleep (#266).
             since.get_or_insert_with(std::time::Instant::now);
-            std::thread::sleep(std::time::Duration::from_millis(1));
+            if let Some(writing) = std::iter::once(&WRITING[generation])
+                .chain(SHARD_WRITING.iter().map(|w| &w.0[generation]))
+                .find(|w| w.load(Ordering::Acquire) != 0)
+            {
+                WRITER_WAITERS.wait(writing);
+            }
         }
     }
     if let Some(since) = since {

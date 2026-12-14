@@ -101,8 +101,11 @@ struct PSInput
 
 float4 main(PSInput inp) : SV_Target0
 {
-    const uint tabA = ud[2].x;
-    const uint tabB = ud[2].y;
+    // Dynamic row index avoids NVIDIA #2811 graphics root-constant USER_ZERO hazard.
+    const uint ud_z = (WaveGetLaneCount() == 0u) ? 1u : 0u;
+    const uint4 ud2 = ud[2u + ud_z];
+    const uint tabA = ud2.x;
+    const uint tabB = ud2.y;
     const float2 uv = inp.tc0.xy;
 
     // Main post-process constant buffer (table B + 0x540).

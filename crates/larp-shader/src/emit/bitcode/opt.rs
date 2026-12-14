@@ -726,8 +726,11 @@ impl Module {
                     changed |= self.fold_uniform_wave_reads();
                     changed |= self.collapse_invariant_wave_waterfalls();
                 }
-                if passes & (FOLD | WIDE) == (FOLD | WIDE) {
-                    changed |= self.rewrite_interval_scan_loops();
+                if passes & (FOLD | WIDE) == (FOLD | WIDE) && self.rewrite_interval_scan_loops() {
+                    changed = true;
+                    // Compact the 4 cleared dead blocks and restore RPO immediately,
+                    // even if this fired on the last iteration of the loop.
+                    let _ = self.simplify_cfg(None);
                 }
                 if !changed {
                     break;
@@ -4314,7 +4317,11 @@ impl Module {
     /// after proving its literal sets only bits that are zero in the base.
     fn split_byte_address(&self, at: V, depth: u32, terms: &mut Vec<V>, offset: &mut u32) {
         if let Some((32, k)) = self.int_k(at) {
-            *offset += k as u32;
+            if let Some(sum) = offset.checked_add(k as u32) {
+                *offset = sum;
+            } else {
+                terms.push(at);
+            }
             return;
         }
         if depth != 0
@@ -7694,6 +7701,11 @@ impl Module {
     /// Rewrites linear 176-byte interval scan loops (`[start, start + len)`
     /// covering `tid`) into a 32-lane wave-cooperative scan.
     fn rewrite_interval_scan_loops(&mut self) -> bool {
+        // Only ballot.x (lanes 0..31) is drained below, so skip on Wave64 hosts
+        // unless Wave32 is explicitly forced.
+        if super::super::host_max_wave() > 32 && !super::super::host_uses_wave32() {
+            return false;
+        }
         if self.blocks.len() < 5
             || !self
                 .funcs
@@ -8142,7 +8154,6 @@ impl Module {
         for m in matches {
             let k0 = self.i32(0);
             let k1 = self.i32(1);
-            let k32 = self.i32(32);
             let k64 = self.i32(64);
             let k176 = self.i32(176);
             let kneg1 = self.i32((-1i32) as u32);
@@ -8158,6 +8169,7 @@ impl Module {
             };
             let has_items = self.cmp(m.pre_blk, pred::NE, eff_limit, k0);
             let lane = self.emit_dx_op(m.pre_blk, "waveGetLaneIndex", Attr::ReadOnly, i32t, 111, &[]);
+            let wave_lanes = self.emit_dx_op(m.pre_blk, "waveGetLaneCount", Attr::ReadNone, i32t, 112, &[]);
             let op_min = self.k(i8t, 8, 2);
             let op_max = self.k(i8t, 8, 3);
             let op_unsigned = self.k(i8t, 8, 1);
@@ -8270,8 +8282,10 @@ impl Module {
             self.terminate(coop_inner_latch, Term::CondBr(keep_inner, coop_inner, coop_next));
 
             let next_match_outer = self.phi(coop_next, i32t);
-            let next_k = self.bin(coop_next, Bin::Add, iter_k, k32);
-            let more_items = self.cmp(coop_next, pred::IULT, next_k, eff_limit);
+            let next_k = self.bin(coop_next, Bin::Add, iter_k, wave_lanes);
+            let no_wrap = self.cmp(coop_next, pred::IUGT, next_k, iter_k);
+            let below_limit = self.cmp(coop_next, pred::IULT, next_k, eff_limit);
+            let more_items = self.bin(coop_next, Bin::And, no_wrap, below_limit);
             let outer_need = self.cmp(coop_next, pred::EQ, next_match_outer, kneg1);
             let outer_any_need = self.emit_dx_op(
                 coop_next,

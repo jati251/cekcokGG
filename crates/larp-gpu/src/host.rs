@@ -688,6 +688,7 @@ fn sweep() {
     crate::pipeline::save_lists_soon();
     crate::drivercache::start();
     crate::shadow::let_go_idle();
+    crate::heaps::second();
     crate::heaps::trim_idle_card_spare();
     let finished = finished();
     crate::shadow::trim_uploads(finished, now);
@@ -1662,6 +1663,7 @@ static HOST_CACHE_COHERENT_UMA: std::sync::atomic::AtomicBool = std::sync::atomi
 static HOST_GPU_UPLOAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static HOST_INTEL_GPU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static HOST_AMD_GPU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static HOST_NVIDIA_PRE_ADA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static HOST_DEDICATED_VRAM_MB: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// Minimum dedicated VRAM (10 GiB) required before `GpuUploadMode::Auto`
 /// automatically enables ReBAR `D3D12_HEAP_TYPE_GPU_UPLOAD` on discrete GPUs,
@@ -1711,14 +1713,14 @@ impl UploadHeapKind {
 /// path so tiny per-draw bind buffers continue using the placed upload suballocator.
 const FAST_UPLOAD_MIN_BYTES: u64 = 256 << 10;
 
-/// Parses `LARP_GPU_UPLOAD` (`0` default opt-in | `auto` | `1` | `rebar`).
-/// Kept opt-in by default because `D3D12_HEAP_TYPE_GPU_UPLOAD` (`COMMON` state)
-/// can cause world shadow/lighting flicker on discrete ReBAR GPUs.
+/// Parses `LARP_GPU_UPLOAD` (`auto` default | `1`/`rebar` | `0`/`off`).
+/// Under `Auto`, discrete GPUs with >= 10 GiB VRAM and UMA adapters use
+/// `D3D12_HEAP_TYPE_GPU_UPLOAD` / UMA L0; opt out via `LARP_GPU_UPLOAD=0|off`.
 pub(crate) fn parse_gpu_upload_mode(val: Option<&str>) -> GpuUploadMode {
     match val.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-        Some("auto") => GpuUploadMode::Auto,
+        Some("0" | "off" | "false" | "no" | "disabled") => GpuUploadMode::ForceOff,
         Some("1" | "on" | "true" | "yes" | "rebar" | "enabled") => GpuUploadMode::ForceOn,
-        _ => GpuUploadMode::ForceOff,
+        _ => GpuUploadMode::Auto,
     }
 }
 
@@ -1858,6 +1860,13 @@ pub fn is_amd_gpu() -> bool {
     HOST_AMD_GPU.load(Ordering::Acquire)
 }
 
+/// Whether the host D3D12 adapter is a pre-Ada NVIDIA GPU (Turing RTX 20 / Ampere RTX 30,
+/// PCI DeviceId `< 0x2600`), where DLSS CNN (`Preset E`) is substantially faster than
+/// DLSS 4 Transformer (`Preset K`).
+pub fn is_nvidia_pre_ada() -> bool {
+    HOST_NVIDIA_PRE_ADA.load(Ordering::Acquire)
+}
+
 /// Effective physical adapter memory in bytes for streaming/budget heuristics.
 ///
 /// Discrete GPUs report their true VRAM size in `DedicatedVideoMemory`.
@@ -1988,6 +1997,7 @@ fn create() -> windows::core::Result<Host> {
         HOST_GPU_UPLOAD.store(gpu_upload_supported, Ordering::Release);
         HOST_INTEL_GPU.store(intel, Ordering::Release);
         HOST_AMD_GPU.store(amd, Ordering::Release);
+        HOST_NVIDIA_PRE_ADA.store(nvidia && device_id > 0 && device_id < 0x2600, Ordering::Release);
         HOST_DEDICATED_VRAM_MB.store(dedicated_mb, Ordering::Release);
         crate::antilag::init(amd);
         let upload_mode = gpu_upload_mode();
@@ -7313,10 +7323,11 @@ impl Host {
     }
 
     /// A new list, closed and on no allocator, as one given back is
-    /// ([`HostList::release`]): [`HostList::reset`] opens it.
+    /// ([`HostList::release`]): [`HostList::reset`] opens it. For either
+    /// graphics (`compute = false`) or compute (`compute = true`).
     #[track_caller]
-    pub(crate) fn new_closed_list(&self) -> windows::core::Result<HostList> {
-        self.counted_list(false, false)
+    pub(crate) fn new_closed_list_for(&self, compute: bool) -> windows::core::Result<HostList> {
+        self.counted_list(false, compute)
     }
 
     #[track_caller]
@@ -7760,7 +7771,7 @@ impl Host {
                     if let Some(batch) = coalesce {
                         batch.push(list.cast()?);
                     } else {
-                        self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
+                        crate::async_residency::execute(&self.queues[crate::queues::GRAPHICS], &[Some(list.cast()?)]);
                     }
                     Ok(())
                 })?;
@@ -7923,7 +7934,7 @@ impl Host {
                     batch.push(list.cast()?);
                     batch.heap_scatter = Some(scatter);
                 } else {
-                    self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
+                    crate::async_residency::execute(&self.queues[crate::queues::GRAPHICS], &[Some(list.cast()?)]);
                     scatter.signal(self);
                 }
                 Ok(())
@@ -8003,7 +8014,7 @@ impl Host {
                     counts[2 * copy.class as usize + 1] += len;
                 });
                 list.Close()?;
-                self.copy_queue.ExecuteCommandLists(&[Some((*list).clone())]);
+                crate::async_residency::execute(&self.copy_queue, &[Some((*list).clone())]);
                 Ok(())
             })
         };
@@ -8211,7 +8222,7 @@ impl Host {
                         if let Some(batch) = coalesce {
                             batch.push(list.cast()?);
                         } else {
-                            self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
+                            crate::async_residency::execute(&self.queues[crate::queues::GRAPHICS], &[Some(list.cast()?)]);
                         }
                         Ok(())
                     })?;
@@ -8309,10 +8320,12 @@ impl Host {
         let mut seen_idx: FastMap<usize, usize> = FastMap::default();
         let mut shows = Vec::new();
         let mut buffers = Vec::new();
+        let mut gpu_holds = Vec::new();
         // Pre-resolve every op's texture index once in O(1) so wave-batched
         // barriers can run without re-hashing or re-allocating.
         enum ResolvedOp {
             Upload { op_idx: usize, into: usize },
+            GpuUpload { op_idx: usize, into: usize },
             Copy { op_idx: usize, from: usize, into: usize },
         }
         let mut resolved: Vec<ResolvedOp> = Vec::with_capacity(ops.len());
@@ -8322,6 +8335,13 @@ impl Host {
                     buffers.push(buffer.clone());
                     if let Some(i) = find(&mut seen, &mut seen_idx, into) {
                         resolved.push(ResolvedOp::Upload { op_idx, into: i });
+                    }
+                }
+                Op::GpuUpload { into, prepared, .. } => {
+                    buffers.push(prepared.raw.clone());
+                    gpu_holds.push((prepared.output.clone(), prepared.scratch_hold()));
+                    if let Some(i) = find(&mut seen, &mut seen_idx, into) {
+                        resolved.push(ResolvedOp::GpuUpload { op_idx, into: i });
                     }
                 }
                 Op::Copy { from, into, .. } => {
@@ -8383,6 +8403,27 @@ impl Host {
                                     }
                                 }
                             }
+                            ResolvedOp::GpuUpload { op_idx, into } => {
+                                if let Op::GpuUpload { prepared, subresource, .. } = &ops[op_idx] {
+                                    crate::detile_gpu::record(&list, prepared);
+                                    let to = D3D12_TEXTURE_COPY_LOCATION {
+                                        pResource: std::mem::transmute_copy(&seen[into].texture),
+                                        Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                                        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: *subresource },
+                                    };
+                                    let from = D3D12_TEXTURE_COPY_LOCATION {
+                                        pResource: std::mem::transmute_copy(&prepared.output),
+                                        Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                                        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: prepared.footprint },
+                                    };
+                                    list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
+                                    list.ResourceBarrier(&[transition(
+                                        &prepared.output,
+                                        D3D12_RESOURCE_STATE_COPY_SOURCE,
+                                        D3D12_RESOURCE_STATE_COMMON,
+                                    )]);
+                                }
+                            }
                             ResolvedOp::Copy { op_idx, from: f, into: i } => {
                                 if let Op::Copy { subresources, .. } = &ops[op_idx] {
                                     for &(source, destination) in subresources {
@@ -8414,6 +8455,16 @@ impl Host {
                                 wave_touched.push(into);
                             }
                             wave_ops.push(ResolvedOp::Upload { op_idx, into });
+                        }
+                        ResolvedOp::GpuUpload { op_idx, into } => {
+                            if wave_state[into].is_some_and(|s| s != D3D12_RESOURCE_STATE_COPY_DEST) {
+                                flush_wave(&mut seen, &mut wave_state, &mut wave_touched, &mut wave_ops, &mut barriers);
+                            }
+                            if wave_state[into].is_none() {
+                                wave_state[into] = Some(D3D12_RESOURCE_STATE_COPY_DEST);
+                                wave_touched.push(into);
+                            }
+                            wave_ops.push(ResolvedOp::GpuUpload { op_idx, into });
                         }
                         ResolvedOp::Copy { op_idx, from, into } => {
                             let conflict = from == into
@@ -8450,7 +8501,7 @@ impl Host {
                     if let Some(batch) = coalesce.as_deref_mut() {
                         batch.push(list.cast()?);
                     } else {
-                        self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
+                        crate::async_residency::execute(&self.queues[crate::queues::GRAPHICS], &[Some(list.cast()?)]);
                     }
                     Ok(())
                 })?;
@@ -8486,8 +8537,18 @@ impl Host {
         }
         keep_small(number, (lease, list), Vec::new());
         // Until this submission has finished (it is counted started).
+        // Deduplicate shared upload arena buffers (`larpcity/larp#5399`).
+        let mut seen_bufs: FastSet<usize> = FastSet::default();
         for buffer in buffers {
-            retire(buffer);
+            if seen_bufs.insert(buffer.as_raw() as usize) {
+                retire(buffer);
+            }
+        }
+        seen_bufs.clear();
+        for (output, hold) in gpu_holds {
+            if seen_bufs.insert(output.as_raw() as usize) {
+                retire((output, hold));
+            }
         }
         drop(seen);
         drop(ops);
@@ -8561,7 +8622,7 @@ impl Host {
                     if let Some(batch) = coalesce {
                         batch.push(list.cast()?);
                     } else {
-                        self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
+                        crate::async_residency::execute(&self.queues[crate::queues::GRAPHICS], &[Some(list.cast()?)]);
                     }
                     Ok(())
                 })?;
@@ -8780,7 +8841,7 @@ impl Host {
         crate::cardzones::layers_flush_prepended(self, crate::queues::GRAPHICS);
         crate::submitzones::host(|| {
             // SAFETY: closed lists and our graphics queue.
-            unsafe { self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&prelude.lists) };
+            unsafe { crate::async_residency::execute(&self.queues[crate::queues::GRAPHICS], &prelude.lists) };
         });
         prelude.lists.clear();
         self.card_sent(crate::queues::GRAPHICS);
@@ -9001,7 +9062,7 @@ impl Host {
                     crate::cardzones::layer_close(list);
                     crate::submitzones::host(|| -> windows::core::Result<()> {
                         list.Close()?;
-                        self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
+                        crate::async_residency::execute(&self.queues[crate::queues::GRAPHICS], &[Some(list.cast()?)]);
                         Ok(())
                     })?;
                     Ok(())
@@ -9038,7 +9099,7 @@ impl Host {
                     crate::cardzones::layer_close(list);
                     crate::submitzones::host(|| -> windows::core::Result<()> {
                         list.Close()?;
-                        self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
+                        crate::async_residency::execute(&self.queues[crate::queues::GRAPHICS], &[Some(list.cast()?)]);
                         Ok(())
                     })?;
                     Ok(())
@@ -9308,7 +9369,7 @@ impl Host {
                 }
                 list.Close()?;
                 let graphics = &self.queues[crate::queues::GRAPHICS];
-                graphics.ExecuteCommandLists(&[Some(list.cast::<ID3D12CommandList>()?)]);
+                crate::async_residency::execute(graphics, &[Some(list.cast::<ID3D12CommandList>()?)]);
                 graphics.Signal(fence, sent)?;
                 self.card_sent(crate::queues::GRAPHICS);
                 fence.SetEventOnCompletion(sent, event)?;
@@ -9457,7 +9518,7 @@ impl Host {
                     self.signalled[crate::queues::COMPUTE].load(Ordering::Acquire),
                     crate::queues::WHY_SEND,
                 );
-                graphics.ExecuteCommandLists(&lists);
+                crate::async_residency::execute(graphics, &lists);
                 graphics.Signal(&fence, sent)?;
                 {
                     let mut mark = RELAY_FETCH.lock().unwrap_or_else(|e| e.into_inner());
@@ -9895,7 +9956,7 @@ impl Host {
                         list.CopyBufferRegion(fetched, at, &plan.ranges[i].shadow.buffer, lo as u64, (hi - lo) as u64);
                     }
                     list.Close()?;
-                    self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
+                    crate::async_residency::execute(&self.queues[crate::queues::GRAPHICS], &[Some(list.cast()?)]);
                     self.card_sent(crate::queues::GRAPHICS);
                     let value = self.signal(submitted, crate::queues::GRAPHICS)?;
                     self.fences[crate::queues::GRAPHICS].SetEventOnCompletion(value, self.event)?;
@@ -10018,7 +10079,7 @@ impl Host {
         if !lists.is_empty() {
             crate::cardzones::sending(self, queue);
             // SAFETY: closed lists and our queue.
-            unsafe { self.queues[queue].ExecuteCommandLists(lists) };
+            unsafe { crate::async_residency::execute(&self.queues[queue], lists) };
         }
         #[cfg(feature = "diagnostics")]
         {
@@ -10056,7 +10117,7 @@ impl Host {
                 GroupAction::ExecuteAndSignal(a, b) => {
                     crate::cardzones::sending(self, queue);
                     // SAFETY: closed lists and our queue.
-                    unsafe { self.queues[queue].ExecuteCommandLists(&lists[a..b]) };
+                    unsafe { crate::async_residency::execute(&self.queues[queue], &lists[a..b]) };
                     marks.push(self.signal(submitted, queue)?);
                     crate::queues::marked(queue);
                     start = b;
@@ -10445,7 +10506,7 @@ impl Host {
     pub(crate) fn run_own(&self, list: &ID3D12GraphicsCommandList, fence: &ID3D12Fence, value: u64) -> windows::core::Result<()> {
         // SAFETY: a closed list, our queue and the caller's fence.
         unsafe {
-            self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
+            crate::async_residency::execute(&self.queues[crate::queues::GRAPHICS], &[Some(list.cast()?)]);
             self.queues[crate::queues::GRAPHICS].Signal(fence, value)?;
         }
         self.card_sent(crate::queues::GRAPHICS);
@@ -17568,8 +17629,8 @@ mod gpu_upload_tests {
 
     #[test]
     fn parse_gpu_upload_mode_handles_auto_on_off_and_aliases() {
-        assert_eq!(parse_gpu_upload_mode(None), GpuUploadMode::ForceOff);
-        assert_eq!(parse_gpu_upload_mode(Some("")), GpuUploadMode::ForceOff);
+        assert_eq!(parse_gpu_upload_mode(None), GpuUploadMode::Auto);
+        assert_eq!(parse_gpu_upload_mode(Some("")), GpuUploadMode::Auto);
         assert_eq!(parse_gpu_upload_mode(Some("auto")), GpuUploadMode::Auto);
         assert_eq!(parse_gpu_upload_mode(Some("AUTO")), GpuUploadMode::Auto);
         assert_eq!(parse_gpu_upload_mode(Some("1")), GpuUploadMode::ForceOn);

@@ -90,12 +90,16 @@ pub fn run(opts: RunOptions<'_>) -> Result<()> {
     let temp = cfg.data_subdir(&format!("{:08X}/temp", title.id))?;
     larp_hle::modules::files::mount_at('T', &temp);
     larp_hle::runtime::set_title(larp_hle::runtime::Title { storage, ..title });
+    let cli_console = console.is_some();
     let console = resolve_console(
         console,
         std::env::var("LARP_PROFILE").ok().as_deref(),
         &larp_hle::runtime::title().settings_file(),
     );
     larp_hle::console::set(console);
+    if cli_console {
+        larp_hle::settings::set_cli_profile(console);
+    }
     println!("profile        {}", console.name());
     tracing::info!(profile = console.name(), "active performance profile");
     larp_hle::cardmem::ask(card_budget.map(|mb| mb << 20));
@@ -138,6 +142,8 @@ pub fn run(opts: RunOptions<'_>) -> Result<()> {
         return Ok(());
     }
     let _sleep_guard = SleepInhibitGuard::acquire();
+    // Before any hook: it aims the title's instructions at moved arrays, and a detour's copy of some would not follow.
+    crate::subrender::recording_threads(&hash, image.base());
     install_prompts(&image, &hash);
     install_localization(&image, &hash, &cfg.data_dir);
     // DualSense adaptive triggers, R2 notch, PS5 rumble curve, light bar and
@@ -170,8 +176,6 @@ pub fn run(opts: RunOptions<'_>) -> Result<()> {
     larp_hle::modules::d3d12x::stacks_at_stall(larp_loader::dump_stacks);
     #[cfg(feature = "diagnostics")]
     diagnostics();
-    // Before any hook: it aims the title's instructions at moved arrays, and a detour's copy of some would not follow.
-    crate::subrender::recording_threads(&hash, image.base());
     bvh_builder(&image, &hash)?;
     crate::hooks::constant_uploads(&hash, image.base());
     crate::hooks::fence_wait(&hash, image.base());
@@ -211,7 +215,7 @@ pub fn run(opts: RunOptions<'_>) -> Result<()> {
     // Start built-in VI-Ultrawide after `settings::load()` and all core hooks/capacities
     // have finished patching `.text`/`.data` so 16:10 resolutions in `settings.ini` are
     // honored and `ultrawide-patcher` never races with core hooks.
-    crate::mods::start_ultrawide(exe.parent());
+    crate::mods::start_ultrawide(exe.parent(), image.base());
     let late = LateDlls {
         host: resolver.host.clone(),
         title_dir: title_dir.to_owned(),
@@ -676,21 +680,32 @@ fn parse_profile_to_console(raw: &str) -> Option<larp_hle::console::Console> {
 }
 
 fn read_ini_performance_profile(text: &str) -> Option<String> {
+    let mut found = None;
     for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with(';') || trimmed.starts_with('#') {
+        let stripped = line.split([';', '#']).next().unwrap_or("").trim();
+        if stripped.is_empty() {
             continue;
         }
-        if let Some((k, v)) = trimmed.split_once('=')
+        if let Some((k, v)) = stripped.split_once('=')
             && k.trim().eq_ignore_ascii_case("performance_profile")
         {
             let val = v.trim();
-            if !val.eq_ignore_ascii_case("default") && !val.is_empty() {
-                return Some(val.to_owned());
+            if val.eq_ignore_ascii_case("default") || val.is_empty() {
+                found = None;
+            } else {
+                found = Some(val.to_owned());
             }
         }
     }
-    None
+    found
+}
+
+fn activate_profile_flags(raw: &str) {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "handheld" => larp_hle::console::enable_handheld(),
+        "pascal-4gb" => larp_hle::console::enable_pascal_4gb(),
+        _ => {}
+    }
 }
 
 fn resolve_console(
@@ -713,12 +728,17 @@ fn resolve_console(
             Console::XboxX => larp_hle::console::Console::XboxX,
         };
     }
-    if let Some(env_val) = env_profile.and_then(parse_profile_to_console) {
+    if let Some(raw) = env_profile
+        && let Some(env_val) = parse_profile_to_console(raw)
+    {
+        activate_profile_flags(raw);
         return env_val;
     }
     if let Ok(text) = std::fs::read_to_string(settings_path)
-        && let Some(ini_val) = read_ini_performance_profile(&text).and_then(|v| parse_profile_to_console(&v))
+        && let Some(raw) = read_ini_performance_profile(&text)
+        && let Some(ini_val) = parse_profile_to_console(&raw)
     {
+        activate_profile_flags(&raw);
         return ini_val;
     }
     larp_hle::console::Console::XboxS

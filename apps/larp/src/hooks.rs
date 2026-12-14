@@ -1756,6 +1756,9 @@ pub(crate) fn title_tls_block() -> usize {
     let array: usize;
     // SAFETY: reads the TEB's pointer to the calling thread's TLS array.
     unsafe { std::arch::asm!("mov {}, gs:[0x58]", out(reg) array, options(nostack, readonly, preserves_flags)) };
+    if array == 0 {
+        return 0;
+    }
     let index = larp_loader::title_tls_index().unwrap_or(0) as usize;
     // SAFETY: the array has a slot for every TLS index of the process.
     unsafe { ((array + index * 8) as *const usize).read() }
@@ -1771,17 +1774,45 @@ struct PrevCameraMotion {
 
 static PREV_CAMERA_MOTION: std::sync::Mutex<Option<PrevCameraMotion>> = std::sync::Mutex::new(None);
 
+/// Validates perspective parameters so secondary/shadow/reflection/minimap
+/// viewports do not pollute main-camera consumers (`VelocityVRS`, opt-in
+/// `LARP_RT_BEHIND_CULL`).
+fn is_primary_camera_perspective(near: f32, far: f32, fov_degrees: f32, aspect: f32) -> bool {
+    [near, far, fov_degrees, aspect].iter().all(|v| v.is_finite())
+        && near > 0.0
+        && near < 5.0
+        && far > near
+        && far >= 50.0
+        && (15.0..=140.0).contains(&fov_degrees)
+        && (0.5..=4.5).contains(&aspect)
+}
+
 /// Extracts `(unit_forward, world_position)` from RAGE's 4x4 camera-to-world
-/// matrix (`rows: right, up, back, position`), rejecting non-finite or
-/// degenerate matrices (e.g. during loading screens).
+/// matrix (`rows: right, up, back, position`), rejecting non-finite,
+/// degenerate, or non-orthonormal matrices (e.g. loading screens or auxiliary passes).
 fn extract_camera_pose(matrix: &[[f32; 4]; 4]) -> Option<([f32; 3], [f32; 3])> {
+    let right = [matrix[0][0], matrix[0][1], matrix[0][2]];
+    let up = [matrix[1][0], matrix[1][1], matrix[1][2]];
     let fwd = [-matrix[2][0], -matrix[2][1], -matrix[2][2]];
     let pos = [matrix[3][0], matrix[3][1], matrix[3][2]];
-    if !fwd.iter().chain(pos.iter()).all(|v| v.is_finite()) {
+    if !right
+        .iter()
+        .chain(up.iter())
+        .chain(fwd.iter())
+        .chain(pos.iter())
+        .all(|v| v.is_finite())
+    {
         return None;
     }
+    let r_sq = right[0] * right[0] + right[1] * right[1] + right[2] * right[2];
+    let u_sq = up[0] * up[0] + up[1] * up[1] + up[2] * up[2];
     let len_sq = fwd[0] * fwd[0] + fwd[1] * fwd[1] + fwd[2] * fwd[2];
-    if !(0.95..=1.05).contains(&len_sq) {
+    if !(0.95..=1.05).contains(&r_sq) || !(0.95..=1.05).contains(&u_sq) || !(0.95..=1.05).contains(&len_sq) {
+        return None;
+    }
+    let rf_dot = (right[0] * fwd[0] + right[1] * fwd[1] + right[2] * fwd[2]).abs();
+    let uf_dot = (up[0] * fwd[0] + up[1] * fwd[1] + up[2] * fwd[2]).abs();
+    if rf_dot > 0.05 || uf_dot > 0.05 {
         return None;
     }
     let inv_len = len_sq.sqrt().recip();
@@ -1812,10 +1843,13 @@ fn camera_motion_delta(
 /// consumers: conservative behind-camera RT TLAS pruning (`larp_gpu::rt::update_camera_pose`)
 /// and VelocityVRS (`larp_gpu::vrs::update_camera_motion`) with zero heap
 /// allocations and once-per-frame deduplication.
-fn record_vrs_camera_motion(matrix: &[[f32; 4]; 4]) {
+fn record_vrs_camera_motion(matrix: &[[f32; 4]; 4], near: f32, far: f32, fov_degrees: f32, aspect: f32) {
     let vrs_on = larp_gpu::vrs::mode().is_foveated();
     let rt_cull_on = larp_gpu::rt::behind_cull_enabled();
     if !vrs_on && !rt_cull_on {
+        return;
+    }
+    if !is_primary_camera_perspective(near, far, fov_degrees, aspect) {
         return;
     }
     let Some((fwd, pos)) = extract_camera_pose(matrix) else {
@@ -1893,7 +1927,7 @@ fn camera() -> Option<larp_hle::dlssfg::Camera> {
         let record = base + v.table + index as usize * v.record;
         let matrix = ((record + v.camera) as *const [[f32; 4]; 4]).read_volatile();
         let [near, far, fov_degrees, aspect] = ((record + v.perspective) as *const [f32; 4]).read_volatile();
-        record_vrs_camera_motion(&matrix);
+        record_vrs_camera_motion(&matrix, near, far, fov_degrees, aspect);
         Some(larp_hle::dlssfg::Camera { matrix, near, far, fov_degrees, aspect })
     }
 }
@@ -2364,12 +2398,19 @@ fn parse_imposter_scale(raw: Option<&str>) -> Option<f32> {
 
 /// Resolves tree imposter threshold scale: explicit `LARP_IMPOSTER_SCALE` wins
 /// (with `1.0` explicitly disabling scaling), else `0.65` under `Low`
-/// (Experimental) for safe distant-foliage savings.
-fn resolve_imposter_scale(raw: Option<&str>, low_exp: bool) -> Option<f32> {
+/// (Experimental) and a subtle `0.85` under `PcOptimized` (Balanced) for
+/// distant-foliage mesh savings without noticeable visual change.
+fn resolve_imposter_scale(raw: Option<&str>, low_exp: bool, pc_optimized: bool) -> Option<f32> {
     if let Some(text) = raw {
         return parse_imposter_scale(Some(text));
     }
-    low_exp.then_some(0.65)
+    if low_exp {
+        Some(0.65)
+    } else if pc_optimized {
+        Some(0.85)
+    } else {
+        None
+    }
 }
 
 extern "system" fn tunable_get_float_hook(hash: u32, default: f32) -> f32 {
@@ -2434,6 +2475,7 @@ pub fn tunables(blake3_hex: &str, base: usize) {
     if let Some(scale) = resolve_imposter_scale(
         std::env::var("LARP_IMPOSTER_SCALE").ok().as_deref(),
         larp_gpu::console::is_ultra_light(),
+        larp_gpu::console::is_turbo(),
     ) {
         IMPOSTER_SCALE_BITS.store(scale.to_bits(), Ordering::Relaxed);
         IMPOSTER_THRESHOLDS_ADDR.store(base + t.imposter_tree_thresholds, Ordering::Release);
@@ -3240,11 +3282,19 @@ mod backbuffer_budget_tests {
         // Teleport / cutscene jump is filtered to (0.0, 0.0).
         assert_eq!(camera_motion_delta(fwd0, pos0, fwd0, [500.0, 20.0, 30.0]), (0.0, 0.0));
 
-        // Zero / NaN camera matrices are rejected safely.
+        // Zero / NaN / sheared camera matrices and auxiliary viewports are rejected safely.
         assert!(extract_camera_pose(&[[0.0; 4]; 4]).is_none());
         let mut m_nan = m_still;
         m_nan[3][0] = f32::NAN;
         assert!(extract_camera_pose(&m_nan).is_none());
+        let mut m_sheared = m_still;
+        m_sheared[0] = [0.7, 0.0, 0.7, 0.0];
+        assert!(extract_camera_pose(&m_sheared).is_none());
+
+        assert!(super::is_primary_camera_perspective(0.15, 1000.0, 55.0, 16.0 / 9.0));
+        assert!(!super::is_primary_camera_perspective(0.15, 20.0, 90.0, 1.0));
+        assert!(!super::is_primary_camera_perspective(0.0, 1000.0, 55.0, 1.77));
+        assert!(!super::is_primary_camera_perspective(0.15, 1000.0, 5.0, 1.77));
     }
 
     #[test]
@@ -3412,5 +3462,9 @@ mod backbuffer_budget_tests {
         assert_eq!(super::parse_imposter_scale(Some("1.5")), Some(1.5));
         assert_eq!(super::parse_imposter_scale(Some("0.1")), None);
         assert_eq!(super::parse_imposter_scale(Some("5.0")), None);
+        assert_eq!(super::resolve_imposter_scale(None, true, true), Some(0.65));
+        assert_eq!(super::resolve_imposter_scale(None, false, true), Some(0.85));
+        assert_eq!(super::resolve_imposter_scale(None, false, false), None);
+        assert_eq!(super::resolve_imposter_scale(Some("1.0"), true, true), None);
     }
 }

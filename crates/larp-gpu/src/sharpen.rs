@@ -195,39 +195,68 @@ float max3(float3 v) {
     return max(v.r, max(v.g, v.b));
 }
 
+groupshared float4 g_tile[100];
+groupshared float g_alpha[64];
+
 [numthreads(8, 8, 1)]
-void main(uint3 tid : SV_DispatchThreadID) {
+void main(uint3 tid : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint gidx : SV_GroupIndex) {
+    // Cooperative 10x10 tile load into LDS: each texel is fetched and converted
+    // via to_work() once instead of 5x (RCAS) or 9x (CAS).
+    int2 tile_origin = int2(gid.xy * 8u) - int2(1, 1);
+    {
+        uint ty = gidx / 10u;
+        uint tx = gidx - ty * 10u;
+        float4 raw = load_clamped(tile_origin + int2(tx, ty));
+        float3 lin = sanitize(raw.rgb);
+        g_tile[gidx] = float4(to_work(lin), max3(lin));
+        if (tx >= 1u && tx <= 8u && ty >= 1u && ty <= 8u) {
+            g_alpha[(ty - 1u) * 8u + (tx - 1u)] = raw.a;
+        }
+    }
+    uint k1 = gidx + 64u;
+    if (k1 < 100u) {
+        uint ty = k1 / 10u;
+        uint tx = k1 - ty * 10u;
+        float4 raw = load_clamped(tile_origin + int2(tx, ty));
+        float3 lin = sanitize(raw.rgb);
+        g_tile[k1] = float4(to_work(lin), max3(lin));
+        if (tx >= 1u && tx <= 8u && ty >= 1u && ty <= 8u) {
+            g_alpha[(ty - 1u) * 8u + (tx - 1u)] = raw.a;
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+
     if (tid.x >= g_width || tid.y >= g_height) {
         return;
     }
-    int2 pos = int2(tid.xy);
-    float4 center = load_clamped(pos);
-    float3 b_lin = sanitize(load_clamped(pos + int2( 0, -1)).rgb);
-    float3 d_lin = sanitize(load_clamped(pos + int2(-1,  0)).rgb);
-    float3 e_lin = sanitize(center.rgb);
-    float3 f_lin = sanitize(load_clamped(pos + int2( 1,  0)).rgb);
-    float3 h_lin = sanitize(load_clamped(pos + int2( 0,  1)).rgb);
 
-    float3 b = to_work(b_lin);
-    float3 d = to_work(d_lin);
-    float3 e = to_work(e_lin);
-    float3 f = to_work(f_lin);
-    float3 h = to_work(h_lin);
+    uint c_idx = (gtid.y + 1u) * 10u + (gtid.x + 1u);
+    float4 bt = g_tile[c_idx - 10u];
+    float4 dt = g_tile[c_idx - 1u];
+    float4 et = g_tile[c_idx];
+    float4 ft = g_tile[c_idx + 1u];
+    float4 ht = g_tile[c_idx + 10u];
 
-    float max_lin = max(max(max(max3(b_lin), max3(d_lin)), max(max3(f_lin), max3(h_lin))), max3(e_lin));
+    float3 b = bt.rgb;
+    float3 d = dt.rgb;
+    float3 e = et.rgb;
+    float3 f = ft.rgb;
+    float3 h = ht.rgb;
+
+    float max_lin = max(max(max(bt.w, dt.w), max(ft.w, ht.w)), et.w);
     float s = saturate(g_strength);
 
 #if SHARPEN_CAS
     // AMD FidelityFX CAS (Contrast Adaptive Sharpening) with 3x3 soft min/max.
-    float3 a_lin = sanitize(load_clamped(pos + int2(-1, -1)).rgb);
-    float3 c_lin = sanitize(load_clamped(pos + int2( 1, -1)).rgb);
-    float3 g_lin = sanitize(load_clamped(pos + int2(-1,  1)).rgb);
-    float3 i_lin = sanitize(load_clamped(pos + int2( 1,  1)).rgb);
-    float3 a = to_work(a_lin);
-    float3 c = to_work(c_lin);
-    float3 g = to_work(g_lin);
-    float3 i = to_work(i_lin);
-    max_lin = max(max_lin, max(max(max3(a_lin), max3(c_lin)), max(max3(g_lin), max3(i_lin))));
+    float4 at = g_tile[c_idx - 11u];
+    float4 ct = g_tile[c_idx - 9u];
+    float4 gt = g_tile[c_idx + 9u];
+    float4 it = g_tile[c_idx + 11u];
+    float3 a = at.rgb;
+    float3 c = ct.rgb;
+    float3 g = gt.rgb;
+    float3 i = it.rgb;
+    max_lin = max(max_lin, max(max(at.w, ct.w), max(gt.w, it.w)));
 
     float3 mnRGB = min(min(min(d, e), min(f, b)), h);
     float3 mnRGB2 = min(mnRGB, min(min(a, c), min(g, i)));
@@ -273,7 +302,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float3 outRGB = (lobe * (b + d + f + h) + e) * rcp(4.0 * lobe + 1.0);
 #endif
 
-    g_dst[pos] = float4(from_work(outRGB, max_lin), center.a);
+    g_dst[int2(tid.xy)] = float4(from_work(outRGB, max_lin), g_alpha[gidx]);
 }
 "#;
 
@@ -297,7 +326,9 @@ struct Pass {
     next: AtomicU32,
     root: ID3D12RootSignature,
     pipelines: [OnceLock<Option<ID3D12PipelineState>>; 4],
-    copy: Mutex<Option<ID3D12Resource>>,
+    /// Cached scratch UAV target plus its `(width, height, format)` to avoid
+    /// calling `GetDesc()` on every frame.
+    copy: Mutex<Option<(ID3D12Resource, u64, u32, DXGI_FORMAT)>>,
 }
 
 // SAFETY: D3D12 objects are free-threaded.
@@ -396,12 +427,10 @@ impl Pass {
     /// Our scratch UAV texture matching `desc`'s size and format.
     fn copy(&self, device: &ID3D12Device, desc: &D3D12_RESOURCE_DESC, mode: Mode, hdr: bool) -> Option<ID3D12Resource> {
         let mut copy = self.copy.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(c) = copy.as_ref() {
-            // SAFETY: a live resource.
-            let d = unsafe { c.GetDesc() };
-            if (d.Width, d.Height, d.Format) == (desc.Width, desc.Height, desc.Format) {
-                return Some(c.clone());
-            }
+        if let Some((c, w, h, fmt)) = copy.as_ref()
+            && (*w, *h, *fmt) == (desc.Width, desc.Height, desc.Format)
+        {
+            return Some(c.clone());
         }
         if desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.DepthOrArraySize != 1 || desc.SampleDesc.Count != 1 {
             give_up(format!("the output is no plain 2D texture ({desc:?})"));
@@ -450,7 +479,7 @@ impl Pass {
             "sharpening: {} on DLSS's picture; scratch target made",
             mode.label(),
         );
-        *copy = Some(made.clone());
+        *copy = Some((made.clone(), desc.Width, desc.Height, desc.Format));
         Some(made)
     }
 }
@@ -469,12 +498,23 @@ fn usable(device: &ID3D12Device, format: DXGI_FORMAT) -> bool {
         && support.Support2.0 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE.0 != 0
 }
 
+/// Prepared scratch target and cached output metadata from [`prepare_dlss_target`]
+/// so [`record_from`] avoids a redundant `output.GetDesc()` call.
+pub(crate) struct Prepared {
+    pub(crate) src: ID3D12Resource,
+    width: u32,
+    height: u32,
+    format: DXGI_FORMAT,
+    strength: f32,
+    mode: Mode,
+}
+
 /// Prepares our scratch UAV texture for DLSS to write directly into when
 /// sharpening is active, avoiding a full-frame CopyTextureRegion and barriers
 /// on the title's output texture. Returns the scratch texture paired with the
-/// captured strength and filter mode so `record_from` always runs with the
-/// exact pipeline validated here.
-pub(crate) fn prepare_dlss_target(output: *mut c_void, hdr: bool) -> Option<(ID3D12Resource, f32, Mode)> {
+/// captured output dimensions, format, strength, and filter mode so `record_from`
+/// always runs with the exact pipeline validated here.
+pub(crate) fn prepare_dlss_target(output: *mut c_void, hdr: bool) -> Option<Prepared> {
     LAST_DLSS.store(crate::frame::current().max(1), Relaxed);
     HDR.store(hdr, Relaxed);
     let strength = strength();
@@ -489,20 +529,25 @@ pub(crate) fn prepare_dlss_target(output: *mut c_void, hdr: bool) -> Option<(ID3
     let _pipeline = pass.pipeline(&host.device, mode, hdr)?;
     // SAFETY: a live resource.
     let desc = unsafe { output.GetDesc() };
-    pass.copy(&host.device, &desc, mode, hdr).map(|src| (src, strength, mode))
+    pass.copy(&host.device, &desc, mode, hdr).map(|src| Prepared {
+        src,
+        width: desc.Width as u32,
+        height: desc.Height,
+        format: desc.Format,
+        strength,
+        mode,
+    })
 }
 
-/// Runs RCAS or CAS sharpening reading directly from `src` (which DLSS just
-/// wrote in `LAYOUT_UNORDERED_ACCESS`) and writing into the title's `output`
+/// Runs RCAS or CAS sharpening reading directly from `prepared.src` (which DLSS
+/// just wrote in `LAYOUT_UNORDERED_ACCESS`) and writing into the title's `output`
 /// (already in `LAYOUT_UNORDERED_ACCESS`), with zero full-frame copy.
 pub(crate) fn record_from(
     list: &HostList,
     state: &mut crate::draw::State,
-    src: &ID3D12Resource,
+    prepared: &Prepared,
     output: *mut c_void,
     hdr: bool,
-    strength: f32,
-    mode: Mode,
 ) {
     if GIVEN_UP.get().is_some() {
         return;
@@ -511,15 +556,15 @@ pub(crate) fn record_from(
     let Some(output) = (unsafe { ID3D12Resource::from_raw_borrowed(&output) }) else { return };
     let Some(host) = crate::host::host() else { return };
     let Some(pass) = pass(&host.device) else { return };
-    let Some(pipeline) = pass.pipeline(&host.device, mode, hdr) else { return };
-    // SAFETY: a live resource.
-    let desc = unsafe { output.GetDesc() };
-    let (width, height) = (desc.Width as u32, desc.Height);
+    let Some(pipeline) = pass.pipeline(&host.device, prepared.mode, hdr) else { return };
+    let (width, height, format, strength, mode) =
+        (prepared.width, prepared.height, prepared.format, prepared.strength, prepared.mode);
+    let src = &prepared.src;
     let params = Params { width, height, strength, _pad: 0 };
     let slot = pass.next.fetch_add(1, Relaxed) % (VIEWS / 2) * 2;
     let cpu = |at: u32| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: pass.cpu + ((slot + at) * pass.step) as usize };
     let read = D3D12_SHADER_RESOURCE_VIEW_DESC {
-        Format: desc.Format,
+        Format: format,
         ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
         Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
         Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
@@ -527,7 +572,7 @@ pub(crate) fn record_from(
         },
     };
     let write = D3D12_UNORDERED_ACCESS_VIEW_DESC {
-        Format: desc.Format,
+        Format: format,
         ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
         Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_UAV { MipSlice: 0, PlaneSlice: 0 } },
     };

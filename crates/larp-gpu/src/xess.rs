@@ -158,6 +158,28 @@ pub fn version() -> Option<String> {
     if ready() { VERSION.get().cloned() } else { None }
 }
 
+/// Process-wide D3D12 pipeline library shared across XeSS context recreations
+/// (frame resets, resolution changes, DRS tier switches) so `xessD3D12BuildPipelines`
+/// and `xessD3D12Init` reuse compiled PSOs instead of recompiling from scratch.
+struct PipelineLib(windows::Win32::Graphics::Direct3D12::ID3D12PipelineLibrary);
+// SAFETY: `ID3D12PipelineLibrary` is free-threaded per D3D12 specification.
+unsafe impl Send for PipelineLib {}
+unsafe impl Sync for PipelineLib {}
+
+fn pipeline_library() -> *mut c_void {
+    use windows::Win32::Graphics::Direct3D12::{ID3D12Device1, ID3D12PipelineLibrary};
+    static LIB: OnceLock<Option<PipelineLib>> = OnceLock::new();
+    LIB.get_or_init(|| {
+        let host = crate::host::host()?;
+        let dev1: ID3D12Device1 = host.device.cast().ok()?;
+        // SAFETY: empty initial blob creates a fresh in-process pipeline library.
+        let lib: ID3D12PipelineLibrary = unsafe { dev1.CreatePipelineLibrary(&[]).ok()? };
+        Some(PipelineLib(lib))
+    })
+    .as_ref()
+    .map_or(std::ptr::null_mut(), |l| l.0.as_raw())
+}
+
 /// Since the start: contexts made, refused, released; since the last
 /// report: executions, failed ones, ones with nothing recorded.
 static CREATED: AtomicU64 = AtomicU64::new(0);
@@ -431,8 +453,8 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
     // before the title's first frame needs them.
     let predicted = init_flags(flags, flags & FFX_AUTO_EXPOSURE == 0);
     let started = std::time::Instant::now();
-    // SAFETY: a context the runtime made, no pipeline library.
-    let built = unsafe { (api.build)(handle, std::ptr::null_mut(), true, predicted) };
+    // SAFETY: a context the runtime made and our process-wide pipeline library (or null).
+    let built = unsafe { (api.build)(handle, pipeline_library(), true, predicted) };
     tracing::info!(
         flags = format_args!("{flags:#x}"),
         max_render = format_args!("{}x{}", max_render[0], max_render[1]),
@@ -547,7 +569,7 @@ pub(crate) fn dispatch(
                 buffer_heap_offset: 0,
                 temp_texture_heap: std::ptr::null_mut(),
                 texture_heap_offset: 0,
-                pipeline_library: std::ptr::null_mut(),
+                pipeline_library: pipeline_library(),
             };
             let memory = |when| {
                 if let Some(host) = crate::host::host() {
@@ -633,6 +655,9 @@ pub(crate) fn dispatch(
     // SAFETY: an initialised context, an open host list and live host
     // resources in the states the runtime asks.
     let result = unsafe { (api.execute)(runtime.handle, list.list.as_raw(), &params) };
+    if result >= SUCCESS {
+        s.evaluated = true;
+    }
     drop(s);
     // The runtime set its own heaps, root signature and pipeline.
     state.after_foreign(list);
@@ -642,7 +667,6 @@ pub(crate) fn dispatch(
         once_failed("executing", result);
         return Err(());
     }
-    runtime.state.lock().unwrap_or_else(|e| e.into_inner()).evaluated = true;
     EVALUATED.fetch_add(1, Relaxed);
     Ok(())
 }

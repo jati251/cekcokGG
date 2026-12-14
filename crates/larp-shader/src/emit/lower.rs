@@ -2824,13 +2824,15 @@ pub fn host_is_rdna2() -> bool {
     HOST_RDNA2.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// A switch that is on for AMD hosts and off for others unless `name` says `0` or `1`.
-fn amd_switch(name: &str) -> bool {
-    match std::env::var(name).ok().as_deref().map(str::trim) {
-        Some("1") => true,
-        Some("0") => false,
-        _ => host_is_amd(),
-    }
+/// Parses an optional `0`/`1` override from env var `name` once and caches it
+/// in `cell` so per-instruction shader lowering never contends on the Windows PEB lock.
+fn cached_amd_switch(cell: &std::sync::OnceLock<Option<bool>>, name: &str) -> bool {
+    let override_val = *cell.get_or_init(|| match std::env::var(name).ok().as_deref().map(str::trim) {
+        Some("1") => Some(true),
+        Some("0") => Some(false),
+        _ => None,
+    });
+    override_val.unwrap_or_else(host_is_amd)
 }
 
 /// `LARP_PLAIN_INTS`: bit fields, 24-bit multiply-adds and high products as shifts, masks and
@@ -2838,20 +2840,23 @@ fn amd_switch(name: &str) -> bool {
 /// and `IMul`: with those, `amdxc64` crashed compiling the ray tracing resolve programs
 /// (`+0xe8f875`, a write to `0x2000000c`; RX 7900 XTX).
 pub fn plain_ints_enabled() -> bool {
-    amd_switch("LARP_PLAIN_INTS")
+    static CELL: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    cached_amd_switch(&CELL, "LARP_PLAIN_INTS")
 }
 
 /// `LARP_COHERENT_VIEWS` (larp #1119): the UAVs of a compute program that hands data between
 /// its threads over group barriers are globally coherent. The console runs a group on one
 /// CU; an AMD host runs it on a WGP, two CUs with separate vector caches.
 pub fn coherent_views_enabled() -> bool {
-    amd_switch("LARP_COHERENT_VIEWS")
+    static CELL: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    cached_amd_switch(&CELL, "LARP_COHERENT_VIEWS")
 }
 
 /// `LARP_BVH_FENCES`: the structure builder's atomics come after a device memory fence (port
 /// of VIctory-Belobug-AMD `72e748ea` / Darner `builder_fences`).
 pub fn bvh_fences_enabled() -> bool {
-    amd_switch("LARP_BVH_FENCES")
+    static CELL: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    cached_amd_switch(&CELL, "LARP_BVH_FENCES")
 }
 
 /// `LARP_HEAP_FIRST_LANE`: a pixel shader's uniform descriptor index that is not a constant is
@@ -2859,7 +2864,8 @@ pub fn bvh_fences_enabled() -> bool {
 /// #151, #636) can otherwise make an address outside the view heap of it and lose the device
 /// (`0x887A0006`). From iceboerg00/larp-amd `5d7f95f`.
 pub fn heap_first_lane_enabled() -> bool {
-    amd_switch("LARP_HEAP_FIRST_LANE")
+    static CELL: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    cached_amd_switch(&CELL, "LARP_HEAP_FIRST_LANE")
 }
 
 /// Tells the translator that the host GPU is NVIDIA (enables opt-in bit-exact NVIDIA

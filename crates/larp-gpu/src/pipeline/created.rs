@@ -326,7 +326,15 @@ fn read_keys(path: &Path) -> HashSet<String> {
     BufReader::new(file).lines().map_while(Result::ok).filter(|line| !line.is_empty()).collect()
 }
 
-/// Appends what was put aside and the files lack: the containers first,
+/// Snapshot of shader hashes still queued in `NOTED.fresh_shaders` waiting to be
+/// appended to `SHADERS_FILE` (so their raw containers must not be shed yet).
+pub(super) fn queued_shader_hashes() -> HashSet<String> {
+    let noted = NOTED.lock().unwrap_or_else(|e| e.into_inner());
+    noted
+        .as_ref()
+        .map(|n| n.fresh_shaders.iter().map(|s| s.hash.clone()).collect())
+        .unwrap_or_default()
+}
 /// so that the list names no shader the store has not. How many creations
 /// it wrote and how many the list holds then; `None` with no cache folder
 /// or nothing put aside. What a failed write leaves unwritten is put aside
@@ -369,13 +377,19 @@ pub(crate) fn save() -> Option<std::io::Result<(usize, usize)>> {
         }
     };
     if !new_shaders.is_empty() {
-        let bodies = new_shaders.iter().map(|s| s.container.as_slice());
+        let locked: Vec<_> = new_shaders
+            .iter()
+            .map(|s| s.container.lock().unwrap_or_else(|e| e.into_inner()))
+            .collect();
+        let bodies = locked.iter().map(|g| g.as_slice()).filter(|b| !b.is_empty());
         match append(&dir.join(SHADERS_FILE), disk.shaders_whole, SHADERS_TAG, bodies) {
             Ok(whole) => {
+                drop(locked);
                 disk.shaders_whole = whole;
                 disk.shaders.extend(new_shaders.into_iter().map(|s| s.hash.clone()));
             }
             Err(e) => {
+                drop(locked);
                 put_back(new_shaders, new, new_quads, new_hots);
                 return Some(Err(e));
             }

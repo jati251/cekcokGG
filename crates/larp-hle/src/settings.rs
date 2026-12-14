@@ -198,7 +198,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "0" if s.target == Target::Upscaler => Some(0.0),
             "1" => Some(1.0),
             "2" => Some(2.0),
-            "3" if s.target == Target::Upscaler => Some(3.0),
+            "3" => Some(3.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
         // A strength from 0 to 1, or off.
@@ -408,6 +408,15 @@ const TURBO_SOFT_DEFAULTS: &[(&str, &str)] = &[
     ("hair_simulation_quality", "low"),
     ("hair_gpu_memory_budget", "low"),
     ("water_lighting_quality", "low"),
+    // Selective world-only texture LOD scaling (buildings/props/SLOD account for ~75% of TTDB
+    // while leaving peds, vehicles, weapons, and UI at full resolution).
+    ("tex_lod_scale_buildings", "0.75"),
+    ("tex_lod_scale_objects", "0.75"),
+    ("tex_lod_scale_lod", "1.5"),
+    ("tex_lod_scale_slod1", "2"),
+    ("tex_lod_scale_slod2", "4"),
+    ("tex_lod_scale_slod3", "8"),
+    ("tex_lod_scale_slod4", "16"),
     ("water_reflection_ssr", "off"),
     ("water_reflection_res_x", "256"),
     ("water_reflection_res_y", "128"),
@@ -495,6 +504,15 @@ const PASCAL_4GB_SOFT_DEFAULTS: &[(&str, &str)] = &[
     ("tessellation", "low"),
     ("water_tessellation_quality", "low"),
     ("water_lighting_quality", "low"),
+    // Selective world-only texture LOD scaling (buildings/props/SLOD account for ~75% of TTDB
+    // while leaving peds, vehicles, weapons, and UI at full resolution).
+    ("tex_lod_scale_buildings", "0.75"),
+    ("tex_lod_scale_objects", "0.75"),
+    ("tex_lod_scale_lod", "1.5"),
+    ("tex_lod_scale_slod1", "2"),
+    ("tex_lod_scale_slod2", "4"),
+    ("tex_lod_scale_slod3", "8"),
+    ("tex_lod_scale_slod4", "16"),
     ("water_reflection_ssr", "off"),
     ("water_reflection_res_x", "256"),
     ("water_reflection_res_y", "128"),
@@ -607,6 +625,9 @@ const ULTRA_LIGHT_SOFT_DEFAULTS: &[(&str, &str)] = &[
     ("decoration_resolution_shift", "2"),
     ("vehicle_lod_bias", "0.5"),
     ("texture_streaming_quality", "low"),
+    ("tex_lod_scale_buildings", "0.5"),
+    ("tex_lod_scale_objects", "0.5"),
+    ("tex_lod_scale_lod", "1"),
     ("tex_lod_scale_slod1", "2"),
     ("tex_lod_scale_slod2", "4"),
     ("tex_lod_scale_slod3", "8"),
@@ -614,14 +635,14 @@ const ULTRA_LIGHT_SOFT_DEFAULTS: &[(&str, &str)] = &[
 ];
 
 /// Xbox Series S soft defaults (`performance_profile = xbox-s` -> `Console::XboxS`):
-/// 100% original Xbox Series S RAGE 9 defaults (zero RAGE graphics overrides;
-/// keeps all PC engine/GPU/DXIL/Zero-GS/RT layer optimizations).
-const XBOX_S_SOFT_DEFAULTS: &[(&str, &str)] = &[];
+/// Original Xbox Series S RAGE 9 defaults with motion blur off by default
+/// (keeps all PC engine/GPU/DXIL/Zero-GS/RT layer optimizations).
+const XBOX_S_SOFT_DEFAULTS: &[(&str, &str)] = &[("motion_blur", "off")];
 
-/// Xbox Series X soft defaults (`performance_profile = xbox-x` -> `Console::SeriesX`):
-/// 100% original Xbox Series X RAGE 9 defaults (zero RAGE graphics overrides;
-/// keeps all PC engine/GPU/DXIL/Zero-GS/RT layer optimizations).
-const XBOX_X_SOFT_DEFAULTS: &[(&str, &str)] = &[];
+/// Xbox Series X soft defaults (`performance_profile = xbox-x` -> `Console::XboxX`):
+/// Original Xbox Series X RAGE 9 defaults with motion blur off by default
+/// (keeps all PC engine/GPU/DXIL/Zero-GS/RT layer optimizations).
+const XBOX_X_SOFT_DEFAULTS: &[(&str, &str)] = &[("motion_blur", "off")];
 
 /// Keys actively taking effect from each soft-default layer (not overridden by
 /// an explicit `settings.ini` choice or `LARP_*` environment variable).
@@ -965,6 +986,71 @@ fn build_opts(
     )
 }
 
+static CLI_PROFILE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Records an explicit CLI `--console` selection so [`load`] honors CLI
+/// precedence over a stale `performance_profile` key in `settings.ini`.
+pub fn set_cli_profile(console: larp_gpu::console::Console) {
+    let encoded = match console {
+        larp_gpu::console::Console::Low => 1,
+        larp_gpu::console::Console::XboxS => 2,
+        larp_gpu::console::Console::XboxX => 3,
+    };
+    CLI_PROFILE.store(encoded, std::sync::atomic::Ordering::Release);
+}
+
+fn opt_profile_choice(opts: &[Opt]) -> Option<usize> {
+    opts.iter()
+        .find(|o| o.def.target == Target::PerformanceProfile)
+        .and_then(|o| o.env.as_ref().map(|e| e.1 as usize).or(o.wanted))
+}
+
+fn apply_console_soft_defaults(
+    opts: &mut [Opt],
+    applied: &mut SoftDefaultsApplied,
+    choice: usize,
+    handheld: bool,
+    pascal_4gb: bool,
+) {
+    let mut apply_layer = |entries: &[(&'static str, &'static str)], dst: &mut Vec<&'static str>| {
+        for &(key, value) in entries {
+            let Some(opt) = opts.iter_mut().find(|o| o.def.key == key) else {
+                continue;
+            };
+            if let Some(Some(idx)) = parse(opt.def, value) {
+                opt.soft_default = Some(idx);
+                if opt.env.is_none() && opt.wanted.is_none() && !dst.contains(&key) {
+                    dst.push(key);
+                }
+            }
+        }
+    };
+    match choice {
+        0 => {
+            if !pascal_4gb {
+                apply_layer(ULTRA_LIGHT_SOFT_DEFAULTS, &mut applied.ultra_light);
+            }
+            if handheld {
+                apply_layer(HANDHELD_SOFT_DEFAULTS, &mut applied.handheld);
+            }
+            if pascal_4gb {
+                apply_layer(PASCAL_4GB_SOFT_DEFAULTS, &mut applied.pascal_4gb);
+            }
+        }
+        2 => apply_layer(XBOX_X_SOFT_DEFAULTS, &mut applied.ultra_light),
+        _ => apply_layer(XBOX_S_SOFT_DEFAULTS, &mut applied.ultra_light),
+    }
+}
+
+fn cli_profile_choice() -> Option<usize> {
+    match CLI_PROFILE.load(std::sync::atomic::Ordering::Acquire) {
+        1 => Some(0),
+        2 => Some(1),
+        3 => Some(2),
+        _ => None,
+    }
+}
+
 /// Reads the settings file at `path`, writing it with its defaults first
 /// if there is none, and says in the log what it changes. Call before the
 /// title runs.
@@ -1011,7 +1097,7 @@ pub fn load(path: PathBuf) {
     let rage_tuning = pc_opt_rage_tuning_enabled(rage_tuning_env.as_deref());
     let turbo = explicit_turbo.unwrap_or(handheld || pascal_4gb);
     let rt_lite = explicit_rt_lite.unwrap_or(handheld);
-    let (opts, applied) = build_opts_full(
+    let (mut opts, mut applied) = build_opts_full(
         &file,
         &path,
         env,
@@ -1023,6 +1109,52 @@ pub fn load(path: PathBuf) {
         ultra_light,
         pascal_4gb,
     );
+    // Keep `settings::load` in sync with CLI `--console` and ensure `Xbox S` / `Xbox X`
+    // soft defaults (`motion_blur = off`) apply even on a fresh `settings.ini` where
+    // `performance_profile` is unset.
+    if let Some(cli_choice) = cli_profile_choice() {
+        if let Some(opt) = opts.iter_mut().find(|o| o.def.target == Target::PerformanceProfile)
+            && opt.wanted != Some(cli_choice)
+        {
+            opt.soft_default = Some(cli_choice);
+            if opt.env.is_none() {
+                opt.wanted = None;
+            }
+            for o in &mut opts {
+                if o.def.target != Target::PerformanceProfile {
+                    o.soft_default = None;
+                }
+            }
+            applied = apply_soft_defaults(
+                &mut opts,
+                pc_opt,
+                rage_tuning,
+                rt_lite,
+                turbo,
+                handheld,
+                ultra_light,
+                pascal_4gb,
+            );
+            // Re-apply explicit CLI choice table when `performance_profile` was unset in INI/env.
+            if opt_profile_choice(&opts).is_none() {
+                apply_console_soft_defaults(&mut opts, &mut applied, cli_choice, handheld, pascal_4gb);
+            }
+        }
+    } else if opt_profile_choice(&opts).is_none()
+        && !pc_opt
+        && !rt_lite
+        && !turbo
+        && !ultra_light
+        && !handheld
+        && !pascal_4gb
+    {
+        let fallback_choice = match larp_gpu::console::current() {
+            larp_gpu::console::Console::Low => 0,
+            larp_gpu::console::Console::XboxS => 1,
+            larp_gpu::console::Console::XboxX => 2,
+        };
+        apply_console_soft_defaults(&mut opts, &mut applied, fallback_choice, handheld, pascal_4gb);
+    }
     if (pc_opt || turbo || handheld) && !rage_tuning {
         tracing::info!(
             "settings: pc-optimized RAGE soft defaults disabled by LARP_PC_OPT_RAGE_TUNING"
@@ -1373,8 +1505,24 @@ fn draw_scale_value(opts: &[Opt]) -> Option<f64> {
 /// # Safety
 /// `block` must be a writable settings block of [`BLOCK_SIZE`] bytes.
 unsafe fn apply_draw_scale(block: *mut u8, opts: &[Opt], scale: Option<f64>) {
+    let draw_scale_explicit = opts
+        .iter()
+        .find(|o| o.def.target == Target::DrawScale)
+        .is_some_and(|o| o.env.is_some() || o.wanted.is_some());
     for o in opts {
-        if !is_draw_scale_controlled(o.def.key) || o.written().is_some() {
+        if !is_draw_scale_controlled(o.def.key) {
+            continue;
+        }
+        // An explicit user `draw_scale` (env, ini, or menu) overrides profile
+        // soft defaults on `lod_scale` / `grass_lod` / `small_cull_threshold`,
+        // while yielding to explicit user overrides on those fields. A profile
+        // soft-default `draw_scale` yields to profile soft defaults on those fields.
+        let blocked = if draw_scale_explicit && scale.is_some() {
+            o.env.is_some() || o.wanted.is_some()
+        } else {
+            o.written().is_some()
+        };
+        if blocked {
             continue;
         }
         let Some(base) = o.title else {
@@ -2673,7 +2821,8 @@ shadow_long_shadows = on
             let xs = file::File::parse(xs_ini);
             let (opts_xs, applied_xs) = build_opts_full(&xs, Path::new("settings.ini"), |_| None, true, true, true, true, false, true, false);
             assert!(applied_xs.pc_opt.is_empty());
-            assert!(applied_xs.ultra_light.is_empty());
+            assert_eq!(applied_xs.ultra_light, vec!["motion_blur"]);
+            assert_eq!(opt_by_key(&opts_xs, "motion_blur").written(), Some(0.0));
             assert_eq!(opt_by_key(&opts_xs, "draw_scale").written(), None);
             assert_eq!(opt_by_key(&opts_xs, "crowd_density").written(), None);
             assert_eq!(opt_by_key(&opts_xs, "global_illumination_quality").written(), None);
@@ -2685,7 +2834,8 @@ shadow_long_shadows = on
             let xx = file::File::parse(xx_ini);
             let (opts_xx, applied_xx) = build_opts_full(&xx, Path::new("settings.ini"), |_| None, true, true, true, true, false, true, false);
             assert!(applied_xx.pc_opt.is_empty());
-            assert!(applied_xx.ultra_light.is_empty());
+            assert_eq!(applied_xx.ultra_light, vec!["motion_blur"]);
+            assert_eq!(opt_by_key(&opts_xx, "motion_blur").written(), Some(0.0));
             assert_eq!(opt_by_key(&opts_xx, "draw_scale").written(), None);
             assert_eq!(opt_by_key(&opts_xx, "crowd_density").written(), None);
             assert_eq!(opt_by_key(&opts_xx, "global_illumination_quality").written(), None);

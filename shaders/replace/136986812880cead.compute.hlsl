@@ -325,7 +325,7 @@ void main(uint3 gid : SV_GroupID, uint lane : SV_GroupIndex)
     float diry = mul_legacy(irl, -dy), dirx = mul_legacy(irl, -dx), dirz = mul_legacy(irl, -dz);
     float qa = mad(dirz, dirz, mad(dirx, dirx, diry * diry));
     float qb = mad(v19, dirz, mad(v18, dirx, mul_legacy(v22, diry))) * 2.0f;
-    float qa4 = mul_legacy(4.0f, qa);
+    float qa4 = ((4.0f) * (qa));
     bool a_zero = 0.0f == qa;
     float disc = mad(qb, qb, -mul_legacy(qa4, c0));
     float t0 = -1.0f, t1 = -1.0f;
@@ -377,12 +377,12 @@ void main(uint3 gid : SV_GroupID, uint lane : SV_GroupIndex)
         float r_a7c = 1.0f / (asfloat(0x33d6bf95u) + k.a7c);         // s90
         float s91 = asfloat(0xbd4ccccdu) + k.b83c;                   // s91
         float2 egrid = float2(cbv_f(e, 0x5a20u), cbv_f(e, 0x5a24u)); // s82, s83
-        float s83 = 1.0f / mul_legacy(egrid.y, 0.5f);
+        float s83 = 1.0f / ((egrid.y) * (0.5f));
         float s92 = egrid.x + -1.0f;
         float mf6dc = raw_f(vf, 0x6dcu);                              // 0xb9c
 
         float span = asfloat(0xbdcccccdu) + far;
-        float nst = 1.0f / max(8.0f, round(mul_legacy(0.125f, span)));
+        float nst = 1.0f / max(8.0f, round(((0.125f) * (span))));
         float step = max(asfloat(0x358637bdu), mul_legacy(span, nst));
         float t = asfloat(0x3dcccccdu);
         bool active = enter;
@@ -413,7 +413,7 @@ void main(uint3 gid : SV_GroupID, uint lane : SV_GroupIndex)
                         float4 s1 = tex300.SampleLevel(samp1, w1, 0.0f);
                         float4 s2 = tex300.SampleLevel(samp1, w2, 0.0f);
                         float ry = cy + qy, rx = cx + qx, rz = cz + qz;
-                        float hk32 = sat(mul_legacy(32.0f, hn));
+                        float hk32 = sat(((32.0f) * (hn)));
                         float4 dn = float4(mul_legacy(hk32, cl.x), mul_legacy(hk32, cl.y), mul_legacy(hk32, cl.z), mul_legacy(hk32, cl.w));
                         float cd = sqrt(mad(rz, rz, mad(rx, rx, ry * ry)));
                         float2 s3 = float2(0.5f, 0.5f);
@@ -526,7 +526,7 @@ void main(uint3 gid : SV_GroupID, uint lane : SV_GroupIndex)
         float4 s1 = tex300.SampleLevel(samp1, w1, 0.0f);
         float4 s2 = tex300.SampleLevel(samp1, w2, 0.0f);
         float ry = cy + py, rx = cx + px, rz = cz + pz;
-        float hk32 = sat(mul_legacy(32.0f, hn0));
+        float hk32 = sat(((32.0f) * (hn0)));
         float4 dn = float4(mul_legacy(hk32, cl0.x), mul_legacy(hk32, cl0.y), mul_legacy(hk32, cl0.z), mul_legacy(hk32, cl0.w));
         float cd = sqrt(mad(rz, rz, mad(rx, rx, ry * ry)));
         float2 n3 = float2(0.0f, 0.0f);
@@ -569,8 +569,8 @@ void main(uint3 gid : SV_GroupID, uint lane : SV_GroupIndex)
 
     // 0x1bc0-0x1c8c: two words of four bytes at cell (gx, gy, gz) of table 1 +0x20's buffer (8 bytes a cell).
     float tr = sat(fmax_t(fmax_t(ox_, oy_), oz_));
-    float4 b0 = float4(mul_legacy(255.0f, tr), mul_legacy(255.0f, fog),
-                               mul_legacy(255.0f, sat(fmax_t(gw0, gw0))), mul_legacy(255.0f, dmax));
+    float4 b0 = float4(((255.0f) * (tr)), ((255.0f) * (fog)),
+                               mul_legacy(255.0f, sat(fmax_t(gw0, gw0))), ((255.0f) * (dmax)));
     float4 b1 = float4(mul_legacy(255.0f, sat(fmax_t(r1, r1))), mul_legacy(255.0f, sat(fmax_t(r2, r2))),
                                mul_legacy(255.0f, sat(fmax_t(r3, r3))), mul_legacy(255.0f, sat(fmax_t(r4, r4))));
     uint w0 = to_u8(b0.x) | (to_u8(b0.y) << 8u) | (to_u8(b0.z) << 16u) | (to_u8(b0.w) << 24u);

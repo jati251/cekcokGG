@@ -69,10 +69,11 @@ unsafe extern "C" {
     fn larp_d3d12ma_blocks(heaps: *mut c_void, count: *mut u64, bytes: *mut u64);
 }
 
-/// Top-tier block sizes. Keep the branch's compact mode below a 10 GiB local budget,
+/// Top-tier block sizes. Keep compact blocks below a 10 GiB local budget,
 /// step down to 16 MiB under `PcOptimized` when the local budget is under 7 GiB,
-/// and use 128 MiB streaming blocks on roomy GPUs (>= 6 GiB budget and >= 4 GiB headroom)
-/// to halve driver `CreateHeap` stalls during open-world streaming bursts.
+/// keep 64 MiB on 12 GB GPUs (10–14 GiB budget) to prevent 128 MiB tail-block
+/// fragmentation, and use 128 MiB streaming blocks only on >= 16 GB GPUs
+/// (`>= 14 GiB` budget and `>= 4 GiB` headroom).
 const BLOCK: u64 = 64 << 20;
 const BLOCK_COMPACT: u64 = 32 << 20;
 const BLOCK_ULTRA_COMPACT: u64 = 16 << 20;
@@ -80,7 +81,7 @@ const BLOCK_HANDHELD: u64 = 8 << 20;
 const BLOCK_STREAMING: u64 = 128 << 20;
 
 fn has_streaming_headroom(figures: Option<crate::cardmem::Figures>) -> bool {
-    figures.is_some_and(|f| f.budget >= 6 << 30 && f.target().saturating_sub(f.used) >= 4 << 30)
+    figures.is_some_and(|f| f.budget >= 14 << 30 && f.target().saturating_sub(f.used) >= 4 << 30)
 }
 
 fn select_block_size_for(
@@ -368,11 +369,14 @@ mod tests {
             8 << 20
         );
 
-        // Roomy desktop GPU -> 128 MiB streaming blocks.
-        let card = |budget, used| Some(crate::cardmem::Figures { budget, used, system: 12 << 30 });
-        assert!(has_streaming_headroom(card(10 << 30, 1 << 30)));
+        // Roomy >= 16 GB GPU (>= 14 GiB budget) -> 128 MiB streaming blocks;
+        // 12 GB GPUs (10–11.5 GiB budget) stay at 64 MiB to curb tail-block slack.
+        let card = |budget, used| Some(crate::cardmem::Figures { budget, used, system: 16 << 30 });
+        assert!(has_streaming_headroom(card(15 << 30, 1 << 30)));
+        assert!(!has_streaming_headroom(card(11 << 30, 1 << 30)));
+        assert!(!has_streaming_headroom(card(10 << 30, 1 << 30)));
         assert!(!has_streaming_headroom(card(5 << 30, 0)));
-        assert!(!has_streaming_headroom(card(7 << 30, 3 << 30)));
+        assert!(!has_streaming_headroom(card(15 << 30, 12 << 30)));
         assert!(!has_streaming_headroom(None));
         assert_eq!(
             select_block_size_for(None, false, false, true, false, false, false, true),

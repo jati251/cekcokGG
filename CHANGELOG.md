@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.7 — Core GPU/DXIL Audit Passes, Motion Blur Default Off, Localization & Docs Polish
+
+### Settings & Visuals
+- **Motion Blur Default Off (`crates/larp-hle/src/settings.rs`):** Defaulted `motion_blur` to `off` across all console profiles (`Low`, `Xbox S`, and `Xbox X`) for cleaner visuals and higher FPS during camera motion (still user-overridable via `settings.ini`, Launcher, or F10).
+
+### GPU, DXIL Compiler & Engine Audit Passes
+- **New GPU Subsystems (`crates/larp-gpu/src/async_residency.rs`, `detile_gpu.rs`, `perf_flags.rs`, `refill.rs`):** Added async residency management, GPU compute detiling support, unified perf flag helpers, and refill optimizations alongside barrier, queue, cardmem, heapfeed, texevents, texheap, mips, shadow, rt, and pipeline/shader-cache polish.
+- **DXIL & Replacement Shaders (`crates/larp-shader/`, `shaders/replace/`):** Updated bitcode optimization, lowering, validator, and volumetric/pixel/compute replacement shaders (`volumetric_froxel_march.hlsli`, `136986812880cead`, `191ecaed66eea3b1`, `7c649c422f6208e4`, `c3f65a5eb6b8cbb3`, `c4183d3cbee28e8e`, `e4a9f58e3acfcf7b`).
+- **HLE, Ultrawide, Loader & Launcher (`crates/larp-hle/`, `crates/larp-ultrawide/`, `crates/larp-loader/`, `apps/larp/`, `launcher/src-tauri/src/process.rs`):** Refined audio/dstorage/kernel/xmem modules, ultrawide patches, crash reporting, and launcher process handling.
+
+### Localization & Documentation
+- **5th Localization Hook (`crates/larp-game/src/localize.rs`):** Added `LookupTextToAtString` hook, prevented `SAPA`/`EJEK` revert, and switched capture to miss-only.
+- **Documentation (`README.md`, `README.id.md`):** Added Indonesian README (`README.id.md`) with `EN / ID` tab switcher, updated install guidance to extract into a dedicated subfolder inside the game directory for auto-detection, and documented GitHub Actions CI/release workflows.
+
 ## 0.6.5 — Cutscene & Dialogue Subtitle Hook, Launcher & DXGI Budget Log Polish
 
 ### Localization

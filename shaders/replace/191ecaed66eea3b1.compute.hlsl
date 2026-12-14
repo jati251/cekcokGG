@@ -149,7 +149,7 @@ float fsub(float a, float b) { precise float r = a - b; return r; }
 float fmul(float a, float b) { precise float r = a * b; return r; }
 float fneg(float a) { precise float r = -0.0f - a; return r; }
 float fmad(float a, float b, float c) { precise float r = mad(a, b, c); return r; }
-float mul_legacy(float a, float b) { precise float p = a * b; return (a == 0.0f || b == 0.0f) ? 0.0f : p; }
+float mul_legacy(float a, float b) { float p = a * b; return (a == 0.0f || b == 0.0f) ? 0.0f : p; }
 
 float vmax(float a, float b)
 {
@@ -228,7 +228,7 @@ float3 decode_oct_normal(float3 rgb)
     float fold = saturate(pmax(fneg(oz), fneg(oz)));
     float ny = fadd((0.0f <= oy) ? fneg(fold) : fold, oy);
     float nx = fadd((0.0f <= ox) ? fneg(fold) : fold, ox);
-    float len2 = fmad(oz, oz, fmad(nx, nx, mul_legacy(ny, ny)));
+    float len2 = fmad(oz, oz, fmad(nx, nx, (ny * ny)));
     float inv_len = rsq_(len2);
     return float3(mul_legacy(nx, inv_len), mul_legacy(ny, inv_len), mul_legacy(inv_len, oz));
 }
@@ -243,7 +243,7 @@ float decode_hi_nibble_norm(float x)
 // Normalize a 3-vector using the console's exact y^2 + x^2 + z^2 order.
 float3 normalize_yxz(float x, float y, float z)
 {
-    float len2 = fmad(z, z, fmad(x, x, mul_legacy(y, y)));
+    float len2 = fmad(z, z, fmad(x, x, (y * y)));
     float inv = rsq_(len2);
     return float3(mul_legacy(inv, x), mul_legacy(inv, y), mul_legacy(inv, z));
 }
@@ -547,11 +547,11 @@ void main(uint3 group_id : SV_GroupID, uint gi : SV_GroupIndex)
         float cy = fmad(ey_z, ex_x, fneg(mul_legacy(ey_x, ex_z)));
         float cz = fmad(ey_x, ex_y, fneg(mul_legacy(ey_y, ex_x)));
 
-        float c_inv = mul_legacy(rsq_(fmad(cz, cz, fmad(cx, cx, mul_legacy(cy, cy)))), flip_geo_n ? -1.0f : 1.0f);
+        float c_inv = mul_legacy(rsq_(fmad(cz, cz, fmad(cx, cx, (cy * cy)))), flip_geo_n ? -1.0f : 1.0f);
         float gn_x0 = mul_legacy(c_inv, cx);
         float gn_y0 = mul_legacy(c_inv, cy);
         float gn_z0 = mul_legacy(c_inv, cz);
-        float gn_inv2 = rsq_(fmad(gn_z0, gn_z0, fmad(gn_x0, gn_x0, mul_legacy(gn_y0, gn_y0))));
+        float gn_inv2 = rsq_(fmad(gn_z0, gn_z0, fmad(gn_x0, gn_x0, (gn_y0 * gn_y0))));
         float3 geo_n = float3(mul_legacy(gn_x0, gn_inv2), mul_legacy(gn_y0, gn_inv2), mul_legacy(gn_z0, gn_inv2));
 
         float v36_rough = fsub(1.0f, gb680.x);
@@ -658,13 +658,13 @@ void main(uint3 group_id : SV_GroupID, uint gi : SV_GroupIndex)
                             float tx = fmad(fn_base.x, fneg(d01), f0.x);
                             float ty = fmad(fn_base.y, fneg(d01), f0.y);
                             float tz = fmad(fn_base.z, fneg(d01), f0.z);
-                            float t_inv = rsq_(fmad(tz, tz, fmad(tx, tx, mul_legacy(ty, ty))));
+                            float t_inv = rsq_(fmad(tz, tz, fmad(tx, tx, (ty * ty))));
                             ft_vec = float3(mul_legacy(tx, t_inv), mul_legacy(ty, t_inv), mul_legacy(tz, t_inv));
 
                             float bx = fmad(fn_base.z, f0.y, fneg(mul_legacy(fn_base.y, f0.z)));
                             float by = fmad(fn_base.x, f0.z, fneg(mul_legacy(fn_base.z, f0.x)));
                             float bz = fmad(fn_base.y, f0.x, fneg(mul_legacy(fn_base.x, f0.y)));
-                            float b_inv = rsq_(fmad(bz, bz, fmad(bx, bx, mul_legacy(by, by))));
+                            float b_inv = rsq_(fmad(bz, bz, fmad(bx, bx, (by * by))));
                             fb_vec = float3(mul_legacy(bx, b_inv), mul_legacy(by, b_inv), mul_legacy(bz, b_inv));
 
                             if (1.0f > gb740.z)
@@ -683,7 +683,7 @@ void main(uint3 group_id : SV_GroupID, uint gi : SV_GroupIndex)
                                 float rx_p = fmad(px_p, det_w, norm.x);
                                 float ry_p = fmad(py_p, det_w, norm.y);
                                 float rz_p = fmad(pz_p, det_w, norm.z);
-                                float rp_inv = rsq_(fmad(rz_p, rz_p, fmad(rx_p, rx_p, mul_legacy(ry_p, ry_p))));
+                                float rp_inv = rsq_(fmad(rz_p, rz_p, fmad(rx_p, rx_p, (ry_p * ry_p))));
                                 pert_n = float3(mul_legacy(rx_p, rp_inv), mul_legacy(ry_p, rp_inv), mul_legacy(rz_p, rp_inv));
                             }
                         }
@@ -706,12 +706,12 @@ void main(uint3 group_id : SV_GroupID, uint gi : SV_GroupIndex)
                             float p_r = view_float(cbv_at(e_0_840, 64u), 0u);
                             new_flags = mat_flags | 0x805u;
 
-                            float mag = sqrt_(fmad(ux, ux, mul_legacy(uy, uy)));
+                            float mag = sqrt_(fmad(ux, ux, (uy * uy)));
                             float pw = exp2_(mul_legacy(p2, log2_(saturate(mul_legacy(p0, mag)))));
                             float wx = fmad(fb_vec.x, uy, mul_legacy(ft_vec.x, ux));
                             float wy = fmad(fb_vec.y, uy, mul_legacy(ft_vec.y, ux));
                             float wz = fmad(fb_vec.z, uy, mul_legacy(ft_vec.z, ux));
-                            float winv = rsq_(fmad(wz, wz, fmad(wx, wx, mul_legacy(wy, wy))));
+                            float winv = rsq_(fmad(wz, wz, fmad(wx, wx, (wy * wy))));
 
                             float dx_b = fmad(fneg(wx), winv, fneg(fn_base.x));
                             float dy_b = fmad(fneg(wy), winv, fneg(fn_base.y));
@@ -721,11 +721,11 @@ void main(uint3 group_id : SV_GroupID, uint gi : SV_GroupIndex)
                             float bz_f = fmad(fneg(pw), mul_legacy(p1, dz_b), fmad(p1, dz_b, fn_base.z));
                             v36_rough = p_r;
 
-                            float binv = rsq_(fmad(bz_f, bz_f, fmad(bx_f, bx_f, mul_legacy(by_f, by_f))));
+                            float binv = rsq_(fmad(bz_f, bz_f, fmad(bx_f, bx_f, (by_f * by_f))));
                             float nx_m = fmad(fmad(bx_f, binv, fneg(norm.x)), det_mask, norm.x);
                             float ny_m = fmad(fmad(by_f, binv, fneg(norm.y)), det_mask, norm.y);
                             float nz_m = fmad(fmad(bz_f, binv, fneg(norm.z)), det_mask, norm.z);
-                            float ninv = rsq_(fmad(nz_m, nz_m, fmad(nx_m, nx_m, mul_legacy(ny_m, ny_m))));
+                            float ninv = rsq_(fmad(nz_m, nz_m, fmad(nx_m, nx_m, (ny_m * ny_m))));
                             norm = float3(mul_legacy(nx_m, ninv), mul_legacy(ny_m, ninv), mul_legacy(nz_m, ninv));
                         }
                         mat_flags = new_flags;
@@ -882,8 +882,8 @@ void main(uint3 group_id : SV_GroupID, uint gi : SV_GroupIndex)
                     // Slope-based receiver bias (0x139c..0x1408).
                     float ndotv = fmad(fneg(norm.z), ray_z,
                         fmad(norm.x, fneg(ray_x), fneg(mul_legacy(norm.y, ray_y))));
-                    float s88_half_neg = mul_legacy(s88_slope, -0.5f);
-                    float s88_half_pos = mul_legacy(s88_slope,  0.5f);
+                    float s88_half_neg = ((s88_slope) * (-0.5f));
+                    float s88_half_pos = ((s88_slope) * (0.5f));
                     float cl_bias = med3_f32(mul_legacy(ndotv, v35_rough_bias), s88_half_neg, s88_half_pos);
                     float base_bias = (mat_id != 6u) ? fmul(vmin(abs(v35_rough_bias), s88_half_pos), 0.5f) : 0.0f;
                     float recv_bias = fmad(1.5f, abs(cl_bias), base_bias);
@@ -1029,10 +1029,10 @@ void main(uint3 group_id : SV_GroupID, uint gi : SV_GroupIndex)
                             float r20 = view_float(w_8a0, 4u), r21 = view_float(w_8a0, 5u);
                             float r22 = view_float(w_8a0, 6u), r23 = view_float(w_8a0, 7u);
 
-                            float bx_c = saturate(mul_legacy(abs(fsub(fmad(-0.5f, r22, dx_w), r20)), rcp_(mul_legacy(r22, 0.5f))));
-                            float by_c = saturate(mul_legacy(abs(fsub(fmad(-0.5f, r23, dy_w), r21)), rcp_(mul_legacy(r23, 0.5f))));
+                            float bx_c = saturate(mul_legacy(abs(fsub(fmad(-0.5f, r22, dx_w), r20)), rcp_(((r22) * (0.5f)))));
+                            float by_c = saturate(mul_legacy(abs(fsub(fmad(-0.5f, r23, dy_w), r21)), rcp_(((r23) * (0.5f)))));
                             float bf = saturate(fmul(5.00000048f, fadd(-0.8f, vmax(bx_c, by_c))));
-                            bf = mul_legacy(mul_legacy(bf, bf), fadd(fmul(-2.0f, bf), 3.0f));
+                            bf = mul_legacy((bf * bf), fadd(fmul(-2.0f, bf), 3.0f));
 
                             float2 uv_hi = float2(
                                 mul_legacy(fsub(dx_w, r20), rcp_(r22)),
@@ -1181,7 +1181,7 @@ void main(uint3 group_id : SV_GroupID, uint gi : SV_GroupIndex)
                             float avg_z = fmad(rcp_(pmax(0.000010f, sum_w)), fneg(sum_wd), sm_z);
                             float pen = ((0.0f < sum_w) || (0.0f > sum_w)) ? mul_legacy(avg_z, pcss_z_mul) : 0.0f;
                             pen = pmax(0.031250f, saturate(mul_legacy(pen, inv_pen_r)));
-                            float pen_r2 = mul_legacy(pen, pen);
+                            float pen_r2 = (pen * pen);
                             float inv_pen_r2 = rcp_(pen_r2);
                             float blend_k = mul_legacy(saturate(fmul(3.0f, pen)), pcss_blend);
                             float acc_lit = lit_side_m8 ? asfloat(0x3a800000u) : fmul(0.000325520843f, cmp_sum);
@@ -1198,7 +1198,7 @@ void main(uint3 group_id : SV_GroupID, uint gi : SV_GroupIndex)
                             float vis = mul_legacy(acc_lit, inv_pen_r2);
                             if (lit_side_m8)
                                 vis = mul_legacy(vis, sm_vis);
-                            float vis2 = mul_legacy(vis, vis);
+                            float vis2 = (vis * vis);
                             float sm_v2 = fmad(vis, -2.0f, 3.0f);
                             pcss_out = fmad(blend_k, fmad(vis2, sm_v2, fneg(vis2)), vis2);
                         }
@@ -1221,7 +1221,7 @@ void main(uint3 group_id : SV_GroupID, uint gi : SV_GroupIndex)
                         float f_k = asfloat(0x41855556u);
                         float fa = saturate(fmad(min_m, f_k, -7.0f));
                         cascade_fade_v25 = saturate(fmad(min_m, f_k, -6.0f));
-                        fade_add = mul_legacy(fa, fa);
+                        fade_add = (fa * fa);
                     }
 
                     float vis_f = saturate(fadd(fade_add, sm_vis));
@@ -1243,7 +1243,7 @@ void main(uint3 group_id : SV_GroupID, uint gi : SV_GroupIndex)
                     float ndl = fmad(light_dir.z, norm.z,
                         fmad(light_dir.x, norm.x, mul_legacy(light_dir.y, norm.y)));
                     float t_s = saturate(fmul(5.0f, ndl));
-                    float t_ss = saturate(fmad(fneg(mul_legacy(t_s, t_s)), fadd(fmul(-2.0f, t_s), 3.0f), 1.0f));
+                    float t_ss = saturate(fmad(fneg((t_s * t_s)), fadd(fmul(-2.0f, t_s), 3.0f), 1.0f));
                     csm_vis = mul_legacy(t_ss, csm_vis);
                 }
 
@@ -1307,11 +1307,11 @@ void main(uint3 group_id : SV_GroupID, uint gi : SV_GroupIndex)
                             float w2 = (0.075f > abs(fmad(fneg(z_a), rcp_(abs(hd2)), 1.0f))) ? 1.0f : 0.0f;
                             float w3 = (0.075f > abs(fmad(fneg(z_a), rcp_(abs(hd3)), 1.0f))) ? 1.0f : 0.0f;
 
-                            float s0_v = fmul(0.00392156886f, float(hs0 & 0xffu)); s0_v = mul_legacy(s0_v, s0_v);
-                            float s1_v = fmul(0.00392156886f, float(hs1 & 0xffu)); s1_v = mul_legacy(s1_v, s1_v);
-                            float s2_v = fmul(0.00392156886f, float(hs2 & 0xffu)); s2_v = mul_legacy(s2_v, s2_v);
-                            float s3_v = fmul(0.00392156886f, float(hs3 & 0xffu)); s3_v = mul_legacy(s3_v, s3_v);
-                            float sc_v = fmul(0.00392156886f, float(hsc & 0xffu)); sc_v = mul_legacy(sc_v, sc_v);
+                            float s0_v = fmul(0.00392156886f, float(hs0 & 0xffu)); s0_v = (s0_v * s0_v);
+                            float s1_v = fmul(0.00392156886f, float(hs1 & 0xffu)); s1_v = (s1_v * s1_v);
+                            float s2_v = fmul(0.00392156886f, float(hs2 & 0xffu)); s2_v = (s2_v * s2_v);
+                            float s3_v = fmul(0.00392156886f, float(hs3 & 0xffu)); s3_v = (s3_v * s3_v);
+                            float sc_v = fmul(0.00392156886f, float(hsc & 0xffu)); sc_v = (sc_v * sc_v);
 
                             float w_sum = fadd(fadd(fadd(w0, w1), w2), w3);
                             float s_acc = fmad(s3_v, w3, fmad(s2_v, w2, fmad(s0_v, w0, mul_legacy(s1_v, w1))));
@@ -1381,7 +1381,7 @@ void main(uint3 group_id : SV_GroupID, uint gi : SV_GroupIndex)
                             float d0 = view_float(w_120_256, 0u);
                             float d1 = view_float(w_120_256, 1u);
                             float t_d = saturate(mul_legacy(fsub(lin_z, d0), rcp_(fsub(d1, d0))));
-                            t_d = mul_legacy(mul_legacy(t_d, t_d), fadd(fmul(-2.0f, t_d), 3.0f));
+                            t_d = mul_legacy((t_d * t_d), fadd(fmul(-2.0f, t_d), 3.0f));
                             cs_v27 = fmad(fsub(view_float(cbv_at(e_1_120, 272u), 0u), cs_v27), t_d, cs_v27);
                             cs_v28 = fmad(fsub(view_float(w_120_256, 3u), cs_v28), t_d, cs_v28);
                             cs_v22 = fmad(t_d, fsub(view_float(w_120_256, 2u), cs_v22), cs_v22);
@@ -1397,7 +1397,7 @@ void main(uint3 group_id : SV_GroupID, uint gi : SV_GroupIndex)
                         {
                             float gdot = fmad(geo_n.z, norm.z,
                                 fmad(geo_n.x, norm.x, mul_legacy(geo_n.y, norm.y)));
-                            float g2 = mul_legacy(gdot, gdot);
+                            float g2 = (gdot * gdot);
                             float off_k = mul_legacy(
                                 saturate(fmad(fneg(g2), g2, 1.0f)),
                                 fmad(0.005f, jitter, asfloat(0x3ba3d70au)));
@@ -1486,7 +1486,7 @@ void main(uint3 group_id : SV_GroupID, uint gi : SV_GroupIndex)
 
                         float pix_dx = mul_legacy(target_w, du_step);
                         float pix_dy = mul_legacy(target_h, dv_step);
-                        float pix_inv = rsq_(fmad(pix_dx, pix_dx, mul_legacy(pix_dy, pix_dy)));
+                        float pix_inv = rsq_(fmad(pix_dx, pix_dx, (pix_dy * pix_dy)));
 
                         float pos_u = fmad(mul_legacy(du_step, step_mult), pix_inv, uv_x);
                         float pos_v = fmad(mul_legacy(dv_step, step_mult), pix_inv, uv_y);

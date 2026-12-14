@@ -374,30 +374,41 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
         ran = true;
         let named = title.resources.map(|r| r.resource as This);
         // Each resource stated as the title states it, where that holds
-        // the runtime's use; else moved for the dispatch (module comment).
+        // the runtime's use; else moved for the dispatch in one batched barrier.
         let needs = |i: usize| if i == OUTPUT { ffx::STATE_UNORDERED_ACCESS } else { ffx::STATE_COMPUTE_READ };
-        let moved: Vec<(usize, u32, u32)> = (0..7)
-            .filter(|&i| !named[i].is_null() && crate::resource::host_side(named[i]).is_some())
-            .filter(|&i| title.resources[i].state & needs(i) == 0)
-            .map(|i| (i, legacy_state(title.resources[i].state), legacy_state(needs(i))))
-            .collect();
-        for &(i, from, to) in &moved {
-            crate::barriers::title_transition(list, named[i] as usize, u32::MAX, from, to);
+        let mut moved_mask = 0u8;
+        let mut pre_transitions: smallvec::SmallVec<[(usize, u32, u32); 7]> = smallvec::SmallVec::new();
+        let mut post_transitions: smallvec::SmallVec<[(usize, u32, u32); 7]> = smallvec::SmallVec::new();
+        for i in 0..7 {
+            if !named[i].is_null()
+                && crate::resource::host_side(named[i]).is_some()
+                && title.resources[i].state & needs(i) == 0
+            {
+                let from = legacy_state(title.resources[i].state);
+                let to = legacy_state(needs(i));
+                moved_mask |= 1u8 << i;
+                pre_transitions.push((named[i] as usize, from, to));
+                post_transitions.push((named[i] as usize, to, from));
+            }
         }
-        let host: Vec<_> = (0..7)
-            .map(|i| match i {
-                OUTPUT => crate::dlss::output_resource(list, named[i]),
-                _ => crate::dlss::input_resource(list, named[i]),
-            })
-            .collect();
-        let missing: Vec<usize> = REQUIRED.into_iter().chain([OUTPUT]).filter(|&i| host[i].is_none()).collect();
+        crate::barriers::title_transitions_batched(list, &pre_transitions);
+        let host: [Option<&windows::Win32::Graphics::Direct3D12::ID3D12Resource>; 7] = std::array::from_fn(|i| match i {
+            OUTPUT => crate::dlss::output_resource(list, named[i]),
+            _ => crate::dlss::input_resource(list, named[i]),
+        });
+        let mut missing: smallvec::SmallVec<[usize; 4]> = smallvec::SmallVec::new();
+        for i in REQUIRED.into_iter().chain([OUTPUT]) {
+            if host[i].is_none() {
+                missing.push(i);
+            }
+        }
         let mut result = None;
         if missing.is_empty() {
             let mut d = title;
             d.header.next = std::ptr::null_mut();
             d.command_list = list.list.as_raw();
             for (i, resource) in d.resources.iter_mut().enumerate() {
-                let stated = if moved.iter().any(|m| m.0 == i) { needs(i) } else { title.resources[i].state };
+                let stated = if moved_mask & (1u8 << i) != 0 { needs(i) } else { title.resources[i].state };
                 *resource = match host[i] {
                     Some(h) => ffx::resource(h, stated),
                     None => ffx::Resource::NONE,
@@ -425,9 +436,7 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
                 );
             }
         }
-        for &(i, from, to) in &moved {
-            crate::barriers::title_transition(list, named[i] as usize, u32::MAX, to, from);
-        }
+        crate::barriers::title_transitions_batched(list, &post_transitions);
         let Some((result, reset)) = result else { return };
         // The runtime left the list in a state of its own.
         state.after_foreign(list);

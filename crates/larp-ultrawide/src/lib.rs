@@ -50,6 +50,27 @@ pub fn start(dir: PathBuf, game_dir: Option<PathBuf>) -> Started {
 /// block, the render-target heaps and the page pool are left to VODKA
 /// ([`options::Options::hosted`]).
 pub fn start_at(dir: PathBuf, game_dir: Option<PathBuf>, hosted: Option<(u32, u32)>) -> Started {
+    start_at_inner(dir, game_dir, hosted, None)
+}
+
+/// Like [`start_at`], but synchronously applies all patches to the already-mapped
+/// game image at `base` before returning so no background thread races with
+/// title startup or `GATE.settle()`.
+pub fn start_at_mapped(
+    dir: PathBuf,
+    game_dir: Option<PathBuf>,
+    hosted: Option<(u32, u32)>,
+    base: usize,
+) -> Started {
+    start_at_inner(dir, game_dir, hosted, Some(base))
+}
+
+fn start_at_inner(
+    dir: PathBuf,
+    game_dir: Option<PathBuf>,
+    hosted: Option<(u32, u32)>,
+    mapped_base: Option<usize>,
+) -> Started {
     let _ = std::fs::create_dir_all(&dir);
     let _ = sys::DIR.set(dir.clone());
     if let Some(game) = game_dir
@@ -73,11 +94,15 @@ pub fn start_at(dir: PathBuf, game_dir: Option<PathBuf>, hosted: Option<(u32, u3
     }
     let patching = patches::wanted(&o);
     if patching {
-        let o2 = o.clone();
-        std::thread::Builder::new()
-            .name("ultrawide-patcher".into())
-            .spawn(move || patches::memory_patcher(o2))
-            .ok();
+        if let Some(base) = mapped_base {
+            patches::patch_mapped(base, &o);
+        } else {
+            let o2 = o.clone();
+            std::thread::Builder::new()
+                .name("ultrawide-patcher".into())
+                .spawn(move || patches::memory_patcher(o2))
+                .ok();
+        }
     }
     if o.borderless != options::Borderless::Off {
         let (mode, res) = (o.borderless, o.res);

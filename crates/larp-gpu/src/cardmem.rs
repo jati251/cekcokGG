@@ -649,10 +649,14 @@ fn placement_room() -> u64 {
 }
 
 /// Whether the host copies of the title's alias pool share memory as the
-/// title's resources share pages (`crate::poolheap`): on a card whose
-/// budget is under [`SHARE_UNDER`]. Sharing saves memory and nothing else,
-/// so a card with room keeps a host copy of its own for each resource.
+/// title's resources share pages (`crate::poolheap`): on any card whose
+/// budget is under [`ALIAS_SHARE_UNDER`] (16 GiB, covering 8–16 GB GPUs
+/// with zero visual loss and ~700 MiB–1.2 GiB VRAM savings).
 /// `LARP_ALIAS_SHARE=1` or `0` says it for the run, whatever the card.
+fn share_pool_for(asked: Option<bool>, budget: Option<u64>) -> bool {
+    asked.unwrap_or_else(|| budget.is_some_and(|b| b < ALIAS_SHARE_UNDER))
+}
+
 pub(crate) fn share_pool() -> bool {
     static ASKED: std::sync::LazyLock<Option<bool>> =
         std::sync::LazyLock::new(|| match std::env::var("LARP_ALIAS_SHARE").as_deref() {
@@ -665,7 +669,7 @@ pub(crate) fn share_pool() -> bool {
     static BY_BUDGET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     ASKED.unwrap_or_else(|| match BY_BUDGET.get() {
         Some(&share) => share,
-        None => figures().is_some_and(|f| *BY_BUDGET.get_or_init(|| f.budget < SHARE_UNDER)),
+        None => figures().is_some_and(|f| *BY_BUDGET.get_or_init(|| share_pool_for(None, Some(f.budget)))),
     })
 }
 
@@ -695,11 +699,15 @@ pub(crate) fn ultra_tight_budget() -> bool {
 /// tier (6–8 GB cards whose Windows DXGI local budget sits below 7 GiB).
 pub(crate) const ULTRA_TIGHT_UNDER: u64 = 7 << 30;
 
-/// The budget under which the alias pool's host copies share memory
-/// ([`share_pool`]): as a Series S, with a host copy each, the layer held
-/// 9.4 to 9.7 GB on the card. (The system's budget is under the card's
-/// size: a card of 10 GB has about 9.)
+/// The budget under which tight-VRAM heuristics (`tight_budget`, smaller
+/// streamed-texture pool blocks, upscaler room reservation) engage:
+/// cards with <= 10 GB dedicated VRAM have a local DXGI budget under 10 GiB.
 pub(crate) const SHARE_UNDER: u64 = 10 << 30;
+
+/// The budget under which the alias pool's host copies share memory
+/// (`poolheap`, [`share_pool`]): covers up through 16 GB GPUs (~14–15 GiB
+/// Windows DXGI budget), saving ~700 MiB–1.2+ GiB VRAM with zero visual loss.
+pub(crate) const ALIAS_SHARE_UNDER: u64 = 16 << 30;
 
 // What was given up and what went past the target, since the last line.
 const LOOKS: usize = 0;
@@ -1031,5 +1039,16 @@ mod tests {
             residency_class_for_pool(Pool::Copies, true),
             ResidencyClass::ColdStreamingOrCopy
         );
+    }
+
+    #[test]
+    fn alias_pool_sharing_enables_for_12gb_and_16gb_cards_with_env_override() {
+        assert!(share_pool_for(None, Some(8 * GIB)));
+        assert!(share_pool_for(None, Some(11 * GIB)));
+        assert!(share_pool_for(None, Some(15 * GIB)));
+        assert!(!share_pool_for(None, Some(16 * GIB)));
+        assert!(!share_pool_for(None, Some(22 * GIB)));
+        assert!(!share_pool_for(Some(false), Some(8 * GIB)));
+        assert!(share_pool_for(Some(true), Some(24 * GIB)));
     }
 }

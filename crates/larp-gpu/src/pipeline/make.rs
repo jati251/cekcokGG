@@ -485,7 +485,10 @@ impl Pending {
         let named: Vec<String> = self
             .shaders
             .iter()
-            .map(|s| format!("{} {} {}", s.stage, s.hash, entry_name(&s.container).unwrap_or("?")))
+            .map(|s| {
+                let bytes = s.container.lock().unwrap_or_else(|e| e.into_inner());
+                format!("{} {} {}", s.stage, s.hash, entry_name(&bytes).unwrap_or("?"))
+            })
             .collect();
         named.join(", ")
     }

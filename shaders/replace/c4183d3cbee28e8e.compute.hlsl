@@ -230,7 +230,7 @@ float3 octahedral(float x, float y)
     float t = saturate(-z);
     float y2 = ((0.0f <= y) ? -t : t) + y;
     float x2 = ((0.0f <= x) ? -t : t) + x;
-    float l = mad(z, z, mad(x2, x2, mul_legacy(y2, y2)));
+    float l = mad(z, z, mad(x2, x2, (y2 * y2)));
     float r = safe_rsqrt(l);
     float3 n = float3(mul_legacy(x2, r), mul_legacy(y2, r), mul_legacy(r, z));
     return n;
@@ -388,9 +388,9 @@ void apply_decal(Bindings g, Pixel p, uint d, bool one_decal, inout Blend acc)
     uint wd8 = decals.Load(at(g.decals, dr + 0xd8u + P));    // v45
 
     // 0x1d54-0x1e78: the box test.
-    float cell_y = mul_legacy(asfloat(0x3a802008u), extent.y);   // 1 / 1023
-    float cell_x = mul_legacy(asfloat(0x3a001002u), extent.x);   // 1 / 2047
-    float cell_z = mul_legacy(asfloat(0x3a001002u), extent.z);
+    float cell_y = ((asfloat(0x3a802008u)) * (extent.y));   // 1 / 1023
+    float cell_x = ((asfloat(0x3a001002u)) * (extent.x));   // 1 / 2047
+    float cell_z = ((asfloat(0x3a001002u)) * (extent.z));
     uint box = asuint(tex(g.boxes).Load(int3(int(d0), int(p.view), 0)).x);
     float inv = 1.0f / mad(f16lo(wc0.x), scale, 0.0f);          // v_fma_mix_f32, v_rcp_f32
     float f69h = f16hi(wd0.x);                                  // v40
@@ -410,7 +410,7 @@ void apply_decal(Bindings g, Pixel p, uint d, bool one_decal, inout Blend acc)
     float sy = mul_legacy(p.pos.y - cy, inv);
     float sx = mul_legacy(p.pos.x - cx, inv);
     float sz = mul_legacy(p.pos.z - cz, inv);
-    float d2 = mad(sz, sz, mad(sx, sx, mul_legacy(sy, sy)));   // v83
+    float d2 = mad(sz, sz, mad(sx, sx, (sy * sy)));   // v83
     if (!(1.0f > d2)) return;
 
     // 0x1e8c-0x2058: the projection, u, v and their changes to the quad's neighbours.
@@ -509,7 +509,7 @@ void apply_decal(Bindings g, Pixel p, uint d, bool one_decal, inout Blend acc)
     float r109 = mad(nx, f16lo(wd0.x), 0.0f);
     float r91 = mad(K255, f16lo(wa0.x), 0.0f);
     r81 = mul_legacy(r81, am);
-    r83 = saturate(mul_legacy(asfloat(0x4036db6eu), -r83) + 1.0f);   // v_mad_legacy_f32 clamp
+    r83 = saturate(((asfloat(0x4036db6eu)) * (-r83)) + 1.0f);   // v_mad_legacy_f32 clamp
     float r110 = mad(-ny, ny, 1.0f);
     float r69 = mad(ny, f16lo(wd0.x), 0.0f);
     float r71 = mad(K255, f16hi(wa0.x), 0.0f);
@@ -540,8 +540,8 @@ void apply_decal(Bindings g, Pixel p, uint d, bool one_decal, inout Blend acc)
     float u86 = mul_legacy(c96, dvy);
     u103 = mad(c101, dux, u103);
     u104 = mad(c101, dvx, u104);
-    float l96 = mul_legacy(u83, u83);
-    float l101 = mul_legacy(u107, u107);
+    float l96 = (u83 * u83);
+    float l101 = (u107 * u107);
     u86 = mad(c100, dvx, u86);
     u87 = mad(c100, dux, u87);
     float r102 = max(asfloat(0x38d1b717u), r110);
@@ -572,7 +572,7 @@ void apply_decal(Bindings g, Pixel p, uint d, bool one_decal, inout Blend acc)
     v85 = mad(v84, p.nv.y, v85);
     v100 = mad(r69, v83, v100);
     v96 = mad(v84, p.nv.x, v96);
-    float l69 = mul_legacy(v85, v85);
+    float l69 = (v85 * v85);
     v100 = mad(v84, p.nv.z, v100);
     l69 = mad(v96, v96, l69);
     l69 = mad(v100, v100, l69);
@@ -628,7 +628,7 @@ void apply_decal(Bindings g, Pixel p, uint d, bool one_decal, inout Blend acc)
         float lr = mad(z38, p.dc.x, p.rc.x);
         float lb = mad(z38, p.dc.z, p.rc.z);
         float zr = 1.0f / z40;
-        float lum = mul_legacy(asfloat(0x3f372474u), lg);
+        float lum = ((asfloat(0x3f372474u)) * (lg));
         lum = mad(asfloat(0x3e59999au), lr, lum);
         lum = saturate(mad(asfloat(0x3d93a92au), lb, lum));
         float z38c = 1.0f - z36c;
@@ -674,7 +674,7 @@ float to_linear(float c)
     if (asfloat(0x3d25aee6u) < c)
         r = exp2(mul_legacy(asfloat(0x4019999au), log2(mul_legacy(asfloat(0x3f72a76fu), c + asfloat(0x3d6147aeu)))));
     else
-        r = mul_legacy(asfloat(0x3d9e8391u), c);
+        r = ((asfloat(0x3d9e8391u)) * (c));
     return r;
 }
 float to_srgb(float c)
@@ -683,7 +683,7 @@ float to_srgb(float c)
     if (asfloat(0x3b4d2e1cu) < c)
         r = mad(exp2(mul_legacy(asfloat(0x3ed55555u), log2(c))), asfloat(0x3f870a3du), asfloat(0xbd6147aeu));
     else
-        r = mul_legacy(asfloat(0x414eb852u), c);
+        r = ((asfloat(0x414eb852u)) * (c));
     return r;
 }
 
@@ -801,7 +801,7 @@ void main(uint3 group_id : SV_GroupID, uint t : SV_GroupIndex)
                         live = true;
                         // 0x18b0-0x19fc: the target's colour and the material byte in its w.
                         float4 c = rwtex(table_slot(table1, 352u))[xy];
-                        uint m = uint(mul_legacy(asfloat(0x437f0000u), c.w));
+                        uint m = uint(((asfloat(0x437f0000u)) * (c.w)));
                         col = float4(to_linear(c.x), to_linear(c.y), to_linear(c.z), c.w);
                         uint m5 = m & 31u, m28 = m & 28u;
                         uint f19 = 0u;
@@ -815,16 +815,16 @@ void main(uint3 group_id : SV_GroupID, uint t : SV_GroupIndex)
                         uint rec20 = table_slot(table0, 32u), rec180 = table_slot(table0, 384u), views = table_slot(table0, 1280u);
                         p.onepart = part != 1u ? 1.0f : 0.0f;
                         p.part_off = 0x5cu * part;
-                        float nl = safe_rsqrt(mad(nrm.z, nrm.z, mad(nrm.x, nrm.x, mul_legacy(nrm.y, nrm.y))));
+                        float nl = safe_rsqrt(mad(nrm.z, nrm.z, mad(nrm.x, nrm.x, (nrm.y * nrm.y))));
                         p.ng = float3(mul_legacy(nl, nrm.x), mul_legacy(nl, nrm.y), mul_legacy(nl, nrm.z));
                         uint ri = srv(rec20).Load(at(rec20, (inst28 >> 16u) * 416u + 356u));
                         float4 nb = rwtex(table_slot(table1, 320u))[xy];   // .y, .z, .w (dmask 0xe)
                         float3 rec = asfloat(srv(rec180).Load3(at(rec180, ri * 60u)));
                         uint4 vmask = srv(views).Load4(at(views, view * 1472u + (mask_set << 4u) + 448u));
                         first_decal = srv(views).Load(at(views, view * 1472u + 160u));
-                        uint e6 = uint(mul_legacy(asfloat(0x437f0000u), nb.y));
-                        uint e20 = uint(mul_legacy(asfloat(0x437f0000u), nb.z));
-                        uint e27 = uint(mul_legacy(asfloat(0x437f0000u), nb.w));
+                        uint e6 = uint(((asfloat(0x437f0000u)) * (nb.y)));
+                        uint e20 = uint(((asfloat(0x437f0000u)) * (nb.z)));
+                        uint e27 = uint(((asfloat(0x437f0000u)) * (nb.w)));
                         e6 = (e20 << 8u) | e6;
                         e20 = (e27 << 16u) | e6;
                         float qx = mad(K4095, float(e6 & 0xfffu), -1.0f);
@@ -833,7 +833,7 @@ void main(uint3 group_id : SV_GroupID, uint t : SV_GroupIndex)
                         float qt = saturate(-qz);
                         float qy2 = ((0.0f <= qy) ? -qt : qt) + qy;   // v47
                         float qx2 = ((0.0f <= qx) ? -qt : qt) + qx;   // v35
-                        float ql = safe_rsqrt(mad(qz, qz, mad(qx2, qx2, mul_legacy(qy2, qy2))));   // v49
+                        float ql = safe_rsqrt(mad(qz, qz, mad(qx2, qx2, (qy2 * qy2))));   // v49
                         nb_y = mul_legacy(qy2, ql); nb_x2 = qx2; nb_z = qz; nb_r = ql;
                         p.mask_off = (mask_set << 2u) + 0xc0u;
                         float3 rcp_ = float3(1.0f / rec.x, 1.0f / rec.y, 1.0f / rec.z);
@@ -915,7 +915,7 @@ void main(uint3 group_id : SV_GroupID, uint t : SV_GroupIndex)
 
         // 0x2cc0-0x2e98: the blended normal, turned by the rotation from the visibility normal to the
         // G-buffer normal (scaled by the blend's weight).
-        float l23 = mad(acc.n.x, acc.n.x, mad(acc.n.y, acc.n.y, mul_legacy(acc.n.z, acc.n.z)));
+        float l23 = mad(acc.n.x, acc.n.x, mad(acc.n.y, acc.n.y, (acc.n.z * acc.n.z)));
         float nb_x = mul_legacy(nb_x2, nb_r);   // v22
         pv5 = mul_legacy(1.0f - acc.k42, alpha);
         float nb_zz = mul_legacy(nb_r, nb_z);   // v18
@@ -943,7 +943,7 @@ void main(uint3 group_id : SV_GroupID, uint t : SV_GroupIndex)
         }
         float e2 = mul_legacy(q26, pv8), e4 = mul_legacy(q25, pv8), e10 = mad(q21, pv8, 1.0f), e18 = mul_legacy(q23, pv8);
         pv8 = 1.0f - pv8;
-        float el = safe_rsqrt(mad(e18, e18, mad(e10, e10, mad(e4, e4, mul_legacy(e2, e2)))));
+        float el = safe_rsqrt(mad(e18, e18, mad(e10, e10, mad(e4, e4, (e2 * e2)))));
         float qx = mul_legacy(el, e2), qy = mul_legacy(el, e4), qz = mul_legacy(el, e18), qw = mul_legacy(e10, el);
         float f22 = mul_legacy(qx, r16), f21 = mul_legacy(qy, r9), f23 = mul_legacy(qz, r17);
         float f10 = mad(qy, r17, -f22), f21b = mad(qz, r16, -f21), f22b = mad(qx, r9, -f23);
@@ -989,8 +989,8 @@ void main(uint3 group_id : SV_GroupID, uint t : SV_GroupIndex)
     float dy_ = mad(K4095, float((hi >> 12u) & 0xfffu), -1.0f);   // v3
     float dy17 = l2.y - l0.y, dx17 = l1.y - l0.y, dy16 = l2.x - l0.x, dx16 = l1.x - l0.x;
     float dy9 = l2.z - l0.z, dx9 = l1.z - l0.z;
-    float sum_y = mad(dy9, dy9, mad(dy16, dy16, mul_legacy(dy17, dy17)));
-    float sum_x = mad(dx9, dx9, mad(dx16, dx16, mul_legacy(dx17, dx17)));
+    float sum_y = mad(dy9, dy9, mad(dy16, dy16, (dy17 * dy17)));
+    float sum_x = mad(dx9, dx9, mad(dx16, dx16, (dx17 * dx17)));
     float oz_ = (1.0f - abs(dx_)) - abs(dy_);   // v18
     float mx = max(max(acc.col.x, acc.col.y), acc.col.z) - s2;
     float r21 = isinf(f24) ? abs(f24) : f24;
@@ -1009,8 +1009,8 @@ void main(uint3 group_id : SV_GroupID, uint t : SV_GroupIndex)
     float cr_ = mad(k0416, r21, acc.col.x);
     float w22 = mad(k0416, r21, 1.0f);
     float cg_ = mad(k0416, r21, acc.col.y);
-    float rv = mul_legacy(0.15915494f, var);
-    float ol = mul_legacy(oy2, oy2);
+    float rv = ((0.15915494f) * (var));
+    float ol = (oy2 * oy2);
     float u12 = mad(acc.a20, -cr_, w22);
     float u2 = mad(acc.a20, -cg_, w22);
     float u9 = mul_legacy(rv, s4p);
@@ -1029,8 +1029,8 @@ void main(uint3 group_id : SV_GroupID, uint t : SV_GroupIndex)
     float u9b = 1.0f - u13;
     float o12 = safe_sqrt(u2);
     float u2b = u14 + acc.a11;
-    float h14 = mul_legacy(0.5f, oz_);
-    float h18 = mul_legacy(0.5f, orr);
+    float h14 = ((0.5f) * (oz_));
+    float h18 = ((0.5f) * (orr));
     float o9 = safe_sqrt(u9b);
     float o11 = saturate(1.0f - u2b);
     float enc_z = mad(h14, orr, 0.5f);   // v2
@@ -1057,7 +1057,7 @@ void main(uint3 group_id : SV_GroupID, uint t : SV_GroupIndex)
     float y7 = mad(l.x, 2.0f, -1.0f);
     float y9 = mul_legacy(asfloat(0x40384a12u), abs(y7));
     y7 = mul_legacy(y9, y7);
-    y9 = 1.0f / mul_legacy(asfloat(0x40384a12u), s8c);
+    y9 = 1.0f / ((asfloat(0x40384a12u)) * (s8c));
     float y8 = mul_legacy(mul_legacy(s8c, y7), f8);
     y7 = mul_legacy(mad(y7, s8c, -y8), y9);
     y8 = sqrt(abs(y7));

@@ -600,11 +600,13 @@ fn translate_built(c: &Container, native: &NativeProgram, p: &ir::Program) -> Re
 /// where the other form lost the device seconds into the world (larp #353, #430).
 /// `LARP_NO_LIVE_QUADS`: `1` on, `0` off.
 pub fn no_live_quads() -> bool {
-    match std::env::var("LARP_NO_LIVE_QUADS").ok().as_deref().map(str::trim) {
-        Some("1") => true,
-        Some("0") => false,
-        _ => lower::host_is_amd(),
-    }
+    static OVERRIDE: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    let override_val = *OVERRIDE.get_or_init(|| match std::env::var("LARP_NO_LIVE_QUADS").ok().as_deref().map(str::trim) {
+        Some("1") => Some(true),
+        Some("0") => Some(false),
+        _ => None,
+    });
+    override_val.unwrap_or_else(lower::host_is_amd)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

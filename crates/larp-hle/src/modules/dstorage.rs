@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::{CStr, c_char, c_void};
 use std::os::windows::fs::FileExt;
 use std::os::windows::io::FromRawHandle;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 
 use larp_formats::bcpack::{self, Tables};
@@ -132,7 +132,7 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
     const FILE_SHARE_READ: u32 = 1;
     const OPEN_EXISTING: u32 = 3;
     const FILE_FLAG_RANDOM_ACCESS: u32 = 0x1000_0000;
-    if path.is_null() {
+    if path.is_null() || out.is_null() {
         return E_INVALIDARG;
     }
     // Goes through `files`, so paths on our virtual drives work too.
@@ -175,6 +175,9 @@ extern "system" fn create_status_array(
     iid: *const Guid,
     out: Out,
 ) -> HRESULT {
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
     tracing::debug!(
         capacity,
         name = text(name),
@@ -206,6 +209,9 @@ extern "system" fn create_queue(
     iid: *const Guid,
     out: Out,
 ) -> HRESULT {
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
     // SAFETY: the title passes its description (null tolerated).
     let Some(desc) = (unsafe { desc.as_ref() }) else {
         return E_INVALIDARG;
@@ -437,6 +443,9 @@ type QueueRef = *const Instance<Queue>;
 /// Every queue's requests, run by a pool of workers.
 struct Scheduler {
     lanes: Mutex<Lanes>,
+    /// Total read requests currently enqueued (unsubmitted, queued, or running).
+    /// Lets `destination_in_flight` fast-path lock-free when zero.
+    in_flight_reads: AtomicUsize,
     /// Requests to start, or staging space freed.
     work: Condvar,
     /// A request finished (for full queues and `close`).
@@ -699,6 +708,7 @@ fn configured_workers() -> usize {
 fn scheduler() -> Option<&'static Scheduler> {
     static SCHEDULER: OnceLock<Option<Scheduler>> = OnceLock::new();
     static STARTED: std::sync::Once = std::sync::Once::new();
+    static WORKERS_STARTED: AtomicBool = AtomicBool::new(false);
     let scheduler = SCHEDULER
         .get_or_init(|| {
             Some(Scheduler {
@@ -714,6 +724,7 @@ fn scheduler() -> Option<&'static Scheduler> {
                     now: 0,
                     lane_now: [0; 4],
                 }),
+                in_flight_reads: AtomicUsize::new(0),
                 work: Condvar::new(),
                 finished: Condvar::new(),
             })
@@ -732,11 +743,12 @@ fn scheduler() -> Option<&'static Scheduler> {
                     .is_ok()
             })
             .count();
+        WORKERS_STARTED.store(started > 0, Ordering::Release);
         tracing::info!(workers = started, "dstorage: workers");
         #[cfg(feature = "diagnostics")]
         larp_gpu::on_report(stats::report);
     });
-    Some(scheduler)
+    WORKERS_STARTED.load(Ordering::Acquire).then_some(scheduler)
 }
 
 impl Scheduler {
@@ -818,6 +830,7 @@ fn work(scheduler: &'static Scheduler) {
         job.request.release_file();
         lanes = scheduler.lock();
         lanes.finish(&job, result.map(drop));
+        scheduler.in_flight_reads.fetch_sub(1, Ordering::Release);
         if std::mem::take(&mut lanes.starved) {
             scheduler.work.notify_all();
         }
@@ -1065,6 +1078,11 @@ fn close_lane(id: u64) {
             dropped.push(into);
         }
     }
+    if !dropped_requests.is_empty() {
+        scheduler
+            .in_flight_reads
+            .fetch_sub(dropped_requests.len(), Ordering::Release);
+    }
     lane.statuses.clear(); // releases their arrays
     while lanes.lanes.get(&id).is_some_and(|l| !l.running.is_empty()) {
         lanes = scheduler
@@ -1166,6 +1184,9 @@ pub fn destination_in_flight(at: usize, len: usize) -> bool {
     let Some(scheduler) = scheduler() else {
         return false;
     };
+    if scheduler.in_flight_reads.load(Ordering::Acquire) == 0 {
+        return false;
+    }
     let end = at.saturating_add(len.max(1));
     let meets = |d: Option<(usize, usize)>| d.is_some_and(|(a, n)| a < end && at < a.saturating_add(n.max(1)));
     let lanes = scheduler.lock();
@@ -1314,6 +1335,9 @@ fn queue(this: QueueRef, command: Command) {
         drop_unrun(command);
         return;
     };
+    if matches!(command, Command::Read(..)) {
+        scheduler.in_flight_reads.fetch_add(1, Ordering::Release);
+    }
     lane.unsubmitted.push(command);
 }
 

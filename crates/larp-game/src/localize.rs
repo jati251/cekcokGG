@@ -286,37 +286,308 @@ pub const BUILTIN_ID_ID: &[(&str, &str)] = &[
 /// are short; skipping long dialogue sentences saves >1M heap allocations and ~150 MB RAM.
 const MAX_CASEFOLD_LEN: usize = 64;
 
-/// Immutable lock-free translation tables loaded once at startup:
+/// Byte span `(offset, len)` inside [`Dictionary::arena`].
+#[derive(Clone, Copy, Debug)]
+struct Span {
+    off: u32,
+    len: u32,
+}
+
+const NO_NEXT: u32 = u32::MAX;
+
+#[derive(Clone, Copy)]
+struct TextNode {
+    hash: u64,
+    key: Span,
+    val: Span,
+    next: u32,
+}
+
+#[derive(Clone, Copy)]
+struct LowerNode {
+    hash: u64,
+    key: Span,
+    normal: Span,
+    upper: Span,
+    next: u32,
+}
+
+#[inline]
+fn hash_bytes(bytes: &[u8]) -> u64 {
+    // 64-bit FNV-1a with final avalanching mix for fast, deterministic bucket distribution.
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    h ^= h >> 33;
+    h
+}
+
+struct ArenaBuilder {
+    bytes: Vec<u8>,
+    by_hash: HashMap<u32, Span>,
+    text_buckets: Vec<u32>,
+    text_nodes: Vec<TextNode>,
+    lower_buckets: Vec<u32>,
+    lower_nodes: Vec<LowerNode>,
+}
+
+impl ArenaBuilder {
+    fn with_capacity(est_entries: usize) -> Self {
+        let cap = est_entries.max(256);
+        let text_bucket_len = (cap + cap / 2).next_power_of_two();
+        let lower_bucket_len = (cap / 4).max(512).next_power_of_two();
+        Self {
+            bytes: Vec::with_capacity(cap * 48),
+            by_hash: HashMap::new(),
+            text_buckets: vec![NO_NEXT; text_bucket_len],
+            text_nodes: Vec::with_capacity(cap),
+            lower_buckets: vec![NO_NEXT; lower_bucket_len],
+            lower_nodes: Vec::with_capacity(cap / 4),
+        }
+    }
+
+    fn reserve_text(&mut self, additional: usize) {
+        let target = self.text_nodes.len().saturating_add(additional);
+        self.text_nodes.reserve(additional);
+        self.bytes.reserve(additional.saturating_mul(48));
+        let needed_buckets = (target + target / 2).next_power_of_two();
+        if needed_buckets > self.text_buckets.len() {
+            self.rehash_text(needed_buckets);
+        }
+    }
+
+    fn rehash_text(&mut self, new_len: usize) {
+        let mask = new_len - 1;
+        let mut buckets = vec![NO_NEXT; new_len];
+        for (i, node) in self.text_nodes.iter_mut().enumerate() {
+            let slot = (node.hash as usize) & mask;
+            node.next = buckets[slot];
+            buckets[slot] = i as u32;
+        }
+        self.text_buckets = buckets;
+    }
+
+    fn rehash_lower(&mut self, new_len: usize) {
+        let mask = new_len - 1;
+        let mut buckets = vec![NO_NEXT; new_len];
+        for (i, node) in self.lower_nodes.iter_mut().enumerate() {
+            let slot = (node.hash as usize) & mask;
+            node.next = buckets[slot];
+            buckets[slot] = i as u32;
+        }
+        self.lower_buckets = buckets;
+    }
+
+    fn push_str(&mut self, s: &str) -> Option<Span> {
+        let off = u32::try_from(self.bytes.len()).ok()?;
+        let len = u32::try_from(s.len()).ok()?;
+        self.bytes.extend_from_slice(s.as_bytes());
+        Some(Span { off, len })
+    }
+
+    fn push_cstr(&mut self, s: &str) -> Option<Span> {
+        if s.as_bytes().contains(&0) {
+            return None;
+        }
+        let off = u32::try_from(self.bytes.len()).ok()?;
+        let len = u32::try_from(s.len().checked_add(1)?).ok()?;
+        self.bytes.extend_from_slice(s.as_bytes());
+        self.bytes.push(0);
+        Some(Span { off, len })
+    }
+
+    #[inline]
+    fn slice(&self, span: Span) -> &[u8] {
+        let start = span.off as usize;
+        &self.bytes[start..start + span.len as usize]
+    }
+
+    fn insert_text(&mut self, key: &str, val: Span, overwrite: bool) {
+        if self.text_nodes.len() * 4 >= self.text_buckets.len() * 3 {
+            self.rehash_text(self.text_buckets.len() * 2);
+        }
+        let h = hash_bytes(key.as_bytes());
+        let slot = (h as usize) & (self.text_buckets.len() - 1);
+        let mut cur = self.text_buckets[slot];
+        while cur != NO_NEXT {
+            let node = &self.text_nodes[cur as usize];
+            if node.hash == h && self.slice(node.key) == key.as_bytes() {
+                if overwrite {
+                    self.text_nodes[cur as usize].val = val;
+                }
+                return;
+            }
+            cur = node.next;
+        }
+        let Some(key_span) = self.push_str(key) else {
+            return;
+        };
+        let idx = self.text_nodes.len() as u32;
+        self.text_nodes.push(TextNode {
+            hash: h,
+            key: key_span,
+            val,
+            next: self.text_buckets[slot],
+        });
+        self.text_buckets[slot] = idx;
+    }
+
+    fn insert_lower(&mut self, en: &str, id: &str, normal: Span) {
+        if en.len() > MAX_CASEFOLD_LEN {
+            return;
+        }
+        let lower = en.to_lowercase();
+        let all_caps = is_all_caps(en);
+        if self.lower_nodes.len() * 4 >= self.lower_buckets.len() * 3 {
+            self.rehash_lower(self.lower_buckets.len() * 2);
+        }
+        let h = hash_bytes(lower.as_bytes());
+        let slot = (h as usize) & (self.lower_buckets.len() - 1);
+        let mut cur = self.lower_buckets[slot];
+        while cur != NO_NEXT {
+            let node = &self.lower_nodes[cur as usize];
+            if node.hash == h && self.slice(node.key) == lower.as_bytes() {
+                if all_caps {
+                    return;
+                }
+                let upper_str = uppercase_preserving_tokens(id);
+                let upper = if upper_str == id {
+                    normal
+                } else {
+                    self.push_cstr(&upper_str).unwrap_or(normal)
+                };
+                self.lower_nodes[cur as usize].normal = normal;
+                self.lower_nodes[cur as usize].upper = upper;
+                return;
+            }
+            cur = node.next;
+        }
+        let upper_str = uppercase_preserving_tokens(id);
+        let upper = if upper_str == id {
+            normal
+        } else {
+            self.push_cstr(&upper_str).unwrap_or(normal)
+        };
+        let Some(key_span) = self.push_str(&lower) else {
+            return;
+        };
+        let idx = self.lower_nodes.len() as u32;
+        self.lower_nodes.push(LowerNode {
+            hash: h,
+            key: key_span,
+            normal,
+            upper,
+            next: self.lower_buckets[slot],
+        });
+        self.lower_buckets[slot] = idx;
+    }
+
+    fn finish(mut self) -> Dictionary {
+        self.by_hash.shrink_to_fit();
+        Dictionary {
+            arena: self.bytes.into_boxed_slice(),
+            by_hash: self.by_hash,
+            text_buckets: self.text_buckets.into_boxed_slice(),
+            text_nodes: self.text_nodes.into_boxed_slice(),
+            lower_buckets: self.lower_buckets.into_boxed_slice(),
+            lower_nodes: self.lower_nodes.into_boxed_slice(),
+        }
+    }
+}
+
+/// Immutable lock-free translation tables packed into one contiguous byte arena:
 /// - `by_hash`: O(1) lookup by 32-bit RAGE text hash (`"0xDEADBEEF"` keys)
-/// - `by_text`: exact English string match (works for both CText & Scaleform)
-/// - `by_lower`: case-insensitive fallback (`lowercase(en)` -> `(normal_id, UPPER_ID)`)
+/// - `text_*`: flat chained hash table for exact English string match
+/// - `lower_*`: case-insensitive fallback (`lowercase(en)` -> `(normal_id, UPPER_ID)`)
 ///   for short UI/HUD/prompt strings (`<= MAX_CASEFOLD_LEN` bytes), preserving
 ///   ALL-CAPS styling for HUD/action prompts like `"GREET"` / `"TAUNT"` / `"HELP"`.
+///
+/// Storing all keys and NUL-terminated values inside a single `Box<[u8]>` arena
+/// eliminates >1.3M individual heap allocations and saves ~100–160 MiB RAM.
 pub struct Dictionary {
-    pub by_hash: HashMap<u32, Box<CStr>>,
-    pub by_text: HashMap<Box<str>, Box<CStr>>,
-    pub by_lower: HashMap<Box<str>, (Box<CStr>, Box<CStr>)>,
+    arena: Box<[u8]>,
+    by_hash: HashMap<u32, Span>,
+    text_buckets: Box<[u32]>,
+    text_nodes: Box<[TextNode]>,
+    lower_buckets: Box<[u32]>,
+    lower_nodes: Box<[LowerNode]>,
 }
 
 impl Dictionary {
     pub fn len(&self) -> usize {
-        self.by_hash.len() + self.by_text.len()
+        self.by_hash.len() + self.text_nodes.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.by_hash.is_empty() && self.by_text.is_empty()
+        self.by_hash.is_empty() && self.text_nodes.is_empty()
+    }
+
+    #[inline]
+    fn arena_bytes(&self, span: Span) -> &[u8] {
+        let start = span.off as usize;
+        &self.arena[start..start + span.len as usize]
+    }
+
+    #[inline]
+    fn arena_cstr(&self, span: Span) -> &CStr {
+        let bytes = self.arena_bytes(span);
+        // SAFETY: `push_cstr` validates no interior NUL and appends a trailing NUL.
+        unsafe { CStr::from_bytes_with_nul_unchecked(bytes) }
+    }
+
+    #[inline]
+    pub fn lookup_hash(&self, hash: u32) -> Option<&CStr> {
+        self.by_hash.get(&hash).map(|&s| self.arena_cstr(s))
+    }
+
+    #[inline]
+    pub fn lookup_exact(&self, text: &str) -> Option<&CStr> {
+        if self.text_buckets.is_empty() {
+            return None;
+        }
+        let h = hash_bytes(text.as_bytes());
+        let mut cur = self.text_buckets[(h as usize) & (self.text_buckets.len() - 1)];
+        while cur != NO_NEXT {
+            let node = &self.text_nodes[cur as usize];
+            if node.hash == h && self.arena_bytes(node.key) == text.as_bytes() {
+                return Some(self.arena_cstr(node.val));
+            }
+            cur = node.next;
+        }
+        None
+    }
+
+    #[inline]
+    fn lookup_lower(&self, lower: &str) -> Option<(&CStr, &CStr)> {
+        if self.lower_buckets.is_empty() {
+            return None;
+        }
+        let h = hash_bytes(lower.as_bytes());
+        let mut cur = self.lower_buckets[(h as usize) & (self.lower_buckets.len() - 1)];
+        while cur != NO_NEXT {
+            let node = &self.lower_nodes[cur as usize];
+            if node.hash == h && self.arena_bytes(node.key) == lower.as_bytes() {
+                return Some((self.arena_cstr(node.normal), self.arena_cstr(node.upper)));
+            }
+            cur = node.next;
+        }
+        None
     }
 
     /// Look up by exact English text first, then trimmed, then
     /// case-insensitive fallback (for short UI/prompt keys) preserving ALL-CAPS.
     /// Outer RAGE `~...~` tags are preserved by callers via `split_outer_rage_tags`.
     pub fn lookup_str(&self, text: &str) -> Option<&CStr> {
-        if let Some(exact) = self.by_text.get(text) {
+        if let Some(exact) = self.lookup_exact(text) {
             return Some(exact);
         }
         let core = text.trim();
         if core != text
-            && let Some(exact) = self.by_text.get(core)
+            && let Some(exact) = self.lookup_exact(core)
         {
             return Some(exact);
         }
@@ -330,10 +601,10 @@ impl Dictionary {
             }
             // SAFETY: lowercasing ASCII bytes preserves valid UTF-8.
             let lower = unsafe { std::str::from_utf8_unchecked(&stack[..core.len()]) };
-            self.by_lower.get(lower)?
+            self.lookup_lower(lower)?
         } else {
             let lower = core.to_lowercase();
-            self.by_lower.get(lower.as_str())?
+            self.lookup_lower(lower.as_str())?
         };
         if is_all_caps(core) {
             Some(upper)
@@ -385,36 +656,19 @@ fn uppercase_preserving_tokens(s: &str) -> String {
     out
 }
 
-fn insert_lower_fallback(
-    by_lower: &mut HashMap<Box<str>, (Box<CStr>, Box<CStr>)>,
-    en: &str,
-    id: &str,
-    normal: &CStr,
-) {
-    if en.len() > MAX_CASEFOLD_LEN {
-        return;
-    }
-    let lower = en.to_lowercase();
-    // Prefer mixed/normal-case entries over ALL-CAPS entries when both exist.
-    if is_all_caps(en) && by_lower.contains_key(lower.as_str()) {
-        return;
-    }
-    let upper = CString::new(uppercase_preserving_tokens(id))
-        .map(CString::into_boxed_c_str)
-        .unwrap_or_else(|_| normal.into());
-    by_lower.insert(lower.into_boxed_str(), (normal.into(), upper));
-}
-
 static DICT: OnceLock<Dictionary> = OnceLock::new();
 
-struct CaptureState {
-    path: PathBuf,
-    seen: HashSet<String>,
-    ordered: BTreeMap<String, String>,
-    unsaved: usize,
+enum CaptureMsg {
+    Entry(String, String),
+    Flush(std::sync::mpsc::SyncSender<()>),
 }
 
-static CAPTURE: OnceLock<Mutex<CaptureState>> = OnceLock::new();
+struct CaptureSink {
+    seen: Mutex<HashSet<String>>,
+    tx: std::sync::mpsc::Sender<CaptureMsg>,
+}
+
+static CAPTURE: OnceLock<CaptureSink> = OnceLock::new();
 
 #[cfg(windows)]
 type TextLookupFn = unsafe extern "system" fn(*mut c_void, u32, u32) -> *const c_char;
@@ -464,9 +718,6 @@ type TextEntryGetFn = unsafe extern "system" fn(*mut c_void) -> *const c_char;
 #[cfg(windows)]
 type TextEntryVtableGetFn = unsafe extern "system" fn(*mut c_void, u8) -> *const c_char;
 
-#[cfg(windows)]
-static TEXT_ENTRY_GET_ORIG: AtomicUsize = AtomicUsize::new(0);
-
 /// Returns `true` if `raw` requests the Indonesian (`id-ID`) translation mod.
 pub fn is_indonesian_locale(raw: Option<&str>) -> bool {
     let Some(tag) = raw.map(str::trim) else {
@@ -498,21 +749,15 @@ pub fn parse_hash_key(key: &str) -> Option<u32> {
     u32::from_str_radix(hex, 16).ok()
 }
 
-fn insert_dictionary_entry(
-    by_text: &mut HashMap<Box<str>, Box<CStr>>,
-    by_lower: &mut HashMap<Box<str>, (Box<CStr>, Box<CStr>)>,
-    by_hash: &mut HashMap<u32, Box<CStr>>,
-    k: String,
-    v: String,
-) -> bool {
+fn insert_dictionary_entry(builder: &mut ArenaBuilder, k: &str, v: &str) -> bool {
     if k.is_empty() || v.is_empty() {
         return false;
     }
-    let Ok(c) = CString::new(v.as_str()).map(CString::into_boxed_c_str) else {
+    let Some(c) = builder.push_cstr(v) else {
         return false;
     };
-    if let Some(hash) = parse_hash_key(&k) {
-        by_hash.insert(hash, c);
+    if let Some(hash) = parse_hash_key(k) {
+        builder.by_hash.insert(hash, c);
     } else {
         // Also index plain "Tip: ..." and bare body for "~b~Tip:~b~ ..." entries
         // in case Scaleform receives pre-formatted text without RAGE ~b~ tags.
@@ -520,27 +765,27 @@ fn insert_dictionary_entry(
             let rest_id = v
                 .strip_prefix("~b~Tips:~b~ ")
                 .or_else(|| v.strip_prefix("~b~Tip:~b~ "))
-                .unwrap_or(&v);
-            if let Ok(c_body) = CString::new(rest_id).map(CString::into_boxed_c_str) {
-                insert_lower_fallback(by_lower, rest_en, rest_id, &c_body);
-                by_text.entry(rest_en.into()).or_insert(c_body);
+                .unwrap_or(v);
+            if let Some(c_body) = builder.push_cstr(rest_id) {
+                builder.insert_lower(rest_en, rest_id, c_body);
+                builder.insert_text(rest_en, c_body, false);
             }
             let plain_en = format!("Tip: {rest_en}");
             let plain_id = format!("Tips: {rest_id}");
-            if let Ok(c_plain) = CString::new(plain_id.as_str()).map(CString::into_boxed_c_str) {
-                insert_lower_fallback(by_lower, &plain_en, &plain_id, &c_plain);
-                by_text.entry(plain_en.into_boxed_str()).or_insert(c_plain);
+            if let Some(c_plain) = builder.push_cstr(&plain_id) {
+                builder.insert_lower(&plain_en, &plain_id, c_plain);
+                builder.insert_text(&plain_en, c_plain, false);
             }
         }
-        insert_lower_fallback(by_lower, &k, &v, &c);
-        by_text.insert(k.into_boxed_str(), c);
+        builder.insert_lower(k, v, c);
+        builder.insert_text(k, c, true);
     }
     true
 }
 
-fn unescape_tsv_field(s: &str) -> String {
+fn unescape_tsv_field(s: &str) -> std::borrow::Cow<'_, str> {
     if !s.contains('\\') {
-        return s.to_owned();
+        return std::borrow::Cow::Borrowed(s);
     }
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars();
@@ -561,7 +806,7 @@ fn unescape_tsv_field(s: &str) -> String {
             out.push(ch);
         }
     }
-    out
+    std::borrow::Cow::Owned(out)
 }
 
 /// Builds the translation tables from the built-in starter dictionary, the embedded
@@ -569,40 +814,32 @@ fn unescape_tsv_field(s: &str) -> String {
 /// overlay files (later paths override earlier ones).
 /// Supports both `"English text": "Indonesia"` and `"0x1234ABCD": "Indonesia"` hash keys.
 pub fn build_dictionary(extra_files: &[PathBuf]) -> Dictionary {
-    let mut by_text = HashMap::with_capacity(BUILTIN_ID_ID.len() + 256);
-    let mut by_lower = HashMap::with_capacity(BUILTIN_ID_ID.len() + 256);
-    let mut by_hash = HashMap::new();
+    let mut builder = ArenaBuilder::with_capacity(BUILTIN_ID_ID.len() + 256);
     for &(en, id) in BUILTIN_ID_ID {
-        if let Ok(c) = CString::new(id).map(CString::into_boxed_c_str) {
-            insert_lower_fallback(&mut by_lower, en, id, &c);
-            by_text.insert(en.into(), c);
-        }
+        let _ = insert_dictionary_entry(&mut builder, en, id);
     }
     if !crate::lpack::EMBEDDED_ID_ID.is_empty() {
         match crate::lpack::unpack_tsv(crate::lpack::EMBEDDED_ID_ID) {
             Ok(tsv) => {
                 let est = memchr::memchr_iter(b'\n', tsv.as_bytes()).count();
-                by_text.reserve(est);
+                builder.reserve_text(est);
                 let mut loaded = 0usize;
                 for line in tsv.lines() {
                     if let Some((k, v)) = line.split_once('\t') {
-                        if insert_dictionary_entry(
-                            &mut by_text,
-                            &mut by_lower,
-                            &mut by_hash,
-                            unescape_tsv_field(k),
-                            unescape_tsv_field(v),
-                        ) {
+                        let k = unescape_tsv_field(k);
+                        let v = unescape_tsv_field(v);
+                        if insert_dictionary_entry(&mut builder, &k, &v) {
                             loaded += 1;
                         }
                     }
                 }
                 tracing::info!(
                     loaded,
-                    total_text = by_text.len(),
-                    total_lower = by_lower.len(),
-                    total_hash = by_hash.len(),
-                    "localize: loaded embedded encrypted id-ID pack"
+                    total_text = builder.text_nodes.len(),
+                    total_lower = builder.lower_nodes.len(),
+                    total_hash = builder.by_hash.len(),
+                    arena_mb = format_args!("{:.1}", builder.bytes.len() as f64 / (1024.0 * 1024.0)),
+                    "localize: loaded embedded id-ID pack into compact arena"
                 );
             }
             Err(err) => {
@@ -618,15 +855,15 @@ pub fn build_dictionary(extra_files: &[PathBuf]) -> Dictionary {
             Ok(entries) => {
                 let mut loaded = 0usize;
                 for (k, v) in entries {
-                    if insert_dictionary_entry(&mut by_text, &mut by_lower, &mut by_hash, k, v) {
+                    if insert_dictionary_entry(&mut builder, &k, &v) {
                         loaded += 1;
                     }
                 }
                 tracing::info!(
                     path = %path.display(),
                     loaded,
-                    total_text = by_text.len(),
-                    total_hash = by_hash.len(),
+                    total_text = builder.text_nodes.len(),
+                    total_hash = builder.by_hash.len(),
                     "localize: loaded external id-ID dictionary"
                 );
             }
@@ -639,7 +876,7 @@ pub fn build_dictionary(extra_files: &[PathBuf]) -> Dictionary {
             }
         }
     }
-    Dictionary { by_hash, by_text, by_lower }
+    builder.finish()
 }
 
 /// Filters out internal Scaleform / ActionScript / resource strings that should
@@ -685,7 +922,7 @@ fn lookup_text(text: &str) -> Option<&'static CStr> {
 #[inline]
 fn lookup_hash_or_text(hash: u32, text: &str) -> Option<&'static CStr> {
     let dict = DICT.get()?;
-    if let Some(hit) = dict.by_hash.get(&hash) {
+    if let Some(hit) = dict.lookup_hash(hash) {
         return Some(hit);
     }
     if is_internal_string(text) {
@@ -695,25 +932,21 @@ fn lookup_hash_or_text(hash: u32, text: &str) -> Option<&'static CStr> {
 }
 
 fn record_capture_entry(key: String, english: &str) {
-    let Some(lock) = CAPTURE.get() else {
+    let Some(sink) = CAPTURE.get() else {
         return;
     };
     if is_internal_string(english) {
         return;
     }
-    let Ok(mut st) = lock.lock() else {
-        return;
-    };
-    if st.seen.contains(&key) {
-        return;
+    {
+        let Ok(mut seen) = sink.seen.lock() else {
+            return;
+        };
+        if !seen.insert(key.clone()) {
+            return;
+        }
     }
-    st.seen.insert(key.clone());
-    st.ordered.insert(key, english.to_owned());
-    st.unsaved += 1;
-    if st.unsaved >= 8 {
-        st.unsaved = 0;
-        flush_capture_locked(&st);
-    }
+    let _ = sink.tx.send(CaptureMsg::Entry(key, english.to_owned()));
 }
 
 fn record_capture(text: &str) {
@@ -724,22 +957,21 @@ fn record_capture_hash(hash: u32, text: &str) {
     record_capture_entry(format!("0x{hash:08X}"), text);
 }
 
-fn flush_capture_locked(st: &CaptureState) {
-    if let Some(parent) = st.path.parent() {
+fn write_capture_file(path: &Path, ordered: &BTreeMap<String, String>) {
+    if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let json = serialize_flat_json(&st.ordered);
-    let _ = std::fs::write(&st.path, json);
+    let json = serialize_flat_json(ordered);
+    let _ = std::fs::write(path, json);
 }
 
 /// Flushes any captured English strings to disk (safe to call on shutdown).
 pub fn flush_capture() {
-    if let Some(lock) = CAPTURE.get()
-        && let Ok(mut st) = lock.lock()
-        && st.unsaved > 0
-    {
-        st.unsaved = 0;
-        flush_capture_locked(&st);
+    if let Some(sink) = CAPTURE.get() {
+        let (done_tx, done_rx) = std::sync::mpsc::sync_channel(1);
+        if sink.tx.send(CaptureMsg::Flush(done_tx)).is_ok() {
+            let _ = done_rx.recv_timeout(std::time::Duration::from_secs(2));
+        }
     }
 }
 
@@ -862,11 +1094,16 @@ fn split_outer_rage_tags(text: &str) -> (&str, &str, &str) {
 /// those exact outer tokens around the Indonesian translation.
 fn lookup_text_preserving_outer_tags(text: &str) -> Option<CString> {
     let (prefix, body, suffix) = split_outer_rage_tags(text);
-    if (prefix.is_empty() && suffix.is_empty()) || body.is_empty() {
+    let trimmed = body.trim();
+    if (prefix.is_empty() && suffix.is_empty()) || trimmed.is_empty() {
         return None;
     }
-    let hit = lookup_text(body)?.to_str().ok()?;
-    CString::new(format!("{prefix}{hit}{suffix}")).ok()
+    let lead_len = body.len() - body.trim_start().len();
+    let trail_len = body.len() - body.trim_end().len();
+    let lead = &body[..lead_len];
+    let trail = &body[body.len() - trail_len..];
+    let hit = lookup_text(trimmed)?.to_str().ok()?;
+    CString::new(format!("{prefix}{lead}{hit}{trail}{suffix}")).ok()
 }
 
 #[cfg(windows)]
@@ -1026,12 +1263,54 @@ pub unsafe fn install(
                 ordered.insert(k, v);
             }
         }
-        let _ = CAPTURE.set(Mutex::new(CaptureState {
-            path,
-            seen,
-            ordered,
-            unsaved: 0,
-        }));
+        let (tx, rx) = std::sync::mpsc::channel::<CaptureMsg>();
+        if CAPTURE
+            .set(CaptureSink {
+                seen: Mutex::new(seen),
+                tx,
+            })
+            .is_ok()
+        {
+            let _ = std::thread::Builder::new()
+                .name("larp-text-dump".into())
+                .spawn(move || {
+                    let mut dirty = false;
+                    loop {
+                        let msg = if dirty {
+                            match rx.recv_timeout(std::time::Duration::from_millis(250)) {
+                                Ok(m) => Some(m),
+                                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                                    write_capture_file(&path, &ordered);
+                                    dirty = false;
+                                    continue;
+                                }
+                                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => None,
+                            }
+                        } else {
+                            rx.recv().ok()
+                        };
+                        let Some(msg) = msg else {
+                            if dirty {
+                                write_capture_file(&path, &ordered);
+                            }
+                            break;
+                        };
+                        match msg {
+                            CaptureMsg::Entry(k, v) => {
+                                ordered.insert(k, v);
+                                dirty = true;
+                            }
+                            CaptureMsg::Flush(done) => {
+                                if dirty {
+                                    write_capture_file(&path, &ordered);
+                                    dirty = false;
+                                }
+                                let _ = done.send(());
+                            }
+                        }
+                    }
+                });
+        }
     }
     // 1. Master CTextDatabase::Lookup (subtitles, mission text, HUD & UI labels).
     let text_at = image
@@ -1132,17 +1411,10 @@ pub unsafe fn install(
         .code_address(TEXT_ENTRY_GET_RVA)
         .map_err(|e| e.to_string())?;
     let entry_get_replacement = text_entry_get_string_hook as TextEntryGetFn as usize;
-    // SAFETY: verified 5-byte entry at `0x0100B8B0`; hook replaces the leaf function in full.
-    unsafe {
-        larp_loader::detour(
-            entry_get_at,
-            TEXT_ENTRY_GET_ENTRY,
-            &[],
-            entry_get_replacement,
-            &TEXT_ENTRY_GET_ORIG,
-        )
-    }
-    .map_err(|e| format!("CTextEntry::GetString detour failed: {e}"))?;
+    // SAFETY: verified 5-byte entry at `0x0100B8B0` (`test rcx, rcx; je +0x0c`);
+    // hook replaces the leaf function in full so no trampoline is needed.
+    unsafe { larp_loader::replace(entry_get_at, TEXT_ENTRY_GET_ENTRY, entry_get_replacement) }
+        .map_err(|e| format!("CTextEntry::GetString replace failed: {e}"))?;
     Ok(dict_len)
 }
 
@@ -1210,6 +1482,8 @@ fn parse_json_string(input: &str, i: &mut usize) -> Result<String, String> {
                 b'"' => out.push('"'),
                 b'\\' => out.push('\\'),
                 b'/' => out.push('/'),
+                b'b' => out.push('\u{0008}'),
+                b'f' => out.push('\u{000C}'),
                 b'n' => out.push('\n'),
                 b'r' => out.push('\r'),
                 b't' => out.push('\t'),
@@ -1220,7 +1494,18 @@ fn parse_json_string(input: &str, i: &mut usize) -> Result<String, String> {
                     let code = u32::from_str_radix(hex, 16)
                         .map_err(|_| format!("invalid \\u escape `{hex}`"))?;
                     *i += 4;
-                    if let Some(ch) = char::from_u32(code) {
+                    if (0xD800..=0xDBFF).contains(&code)
+                        && input.get(*i..*i + 2) == Some("\\u")
+                        && let Some(low_hex) = input.get(*i + 2..*i + 6)
+                        && let Ok(low) = u32::from_str_radix(low_hex, 16)
+                        && (0xDC00..=0xDFFF).contains(&low)
+                    {
+                        *i += 6;
+                        let combined = 0x10000 + (((code - 0xD800) << 10) | (low - 0xDC00));
+                        if let Some(ch) = char::from_u32(combined) {
+                            out.push(ch);
+                        }
+                    } else if let Some(ch) = char::from_u32(code) {
                         out.push(ch);
                     }
                 }
@@ -1316,9 +1601,9 @@ mod tests {
             assert!(CString::new(id).is_ok(), "interior NUL in {en}");
         }
         let dict = build_dictionary(&[]);
-        assert_eq!(dict.by_text.get("SETTINGS").unwrap().to_str().unwrap(), "PENGATURAN");
-        assert_eq!(dict.by_text.get("Subtitles").unwrap().to_str().unwrap(), "Subtitel");
-        assert_eq!(dict.by_text.get("MISSION PASSED").unwrap().to_str().unwrap(), "MISI BERHASIL");
+        assert_eq!(dict.lookup_exact("SETTINGS").unwrap().to_str().unwrap(), "PENGATURAN");
+        assert_eq!(dict.lookup_exact("Subtitles").unwrap().to_str().unwrap(), "Subtitel");
+        assert_eq!(dict.lookup_exact("MISSION PASSED").unwrap().to_str().unwrap(), "MISI BERHASIL");
     }
 
     #[test]
@@ -1339,8 +1624,8 @@ mod tests {
         let file = dir.join("id-ID.json");
         std::fs::write(&file, &json).unwrap();
         let dict = build_dictionary(&[file.clone()]);
-        assert_eq!(dict.by_text.get("SETTINGS").unwrap().to_str().unwrap(), "SETELAN KUSTOM");
-        assert_eq!(dict.by_hash.get(&0x1A2B_3C4D).unwrap().to_str().unwrap(), "Subtitel Uji Coba");
+        assert_eq!(dict.lookup_exact("SETTINGS").unwrap().to_str().unwrap(), "SETELAN KUSTOM");
+        assert_eq!(dict.lookup_hash(0x1A2B_3C4D).unwrap().to_str().unwrap(), "Subtitel Uji Coba");
         let _ = std::fs::remove_file(&file);
     }
 
@@ -1380,8 +1665,8 @@ mod tests {
         if !paths.is_empty() {
             let dict = build_dictionary(&paths);
             assert!(dict.len() >= 2000, "expected >= 2000 entries, got {}", dict.len());
-            assert_eq!(dict.by_text.get("Stop the vehicle!").unwrap().to_str().unwrap(), "Hentikan mobil!");
-            assert_eq!(dict.by_text.get("SETTINGS").unwrap().to_str().unwrap(), "PENGATURAN");
+            assert_eq!(dict.lookup_exact("Stop the vehicle!").unwrap().to_str().unwrap(), "Hentikan mobil!");
+            assert_eq!(dict.lookup_exact("SETTINGS").unwrap().to_str().unwrap(), "PENGATURAN");
             assert_eq!(dict.lookup_str("GREET").unwrap().to_str().unwrap(), "SAPA");
             assert_eq!(dict.lookup_str("TAUNT").unwrap().to_str().unwrap(), "EJEK");
             assert_eq!(dict.lookup_str("WORKERS").unwrap().to_str().unwrap(), "PEKERJA");

@@ -126,7 +126,9 @@ float2 spvUnpackHalf2x16(uint value)
 
 void frag_main()
 {
-    uint4 _54 = ud[2];
+    // Dynamic row index avoids NVIDIA #2811 graphics root-constant USER_ZERO hazard.
+    const uint ud_z = (WaveGetLaneCount() == 0u) ? 1u : 0u;
+    uint4 _54 = ud[2u + ud_z];
     uint _55 = _54.y;
     uint _57 = uint(gl_FragCoord.y);
     uint _58 = uint(gl_FragCoord.x);

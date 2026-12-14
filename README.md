@@ -2,7 +2,7 @@
 
 ![cekcokGG Banner](assets/banner.png)
 
-# cekcokGG `v0.6.5`
+# cekcokGG `v0.6.7`
 
 <p>
   <a href="README.md"><img src="https://img.shields.io/badge/EN-6366f1?style=for-the-badge" alt="EN" /></a>
@@ -11,7 +11,7 @@
 
 **Windows x64 Xbox Series compatibility layer** (forked from **VODKA** / `larp`) focused on smooth frame rates, lower RAM/VRAM usage, NVIDIA RTX, AMD Radeon, Intel Arc UMA handhelds, experimental Linux (Proton/Wine), and built-in **Bahasa Indonesia (`id-ID`)** localization.
 
-[![Version](https://img.shields.io/badge/version-v0.6.5-6366f1?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v0.6.7-6366f1?style=flat-square)](CHANGELOG.md)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20Linux%20(Proton%2FWine)-0ea5e9?style=flat-square)](#requirements)
 [![GPU](https://img.shields.io/badge/GPU-NVIDIA%20%7C%20AMD%20Radeon%20%7C%20Intel%20Arc-10b981?style=flat-square)](#requirements)
 [![Localization](https://img.shields.io/badge/id--ID-650%2C331%20entries-f59e0b?style=flat-square)](CHANGELOG.md)
@@ -38,14 +38,15 @@
 > **No game files are included.** This repository and its release archives do not contain game binaries, assets, saves, caches, or proprietary SDK DLLs. You must provide your own legal copy of the Xbox Series title (`game_scarlett_master.exe`).
 
 > [!WARNING]
-> **Experimental project.** `cekcokGG` is an actively developed fork of **VODKA** (`larp`). Keep backups of your saves and never extract `cekcokGG` inside your original game folder.
+> **Experimental project.** `cekcokGG` is an actively developed fork of **VODKA** (`larp`). Keep backups of your saves and extract `cekcokGG` into its **own subfolder** (for example `<game_folder>\cekcokGG\`) rather than mixing its files directly into the root folder containing `game_scarlett_master.exe`.
 
 ---
 
 ## Quick Start (For Players)
 
-1. **Download & extract** `cekcokgg-win64.zip` to its **own folder** (for example `C:\Games\cekcokGG\`).
-   - Do **not** extract it into the GTA VI game folder.
+1. **Download & extract** `cekcokgg-win64.zip` into a **subfolder inside your game folder** (for example `C:\Games\Grand Theft Auto VI\cekcokGG\`).
+   - Placing it in a subfolder inside the game directory lets `cekcokgg-launcher.exe` auto-detect `game_scarlett_master.exe` automatically.
+   - Do **not** mix the extracted files directly into the same root folder as `game_scarlett_master.exe`.
    - Keep `cekcokgg.exe`, `cekcokgg-launcher.exe`, `shader-replace\`, and `scripts\` together.
 2. **Open `cekcokgg-launcher.exe`.**
    - Select your game folder containing `game_scarlett_master.exe`.
@@ -55,34 +56,34 @@
    - **Language:** `English` or `Bahasa Indonesia (Mod)` *(built right into `cekcokgg.exe` — works offline, no extra JSON files needed)*.
    - *(Recommended before first launch)* Click **Prepare Shaders** to reduce in-game stutter.
 
-[↑ Top](#cekcokgg-v065)
+[↑ Top](#cekcokgg-v067)
 
 ---
 
-## What's New in v0.6.5
+## What's New in v0.6.7
 
-- **Built-In Offline Indonesian (`id-ID`) Localization (`650,331` entries):**
-  - Already built directly into `cekcokgg.exe` and works offline — no extra JSON files needed on disk.
-  - 5 runtime hooks cover UI, Scaleform, Help Tips, 3D world prompts, dialogue, and cutscene subtitles (`CTextDatabase::Lookup`, `string_assign`, `CTextObject::SetResolvedText`, `ResolveSubtitle`, and `LookupTextToAtString`).
-- **Audit & Performance Polish:**
-  - Fixed the Launcher **Async Compute Queue** toggle (`LARP_ASYNC_COMPUTE=0|1`) on AMD and NVIDIA.
-  - Fixed CLI flags `--console handheld` and `--console pascal-4gb` so they activate their profiles before loading settings.
-  - Fixed D3D12 Enhanced Barrier sanitization for compute queues, `submitahead` queue-ordering race, `cardmem` frame-cached budget checks, and cross-vendor 1M/2M descriptor-heap compatibility on AMD/Intel.
-  - Enabled native RAGE VRS (`Mode::On`) on Intel Arc GPUs and reduced ALU/texture overhead in shadow ray tracing, volumetric froxel marching, and cloud density blur shaders.
-  - Eliminated per-miss heap allocations in text lookup, double mutex locks in `call_after`, and linear tag scans while driving.
-- **Interior RTGI / Shadow Blotch Fix (`v0.6.4`) & Startup Precompile (`v0.6.3`):**
-  - Disabled `LARP_RT_BEHIND_CULL` by default to eliminate interior temporal GI/shadow blotch flickering on static cameras.
-  - Precompiled Phone, Gallery, and Snapmatic shaders at startup, gated UMA RAM trim behind 2 GiB free RAM pressure, and added gamepad F9/F10 chords.
+- **Motion Blur Default Off:** `motion_blur` now defaults to `off` across all console profiles (`Low`, `Xbox S`, and `Xbox X`) for cleaner visuals and better FPS during camera movement (still overridable in `settings.ini`, Launcher, or F10).
+- **Core GPU, DXIL & Engine Audit Passes:** Added `async_residency`, `detile_gpu`, `perf_flags`, and `refill` subsystems, refined D3D12 barriers/queues/cardmem/rt/shader-cache, updated DXIL optimizer passes and replacement shaders, and polished HLE, ultrawide, and launcher process handling.
+- **5th Localization Hook & Docs Polish:** Added `LookupTextToAtString` hook, prevented `SAPA`/`EJEK` revert, added Indonesian [`README.id.md`](README.id.md), updated subfolder install guidance, and documented GitHub Actions CI/release workflows.
 
 <details>
-<summary>Previous Highlights (v0.6.2)</summary>
+<summary>Previous Highlights (v0.6.5)</summary>
+
+- **Built-In Offline Indonesian (`id-ID`) Localization (`650,331` entries):** Built directly into `cekcokgg.exe` with 5 runtime hooks covering UI, Scaleform, Help Tips, 3D world prompts, dialogue, and cutscene subtitles.
+- **Performance & Compatibility:** Fixed Launcher **Async Compute Queue** toggle (`LARP_ASYNC_COMPUTE=0|1`), `--console handheld` / `--console pascal-4gb` startup ordering, Enhanced Barrier compute sanitization, `submitahead` race, and enabled native RAGE VRS on Intel Arc.
+- **v0.6.3–v0.6.4:** Disabled `LARP_RT_BEHIND_CULL` by default (fixing interior GI/shadow blotch flickering), precompiled Phone/Gallery/Snapmatic shaders at startup, and added gamepad F9/F10 chords.
+
+</details>
+
+<details>
+<summary>Earlier Highlights (v0.6.0–v0.6.2)</summary>
 
 - **AMD Radeon & Experimental Linux Support (Ported from VODKA v0.7.0–v0.7.1):** AMD Radeon shader/pipeline policies (`LARP_PLAIN_INTS`, `LARP_COHERENT_VIEWS`, `LARP_BVH_FENCES`, `LARP_HEAP_FIRST_LANE`, `LARP_NO_LIVE_QUADS`, `LARP_KILLS_GO_ON`, `LARP_AMD_FAST_FP`, `LARP_CLASSIFIER_UINT`, `LARP_HEAP_NONUNIFORM`, RDNA 2 / RX 9000 car glass prepass skip, `amdxc64.dll` SEH compiler guard, Wave64→Wave32 fallback), Python/Tk Linux launcher, Proton/Wine wrappers in [`linux/`](linux/README.md), and `--prepare-mode` (`full` / `balanced` / `fast`).
 - **Core Foundation (`v0.6.0–v0.6.1`):** 3-tier console profiles (`Low` / `Xbox S` / `Xbox X`), warm startup pipeline reduction (`106k → 8k`), redesigned Launcher Home & F9/F10 overlay, and GTA VI internals docs in [`docs/game/`](docs/game/README.md).
 
 </details>
 
-See [`CHANGELOG.md`](CHANGELOG.md) for the full version history. &nbsp;|&nbsp; [↑ Top](#cekcokgg-v065)
+See [`CHANGELOG.md`](CHANGELOG.md) for the full version history. &nbsp;|&nbsp; [↑ Top](#cekcokgg-v067)
 
 ---
 
@@ -101,7 +102,7 @@ Dedicated CLI modes **`--console handheld`** (Intel Arc / UMA handhelds) and **`
 > [!NOTE]
 > Known visual/FPS traps (`LARP_RAM_TRIM`, `LARP_RTGI_ONLY`, Foveated `VRS+` on desktop, etc.) are documented in [`docs/THINGS_THAT_DONT_WORK.md`](docs/THINGS_THAT_DONT_WORK.md).
 
-[↑ Top](#cekcokgg-v065)
+[↑ Top](#cekcokgg-v067)
 
 ---
 
@@ -117,7 +118,7 @@ Dedicated CLI modes **`--console handheld`** (Intel Arc / UMA handhelds) and **`
 - **Runtimes:** Direct3D 12 Agility SDK `1.620.2`, SDL3, and your GPU's upscaler DLLs — downloaded automatically before launch by `cekcokgg-launcher.exe`, `cekcokgg.exe`, or `scripts\get-runtimes.ps1`.
 - **Memory:** 16 GB RAM recommended (Windows pagefile enabled — the Launcher's **Setup** tab checks this for you).
 
-[↑ Top](#cekcokgg-v065)
+[↑ Top](#cekcokgg-v067)
 
 ---
 
@@ -130,7 +131,7 @@ Dedicated CLI modes **`--console handheld`** (Intel Arc / UMA handhelds) and **`
    Get-FileHash -Algorithm SHA256 .\cekcokgg-win64.zip
    ```
    Compare the output with `SHA256SUMS.txt`.
-2. Extract `cekcokgg-win64.zip` to a dedicated folder outside your game directory (e.g. `C:\Games\cekcokGG\`).
+2. Extract `cekcokgg-win64.zip` into its own subfolder inside your game directory (e.g. `C:\Games\Grand Theft Auto VI\cekcokGG\`) so the launcher auto-detects `game_scarlett_master.exe` without mixing files into the root game folder.
 3. Run **`cekcokgg-launcher.exe`**.
 4. Point it to your game folder containing **`game_scarlett_master.exe`** (e.g. `C:\Games\Grand Theft Auto VI\game`).
 5. Open the **Setup** tab (**PC Setup**) and apply any suggested fixes (Windows pagefile, driver version, runtime DLLs).
@@ -167,7 +168,7 @@ Linux x86-64 runs experimentally via **Proton (umu-launcher)** or **Wine + vkd3d
 - **Import LarpCity Saves:** Available in the Launcher **Setup** tab.
 - **Mods:** Put trusted `.dll` / `.asi` mods inside a `mods\` folder next to `cekcokgg.exe` (or set `LARP_MODS_DIR`; disable all with `LARP_NO_MODS=1`).
 
-[↑ Top](#cekcokgg-v065)
+[↑ Top](#cekcokgg-v067)
 
 ---
 
@@ -178,7 +179,7 @@ Native 1:1 raw mouse aiming, context-aware driving/boat/aircraft controls, nativ
 | Key | Action |
 | --- | --- |
 | **`F9`** | Cycle performance HUD: **Off → Simple** (FPS, FG, frametime, 1% low) **→ Full** (graph, GPU/CPU, RAM/VRAM, pipelines) **→ Off** |
-| **`F10`** | Open in-game **cekcokGG v0.6.5** settings & live **Controls** editor (resolution, profiles, upscaler, HDR, post-FX, keybinds) |
+| **`F10`** | Open in-game **cekcokGG v0.6.7** settings & live **Controls** editor (resolution, profiles, upscaler, HDR, post-FX, keybinds) |
 | **`F5`** | Force On-Foot control context toggle |
 | **`F6`** | Lock / unlock cursor |
 | **`F7`** | Toggle First-Person View |
@@ -186,7 +187,7 @@ Native 1:1 raw mouse aiming, context-aware driving/boat/aircraft controls, nativ
 | **`[` / `]`** | Adjust `AimSensitivity` live |
 | **`Alt+Enter`** | Toggle Borderless Fullscreen / Windowed |
 
-[↑ Top](#cekcokgg-v065)
+[↑ Top](#cekcokgg-v067)
 
 ---
 
@@ -237,7 +238,7 @@ Check `%LOCALAPPDATA%\cekcokgg\data\<TITLE_ID>\crashes.log` and the **Console** 
 
 </details>
 
-[↑ Top](#cekcokgg-v065)
+[↑ Top](#cekcokgg-v067)
 
 ---
 
@@ -286,9 +287,14 @@ Useful flags:
 
 For cross-building the Windows CLI on Linux, see [`linux/README.md`](linux/README.md) (`bash linux/build.sh`).
 
+### GitHub Actions (CI & Automated Releases)
+
+- **Windows Release (`.github/workflows/release.yml`):** Runs on `windows-2025` (auto-triggers on `v*` tag push or manually via **Actions → Release → Run workflow** with an optional `tag` input). Compiles `cekcokgg.exe` + `cekcokgg-launcher.exe`, packages `cekcokgg-win64.zip` + `SHA256SUMS.txt`, and publishes the GitHub Release.
+- **Linux Checks (`.github/workflows/linux.yml`):** Runs on `ubuntu-24.04` on pull requests touching `linux/` or core build files (and via `workflow_dispatch`), running `shellcheck`, `linux/tests/launcher.sh`, and Python/Tk packaging tests.
+
 </details>
 
-[↑ Top](#cekcokgg-v065)
+[↑ Top](#cekcokgg-v067)
 
 ---
 
@@ -327,7 +333,7 @@ For cross-building the Windows CLI on Linux, see [`linux/README.md`](linux/READM
 
 </details>
 
-[↑ Top](#cekcokgg-v065)
+[↑ Top](#cekcokgg-v067)
 
 ---
 
@@ -360,7 +366,7 @@ flowchart LR
 
 </details>
 
-[↑ Top](#cekcokgg-v065)
+[↑ Top](#cekcokgg-v067)
 
 ---
 

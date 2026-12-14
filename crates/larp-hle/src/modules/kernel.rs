@@ -49,6 +49,9 @@ fn wide(text: *const u16) -> String {
 /// A title image's path is its original file, not our cache copy;
 /// `NULL` means the title's exe.
 pub extern "system" fn GetModuleFileNameW(module: *mut c_void, out: *mut u16, size: u32) -> u32 {
+    if out.is_null() || size == 0 {
+        return 0;
+    }
     let Some(path) = title_path(module) else {
         return host::get_module_file_name_w(module, out, size);
     };
@@ -61,6 +64,9 @@ pub extern "system" fn GetModuleFileNameW(module: *mut c_void, out: *mut u16, si
 
 /// See [`GetModuleFileNameW`].
 pub extern "system" fn GetModuleFileNameA(module: *mut c_void, out: *mut u8, size: u32) -> u32 {
+    if out.is_null() || size == 0 {
+        return 0;
+    }
     let Some(path) = title_path(module) else {
         return host::get_module_file_name_a(module, out, size);
     };
