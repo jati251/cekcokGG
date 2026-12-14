@@ -1736,12 +1736,17 @@ const AUTO_REBAR_MIN_VRAM_MB: u64 = 10 * 1024;
 /// with a non-OOM driver error so we fall back permanently to standard upload.
 static GPU_UPLOAD_FALLBACK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// User preference for `LARP_GPU_UPLOAD=auto|1|0`.
+/// User preference for `LARP_GPU_UPLOAD=auto|upload-only|1|0`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GpuUploadMode {
     /// Use ReBAR (`D3D12_HEAP_TYPE_GPU_UPLOAD`) when supported, else UMA L0 on
     /// UMA adapters, else standard `D3D12_HEAP_TYPE_UPLOAD`.
     Auto,
+    /// Scoped ReBAR / UMA L0 for `Pool::Upload` staging buffers ONLY.
+    /// Strictly keeps `Pool::FedHeap` on `Standard` `D3D12_HEAP_TYPE_UPLOAD`
+    /// to avoid the dynamic FedHeap WC/PCIe ordering shadow/foliage flicker
+    /// documented in `docs/THINGS_THAT_DONT_WORK.md`.
+    UploadOnly,
     /// Prefer ReBAR / UMA L0 when the adapter reports support; gracefully falls
     /// back to standard upload if unsupported.
     ForceOn,
@@ -1776,15 +1781,18 @@ impl UploadHeapKind {
 /// path so tiny per-draw bind buffers continue using the placed upload suballocator.
 const FAST_UPLOAD_MIN_BYTES: u64 = 256 << 10;
 
-/// Parses `LARP_GPU_UPLOAD` (`0` default opt-in | `auto` | `1` | `rebar`).
+/// Parses `LARP_GPU_UPLOAD` (`0` default opt-in | `upload-only` | `auto` | `1` | `rebar`).
 /// Kept opt-in by default because hijacking `Host::upload_buffer` for transient
 /// `Pool::Upload`/`Pool::FedHeap` buffers bypasses `heaps.rs` (`heaps::second()`)
 /// placed slabs, consumes dedicated VRAM, and can cause world shadow/foliage
-/// flicker (`docs/THINGS_THAT_DONT_WORK.md`). Persistent ReBAR rings continue
-/// using `Host::card_mapped_buffer` automatically regardless of this flag.
+/// flicker (`docs/THINGS_THAT_DONT_WORK.md`). Use `LARP_GPU_UPLOAD=upload-only`
+/// to A/B test ReBAR strictly on `Pool::Upload` staging buffers while keeping
+/// `Pool::FedHeap` on standard upload. Persistent ReBAR rings continue using
+/// `Host::card_mapped_buffer` automatically regardless of this flag.
 pub(crate) fn parse_gpu_upload_mode(val: Option<&str>) -> GpuUploadMode {
     match val.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
         Some("auto") => GpuUploadMode::Auto,
+        Some("upload-only" | "upload_only" | "staging" | "safe") => GpuUploadMode::UploadOnly,
         Some("1" | "on" | "true" | "yes" | "rebar" | "enabled") => GpuUploadMode::ForceOn,
         _ => GpuUploadMode::ForceOff,
     }
@@ -1824,7 +1832,7 @@ pub(crate) fn resolve_upload_heap_for_vram(
                 UploadHeapKind::Standard
             }
         }
-        GpuUploadMode::Auto => {
+        GpuUploadMode::Auto | GpuUploadMode::UploadOnly => {
             if gpu_upload_supported && (uma || dedicated_mb >= AUTO_REBAR_MIN_VRAM_MB) {
                 UploadHeapKind::GpuUpload
             } else if uma {
@@ -1851,10 +1859,37 @@ pub(crate) fn resolve_upload_heap(
 /// Whether an upload allocation of `(pool, size)` should use the direct ReBAR /
 /// UMA L0 fast path rather than the placed standard upload heap.
 pub(crate) fn should_use_fast_upload(kind: UploadHeapKind, pool: Pool, size: u64) -> bool {
-    if kind == UploadHeapKind::Standard || size == 0 {
+    should_use_fast_upload_for_mode(GpuUploadMode::Auto, kind, pool, size)
+}
+
+/// Mode-aware variant of [`should_use_fast_upload`]: under
+/// [`GpuUploadMode::UploadOnly`], strictly limits fast upload to `Pool::Upload`
+/// staging buffers and keeps `Pool::FedHeap` on standard upload.
+pub(crate) fn should_use_fast_upload_for_mode(
+    mode: GpuUploadMode,
+    kind: UploadHeapKind,
+    pool: Pool,
+    size: u64,
+) -> bool {
+    if kind == UploadHeapKind::Standard || size == 0 || size < FAST_UPLOAD_MIN_BYTES {
         return false;
     }
-    matches!(pool, Pool::Upload | Pool::FedHeap) && size >= FAST_UPLOAD_MIN_BYTES
+    match mode {
+        GpuUploadMode::ForceOff => false,
+        GpuUploadMode::UploadOnly => matches!(pool, Pool::Upload),
+        GpuUploadMode::Auto | GpuUploadMode::ForceOn => matches!(pool, Pool::Upload | Pool::FedHeap),
+    }
+}
+
+/// Flushes CPU write-combining buffers (`sfence` on x86-64) so ReBAR /
+/// `GPU_UPLOAD` writes are globally visible before GPU submission.
+#[inline]
+pub(crate) fn flush_write_combine() {
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: `_mm_sfence` is a standard SSE2 instruction guaranteed on x86-64.
+    unsafe {
+        std::arch::x86_64::_mm_sfence();
+    }
 }
 
 /// Returns `(D3D12_HEAP_PROPERTIES, initial_state)` for `kind`.
@@ -14777,9 +14812,10 @@ impl Host {
         MADE[0].fetch_add(1, Ordering::Relaxed);
         MADE[1].fetch_add(size, Ordering::Relaxed);
         let fast_kind = upload_heap_kind();
-        if should_use_fast_upload(fast_kind, pool, size)
+        if should_use_fast_upload_for_mode(gpu_upload_mode(), fast_kind, pool, size)
             && let Some(fast) = self.try_fast_upload_buffer(pool, size, fast_kind)
         {
+            flush_write_combine();
             return Some(fast);
         }
         // A piece of a heap of ours (`crate::heaps`): the CPU fills what it
@@ -18153,6 +18189,31 @@ mod gpu_upload_tests {
         assert!(should_use_fast_upload(UploadHeapKind::UmaL0 { write_back: true }, Pool::FedHeap, 16 << 20));
         // Small bind buffers stay on the placed upload suballocator.
         assert!(!should_use_fast_upload(UploadHeapKind::GpuUpload, Pool::Bind, 16 << 20));
+
+        // Scoped `LARP_GPU_UPLOAD=upload-only` allows Pool::Upload but strictly rejects Pool::FedHeap.
+        for raw in ["upload-only", "upload_only", "staging", "safe"] {
+            assert_eq!(parse_gpu_upload_mode(Some(raw)), GpuUploadMode::UploadOnly);
+        }
+        assert!(should_use_fast_upload_for_mode(
+            GpuUploadMode::UploadOnly,
+            UploadHeapKind::GpuUpload,
+            Pool::Upload,
+            FAST_UPLOAD_MIN_BYTES,
+        ));
+        assert!(!should_use_fast_upload_for_mode(
+            GpuUploadMode::UploadOnly,
+            UploadHeapKind::GpuUpload,
+            Pool::FedHeap,
+            16 << 20,
+        ));
+        assert_eq!(
+            resolve_upload_heap_for_vram(GpuUploadMode::UploadOnly, true, false, false, 8 * 1024),
+            UploadHeapKind::Standard,
+        );
+        assert_eq!(
+            resolve_upload_heap_for_vram(GpuUploadMode::UploadOnly, true, false, false, 12 * 1024),
+            UploadHeapKind::GpuUpload,
+        );
 
         let (rebar_props, rebar_state) = upload_heap_props(UploadHeapKind::GpuUpload);
         assert_eq!(rebar_props.Type, D3D12_HEAP_TYPE_GPU_UPLOAD);

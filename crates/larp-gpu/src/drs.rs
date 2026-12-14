@@ -137,6 +137,11 @@ impl FrametimeWindow {
         }
     }
 
+    fn clear(&mut self) {
+        self.cursor = 0;
+        self.len = 0;
+    }
+
     /// Returns the 99th-percentile frametime (ms) across the collected window,
     /// or `None` until at least [`P99_MIN_SAMPLES`] frames have been recorded.
     fn p99_ms(&self) -> Option<f32> {
@@ -176,6 +181,10 @@ pub const ULTRA_LIGHT_DEFAULT_TARGET_FPS: u32 = 15;
 /// Minimum wall-clock seconds between consecutive scale resets so the title's
 /// `frame_reset_request` never oscillates or causes noticeable hitches.
 const COOLDOWN_SECS: f32 = 5.0;
+
+/// Number of frames ignored after a DRS tier change so upscaler / render-target
+/// reallocation hitches never poison `ema_ms` or the 128-frame `p99` window.
+const TRANSITION_SETTLE_FRAMES: u8 = 8;
 
 /// Sustained seconds below `target * 0.90` before stepping down one tier.
 const STEP_DOWN_HOLD_SECS: f32 = 3.0;
@@ -359,6 +368,7 @@ struct Controller {
     low_hold_secs: f32,
     severe_hold_secs: f32,
     high_hold_secs: f32,
+    settle_frames: u8,
     initialized: bool,
 }
 
@@ -391,8 +401,22 @@ impl Controller {
             low_hold_secs: 0.0,
             severe_hold_secs: 0.0,
             high_hold_secs: 0.0,
+            settle_frames: 0,
             initialized: false,
         }
+    }
+
+    /// Clears frametime history and ignores the next [`TRANSITION_SETTLE_FRAMES`]
+    /// frames after a tier shift so swapchain/upscaler reset spikes cannot trigger
+    /// a cascading second downshift.
+    fn reset_after_transition(&mut self) {
+        self.window.clear();
+        self.ema_ms = self.target_ms;
+        self.last_p99_ms = self.target_ms;
+        self.low_hold_secs = 0.0;
+        self.severe_hold_secs = 0.0;
+        self.high_hold_secs = 0.0;
+        self.settle_frames = TRANSITION_SETTLE_FRAMES;
     }
 
     #[cfg(test)]
@@ -427,10 +451,16 @@ impl Controller {
                 let t = nearest_tier(self.tiers, r);
                 self.tier = t;
                 self.max_tier = t;
-                self.low_hold_secs = 0.0;
-                self.severe_hold_secs = 0.0;
-                self.high_hold_secs = 0.0;
+                self.reset_after_transition();
             }
+        }
+        self.elapsed_secs += dt_secs;
+        if self.cooldown_secs > 0.0 {
+            self.cooldown_secs = (self.cooldown_secs - dt_secs).max(0.0);
+        }
+        if self.settle_frames > 0 {
+            self.settle_frames -= 1;
+            return None;
         }
         let dt_ms = dt_secs * 1000.0;
         // ~60-frame EMA smoothing (alpha = 1/32) + 128-frame rolling p99 (1% low).
@@ -439,11 +469,6 @@ impl Controller {
         let p99_ms = self.window.p99_ms().unwrap_or(self.ema_ms);
         self.last_p99_ms = p99_ms;
         let effective_ms = self.ema_ms.max(p99_ms * P99_PRESSURE_WEIGHT);
-
-        self.elapsed_secs += dt_secs;
-        if self.cooldown_secs > 0.0 {
-            self.cooldown_secs = (self.cooldown_secs - dt_secs).max(0.0);
-        }
 
         // Hysteresis thresholds:
         // - Severe overrun (Overdrive): EMA > 1.45x target_ms for 1.0s -> fast downshift
@@ -482,9 +507,8 @@ impl Controller {
             self.high_hold_secs = 0.0;
             if self.severe_hold_secs >= SEVERE_HOLD_SECS {
                 self.tier -= 1;
-                self.severe_hold_secs = 0.0;
-                self.low_hold_secs = 0.0;
                 self.cooldown_secs = self.policy.cooldown_secs;
+                self.reset_after_transition();
                 return Some(self.tiers[self.tier].max(self.policy.scale_floor));
             }
         } else if effective_ms > slow_ms && self.tier > 0 {
@@ -493,8 +517,8 @@ impl Controller {
             self.high_hold_secs = 0.0;
             if self.low_hold_secs >= self.policy.step_down_hold_secs {
                 self.tier -= 1;
-                self.low_hold_secs = 0.0;
                 self.cooldown_secs = self.policy.cooldown_secs;
+                self.reset_after_transition();
                 return Some(self.tiers[self.tier].max(self.policy.scale_floor));
             }
         } else if effective_ms < fast_ms && self.tier < self.max_tier && !vram_under_pressure {
@@ -503,8 +527,8 @@ impl Controller {
             self.severe_hold_secs = 0.0;
             if self.high_hold_secs >= self.policy.step_up_hold_secs {
                 self.tier += 1;
-                self.high_hold_secs = 0.0;
                 self.cooldown_secs = self.policy.cooldown_secs;
+                self.reset_after_transition();
                 return Some(self.tiers[self.tier].max(self.policy.scale_floor));
             }
         } else {
@@ -829,5 +853,40 @@ mod tests {
         assert!((s.scale - 0.58).abs() < 0.02);
         assert_eq!(s.gear, HyperGear::Relief);
         assert_eq!(current_gear(), HyperGear::Relief);
+    }
+
+    #[test]
+    fn hyper_drs_ignores_post_transition_reset_spikes() {
+        use super::TIERS;
+
+        let mut c = Controller::new(60); // target = 16.67 ms
+        // Warmup 10s at steady 16 ms on Quality (0.67).
+        for _ in 0..640 {
+            assert_eq!(c.step_with_context(0.016, Some(0.67), false), None);
+        }
+        // Sustain slow frames (~22 ms) until it steps down once to Balanced (0.58).
+        let mut stepped = None;
+        for _ in 0..200 {
+            if let Some(s) = c.step_with_context(0.022, Some(0.67), false) {
+                stepped = Some(s);
+                break;
+            }
+        }
+        assert_eq!(stepped, Some(TIERS[1]));
+
+        // Simulate 4 heavy 200 ms upscaler/RT reset spikes right after the transition.
+        for _ in 0..4 {
+            assert_eq!(c.step_with_context(0.200, Some(0.58), false), None);
+        }
+        // Now gameplay runs smoothly at 16 ms on Balanced (0.58) for 10 seconds:
+        // must NOT cascade into Performance (0.50) due to poisoned p99/EMA.
+        for _ in 0..600 {
+            let decision = c.step_with_context(0.016, Some(0.58), false);
+            assert_ne!(
+                decision,
+                Some(TIERS[0]),
+                "post-transition reset spikes must not poison p99 and cause a cascading downshift"
+            );
+        }
     }
 }

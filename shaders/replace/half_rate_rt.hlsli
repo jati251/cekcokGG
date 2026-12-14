@@ -29,9 +29,17 @@
 // Raised from 8u -> 16u to stop foliage leaf-edge alpha-test shadow crawling.
 #define LARP_RT_SHADOW_CAP 16u
 #define LARP_RT_SHADOW_TMAX(orig) min((orig), 384.0f)
-// Tightened from 25 cm (0.0625) / 0.992 -> 5 cm (0.0025) / 0.9985 so lane
-// borrowing only triggers on tightly co-planar flat surfaces (eliminating
-// temporal shadow boiling on asphalt, EV chargers, and character edges).
+// Tightened from 25 cm (0.0625) / 0.992 -> 5 cm (0.0025) / 0.9985, plus:
+// 1. Near-field `rq_tmin` floor (`LARP_HR_SHADOW_MIN_TMIN`, default 0.02):
+//    RAGE 9's shadow `rq_tmin` is depth-scaled bias, so very small `rq_tmin`
+//    corresponds to close-up player/foreground contact shadows — keep them 100% full-rate.
+// 2. Partner `rq_tmin` parity (<= 15% delta): rejects depth discontinuities,
+//    object silhouettes, and foliage leaf-edge boundaries.
+// 3. Ray-axis co-planarity (`abs(dot(hrDOrg, rq_direction)) < 0.015f`):
+//    rejects grazing step edges (character terminators, trash bins, EV chargers).
+#ifndef LARP_HR_SHADOW_MIN_TMIN
+#define LARP_HR_SHADOW_MIN_TMIN 0.02f
+#endif
 #define LARP_HR_SHADOW_BEGIN(valid_expr) \
     uint hrLane = WaveGetLaneIndex(); \
     uint hrPartner = hrLane ^ 1u; \
@@ -41,9 +49,14 @@
     bool hrValid = (valid_expr); \
     float3 hrPOrg = WaveReadLaneAt(rq_origin, hrSafePartner); \
     float3 hrPDir = WaveReadLaneAt(rq_direction, hrSafePartner); \
+    float hrPTMin = WaveReadLaneAt(rq_tmin, hrSafePartner); \
     bool hrPValid = WaveReadLaneAt(hrValid, hrSafePartner); \
     float3 hrDOrg = rq_origin - hrPOrg; \
+    bool hrNearFullRate = (rq_tmin < LARP_HR_SHADOW_MIN_TMIN); \
+    bool hrTMinMatch = abs(rq_tmin - hrPTMin) <= max(rq_tmin * 0.15f, 0.002f); \
+    bool hrCoplanar = abs(dot(hrDOrg, rq_direction)) < 0.015f; \
     bool hrSkip = ((hrLane & 1u) != 0u) && hrPartnerActive && hrPValid && hrValid \
+        && !hrNearFullRate && hrTMinMatch && hrCoplanar \
         && (dot(hrDOrg, hrDOrg) < 0.0025f) && (dot(rq_direction, hrPDir) > 0.9985f); \
     if (hrValid && !hrSkip)
 #define LARP_HR_SHADOW_END() \

@@ -29,6 +29,10 @@ const RAM_TRIM_PRESSURE_AVAIL_BYTES: u64 = 2 << 30;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RamTrimMode {
     Off,
+    /// Evicts only cold file-backed driver/shader cache mappings via
+    /// `VirtualUnlock` (`NVIDIA\DXCache`, `AMD\DxCache`, `Intel\ShaderCache`,
+    /// `D3DSCache`) without touching active game `MEM_PRIVATE` RAM.
+    Targeted,
     Auto,
     Force,
 }
@@ -36,6 +40,8 @@ enum RamTrimMode {
 /// Pure parser for `LARP_RAM_TRIM`.
 /// - Default ON (`Auto`) in `ultra-light` and `pascal-4gb`, OFF elsewhere.
 /// - Opt-out via `0`, `off`, `false`, or `no` (case-insensitive).
+/// - `targeted` / `safe` / `cache` trims only cold mapped driver/shader cache
+///   views across NVIDIA/AMD/Intel without invoking `SetProcessWorkingSetSizeEx`.
 /// - `force` trims on cadence regardless of the 5.5 GiB threshold.
 /// - `1`, `on`, `true`, `yes`, or `auto` enables threshold-gated trimming.
 /// - Empty or unrecognized values fall back cleanly to the profile default.
@@ -50,6 +56,7 @@ fn parse_ram_trim(env_val: Option<&str>, default_on: bool) -> RamTrimMode {
     };
     match raw.trim().to_ascii_lowercase().as_str() {
         "0" | "off" | "false" | "no" => RamTrimMode::Off,
+        "targeted" | "safe" | "cache" => RamTrimMode::Targeted,
         "force" => RamTrimMode::Force,
         "1" | "on" | "true" | "yes" | "auto" => RamTrimMode::Auto,
         _ => default,
@@ -108,7 +115,7 @@ fn should_trim_working_set_with_pressure(
         return false;
     }
     match mode {
-        RamTrimMode::Off => false,
+        RamTrimMode::Off | RamTrimMode::Targeted => false,
         RamTrimMode::Force => true,
         RamTrimMode::Auto => {
             if working_set_bytes < RAM_TRIM_THRESHOLD_BYTES {
@@ -167,6 +174,20 @@ fn next_delay_secs(look: u32, every: u64, continuous: bool, avail_phys: Option<u
 /// system gives it (`\Device\HarddiskVolumeN\...\NVIDIA\DXCache\x.nvph`).
 fn is_driver_cache(path: &str) -> bool {
     path.to_ascii_lowercase().contains("\\nvidia\\dxcache\\")
+}
+
+/// Broader cold-cache matcher used by `LARP_RAM_TRIM=targeted`: covers NVIDIA,
+/// AMD, Intel, and Windows `D3DSCache` file-backed mappings while strictly
+/// excluding active game `MEM_PRIVATE` heaps and `.rpf` asset archives.
+fn is_cold_cache_mapping(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.contains("\\nvidia\\dxcache\\")
+        || lower.contains("\\nvidia\\glcache\\")
+        || lower.contains("\\amd\\dxcache\\")
+        || lower.contains("\\amd\\dx9cache\\")
+        || lower.contains("\\amd\\glcache\\")
+        || lower.contains("\\intel\\shadercache\\")
+        || lower.contains("\\d3dscache\\")
 }
 
 /// Called from periodic host maintenance. Scans and trims on its own worker.
@@ -323,6 +344,29 @@ fn maybe_trim_working_set(mode: RamTrimMode, look: u32, last_trim: &mut Option<I
     if mode == RamTrimMode::Off || look < RAM_TRIM_MIN_LOOK {
         return;
     }
+    if mode == RamTrimMode::Targeted {
+        let elapsed_secs = last_trim.map(|t| t.elapsed().as_secs());
+        if elapsed_secs.is_some_and(|e| e < RAM_TRIM_CADENCE_SECS) {
+            return;
+        }
+        let t0 = Instant::now();
+        let views = find_matching(is_cold_cache_mapping);
+        let mapped: u64 = views.iter().map(|v| v.len as u64).sum();
+        let mut skipped = 0u64;
+        for view in &views {
+            skipped += take_out(view);
+        }
+        *last_trim = Some(Instant::now());
+        tracing::info!(
+            look,
+            views = views.len(),
+            mapped_mb = mapped >> 20,
+            skipped,
+            elapsed_ms = t0.elapsed().as_millis(),
+            "ram trim (LARP_RAM_TRIM=targeted): trimmed cold driver/shader cache views without evicting active game RAM",
+        );
+        return;
+    }
     let elapsed_secs = last_trim.map(|t| t.elapsed().as_secs());
     let before = match process_working_set_bytes() {
         Some(bytes) => bytes,
@@ -434,6 +478,12 @@ fn skip_allocation(alloc_base: usize, from: usize) -> usize {
 
 /// The views of the driver's shader cache in the process.
 fn find() -> Vec<CacheView> {
+    find_matching(is_driver_cache)
+}
+
+/// Scans `MEM_MAPPED` views in the process and returns those whose mapped path
+/// satisfies `predicate` (minimum 4 MiB view length).
+fn find_matching(predicate: fn(&str) -> bool) -> Vec<CacheView> {
     use windows_sys::Win32::System::Memory::MEM_MAPPED;
     const MIN_CACHE_REGION: usize = 4 << 20;
     let mut views = Vec::new();
@@ -451,7 +501,7 @@ fn find() -> Vec<CacheView> {
             if alloc == base {
                 let len = view_len(base);
                 if len >= MIN_CACHE_REGION
-                    && let Some(path) = mapped_path(base).filter(|p| is_driver_cache(p))
+                    && let Some(path) = mapped_path(base).filter(|p| predicate(p))
                 {
                     views.push(CacheView { base, len, path });
                 }
@@ -615,6 +665,17 @@ mod tests {
             assert_eq!(parse_ram_trim(Some(on), false), RamTrimMode::Auto, "opt-in {on:?}");
             assert_eq!(parse_ram_trim(Some(on), true), RamTrimMode::Auto, "opt-in {on:?}");
         }
+
+        // Targeted mode trims only cold mapped driver/shader caches and never calls SetProcessWorkingSetSizeEx.
+        for targeted in ["targeted", "TARGETED", "safe", "cache"] {
+            assert_eq!(parse_ram_trim(Some(targeted), false), RamTrimMode::Targeted);
+            assert_eq!(parse_ram_trim(Some(targeted), true), RamTrimMode::Targeted);
+        }
+        assert!(!should_trim_working_set(RamTrimMode::Targeted, 5, None, RAM_TRIM_THRESHOLD_BYTES + (1 << 30)));
+        assert!(is_cold_cache_mapping(r"\Device\HarddiskVolume3\Users\x\AppData\Local\AMD\DxCache\shader.bin"));
+        assert!(is_cold_cache_mapping(r"\Device\HarddiskVolume3\Users\x\AppData\Local\Intel\ShaderCache\a.bin"));
+        assert!(is_cold_cache_mapping(r"\Device\HarddiskVolume3\Users\x\AppData\Local\D3DSCache\31ef\a.dxcache-shm"));
+        assert!(!is_cold_cache_mapping(r"\Device\HarddiskVolume3\Games\GTA6\x64a.rpf"));
 
         // Force mode trims regardless of working-set threshold.
         assert_eq!(parse_ram_trim(Some("force"), false), RamTrimMode::Force);
