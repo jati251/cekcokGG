@@ -2,7 +2,7 @@
 
 ![cekcokGG Banner](assets/banner.png)
 
-# cekcokGG `v0.6.9`
+# cekcokGG `v0.6.10`
 
 <p>
   <a href="README.md"><img src="https://img.shields.io/badge/EN-334155?style=for-the-badge" alt="EN" /></a>
@@ -11,7 +11,7 @@
 
 **Compatibility layer Xbox Series untuk Windows x64** (fork dari **VODKA** / `larp`) yang berfokus pada frame rate mulus, penggunaan RAM/VRAM lebih hemat, dukungan NVIDIA RTX, AMD Radeon, handheld Intel Arc UMA, dukungan eksperimental Linux (Proton/Wine), serta lokalisasi bawaan **Bahasa Indonesia (`id-ID`)**.
 
-[![Versi](https://img.shields.io/badge/versi-v0.6.9-6366f1?style=flat-square)](CHANGELOG.md)
+[![Versi](https://img.shields.io/badge/versi-v0.6.10-6366f1?style=flat-square)](CHANGELOG.md)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20Linux%20(Proton%2FWine)-0ea5e9?style=flat-square)](#spesifikasi-minimum)
 [![GPU](https://img.shields.io/badge/GPU-NVIDIA%20%7C%20AMD%20Radeon%20%7C%20Intel%20Arc-10b981?style=flat-square)](#spesifikasi-minimum)
 [![Lokalisasi](https://img.shields.io/badge/id--ID-650%2C331%20entri-f59e0b?style=flat-square)](CHANGELOG.md)
@@ -56,14 +56,23 @@
    - **Bahasa:** `English` atau `Bahasa Indonesia (Mod)` *(sudah tertanam langsung di `cekcokgg.exe` — berjalan offline tanpa perlu file JSON tambahan)*.
    - *(Disarankan sebelum main pertama kali)* Klik **Prepare Shaders** untuk mengurangi stutter saat bermain.
 
-[↑ Atas](#cekcokgg-v069)
+[↑ Atas](#cekcokgg-v0610)
 
 ---
 
-## Yang Baru di v0.6.9
+## Yang Baru di v0.6.10
+
+- **Preset GPU Sweet-Spot Default ON (`LARP_SWEET_SPOT`, opt-out via `LARP_SWEET_SPOT=0`):** Mengaktifkan *tuning* GPU *visual-safe* ala Digital Foundry secara bawaan di `Xbox S` / `Xbox X` — Tier-2 VelocityVRS (`VRS+` / `foveated`), *half-rate volumetric local-light compute* (`LARP_COMPUTE_THROTTLE=half`), *velocity-gated* `Smart` interleaved phases (`LARP_INTERLEAVED_PHASES=smart`), *scoped D3D12 barriers* (`VODKA_SCOPED_BARRIERS=1`), ReBAR `upload-only` untuk GPU VRAM ≥ 10 GB (`LARP_GPU_UPLOAD=upload-only`), serta 11 *micro-cuts* RAGE 9 tanpa menyentuh RTGI, `ssro_sample_count = 4`, `draw_scale = 100%`, crowd/traffic, maupun resolusi tekstur penuh.
+- **Porting VODKA v0.7.2–v0.7.3 Promoted Bindings & Hot Path Zero-Alloc:** Memporting Promoted Bindings, `CardConstPool`, cache VSH5, hotfix sun-tile RTX 40, `fast-bcpack`, detile pool, thin scheduling, `mips` `RwLock`, serta menghilangkan alokasi heap per-panggilan di `thin::barrier_groups` / `submitted`, `draw::Root::Constants`, `barriers::bracket`, dan `host::object_send`.
+- **Mode Recovery Opt-In yang Diperkuat & Upgrade Telemetri F9:** Menambahkan `LARP_RAM_TRIM=targeted` (eviksi cache driver/shader dingin tanpa *page-fault storm* RAM aktif), guard near-field/disocclusion di `half_rate_rt.hlsli`, *anti-cascade transition settling* di `drs.rs`, `LARP_DYNAMIC_CULL` dengan cooldown 10s & clamp `0..=4`, indikator `Bound` (`GPU-bound` / `CPU-bound`) di F9 Full HUD, serta memperbaiki bug F9 `Main thread 0%` (offset `UniqueProcessId` `0x50`).
+
+<details>
+<summary>Sorotan Versi Sebelumnya (v0.6.9)</summary>
 
 - **Kompilasi Pipeline Lebih Cepat & Sharded Packfiles:** Menambahkan 16 packfile blob pipeline append-only (`pack-00.bin`..`pack-0f.bin`), pre-translasi shader unik 2-fase paralel di seluruh core CPU, penjadwalan compute Longest-Processing-Time (LPT), serta fast-path `RwLock`/lock-free pada warm manifest.
 - **Optimasi Menyeluruh CPU, GPU & RAM/VRAM:** Menghapus dead copy root-arg graphics, sharding `SETTERS` 64-arah dengan probe SwissTable SSE2, pemangkasan idle upload/DirectStorage/scratch, parking thread XMA/rumble saat idle, batching `VirtualProtect` per halaman 4 KiB di PE loader, jeda timer/DOM/IPC WebView2 saat minimized, serta optimasi DXIL `RayQuery` & `trace_shadow_rays.hlsli`.
+
+</details>
 
 <details>
 <summary>Sorotan Versi Sebelumnya (v0.6.8)</summary>
@@ -99,7 +108,7 @@
 
 </details>
 
-Lihat [`CHANGELOG.md`](CHANGELOG.md) untuk riwayat versi lengkap. &nbsp;|&nbsp; [↑ Atas](#cekcokgg-v069)
+Lihat [`CHANGELOG.md`](CHANGELOG.md) untuk riwayat versi lengkap. &nbsp;|&nbsp; [↑ Atas](#cekcokgg-v0610)
 
 ---
 
@@ -118,7 +127,7 @@ Mode CLI khusus **`--console handheld`** (Intel Arc / handheld UMA) dan **`--con
 > [!NOTE]
 > Jebakan visual/FPS yang sudah diketahui (`LARP_RAM_TRIM`, `LARP_RTGI_ONLY`, Foveated `VRS+` di desktop, dll.) didokumentasikan di [`docs/THINGS_THAT_DONT_WORK.md`](docs/THINGS_THAT_DONT_WORK.md).
 
-[↑ Atas](#cekcokgg-v069)
+[↑ Atas](#cekcokgg-v0610)
 
 ---
 
@@ -134,7 +143,7 @@ Mode CLI khusus **`--console handheld`** (Intel Arc / handheld UMA) dan **`--con
 - **Runtime:** Direct3D 12 Agility SDK `1.620.2`, SDL3, dan DLL upscaler GPU Anda — diunduh otomatis sebelum bermain oleh `cekcokgg-launcher.exe`, `cekcokgg.exe`, atau `scripts\get-runtimes.ps1`.
 - **Memori:** Disarankan 16 GB RAM (Windows pagefile aktif — tab **Setup** di Launcher akan memeriksanya untuk Anda).
 
-[↑ Atas](#cekcokgg-v069)
+[↑ Atas](#cekcokgg-v0610)
 
 ---
 
@@ -184,7 +193,7 @@ Linux x86-64 berjalan secara eksperimental via **Proton (umu-launcher)** atau **
 - **Impor Save LarpCity:** Tersedia di tab **Setup** pada Launcher.
 - **Mod:** Letakkan mod `.dll` / `.asi` tepercaya di dalam folder `mods\` di samping `cekcokgg.exe` (atau atur `LARP_MODS_DIR`; nonaktifkan semua mod dengan `LARP_NO_MODS=1`).
 
-[↑ Atas](#cekcokgg-v069)
+[↑ Atas](#cekcokgg-v0610)
 
 ---
 
@@ -203,7 +212,7 @@ Mendukung raw mouse aiming 1:1 native, kontrol mengemudi/perahu/pesawat yang kon
 | **`[` / `]`** | Ubah `AimSensitivity` secara langsung |
 | **`Alt+Enter`** | Toggle Borderless Fullscreen / Windowed |
 
-[↑ Atas](#cekcokgg-v069)
+[↑ Atas](#cekcokgg-v0610)
 
 ---
 
@@ -254,7 +263,7 @@ Periksa `%LOCALAPPDATA%\cekcokgg\data\<TITLE_ID>\crashes.log` serta laci **Conso
 
 </details>
 
-[↑ Atas](#cekcokgg-v069)
+[↑ Atas](#cekcokgg-v0610)
 
 ---
 
@@ -310,7 +319,7 @@ Untuk cross-build CLI Windows di Linux, lihat [`linux/README.md`](linux/README.m
 
 </details>
 
-[↑ Atas](#cekcokgg-v069)
+[↑ Atas](#cekcokgg-v0610)
 
 ---
 
@@ -349,7 +358,7 @@ Untuk cross-build CLI Windows di Linux, lihat [`linux/README.md`](linux/README.m
 
 </details>
 
-[↑ Atas](#cekcokgg-v069)
+[↑ Atas](#cekcokgg-v0610)
 
 ---
 
@@ -382,7 +391,7 @@ flowchart LR
 
 </details>
 
-[↑ Atas](#cekcokgg-v069)
+[↑ Atas](#cekcokgg-v0610)
 
 ---
 

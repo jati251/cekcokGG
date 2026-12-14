@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.10 — Default-ON Sweet-Spot GPU Preset, Promoted Bindings (VODKA v0.7.2–v0.7.3), Zero-Alloc Hot Paths & F9 Bottleneck Telemetry
+
+### Sweet-Spot GPU Preset (Default ON, Opt-Out via `LARP_SWEET_SPOT=0`)
+- **Unified Visual-Safe GPU Stack (`crates/larp-gpu/src/console.rs`, `vrs.rs`, `compute_throttle.rs`, `barriers.rs`, `host.rs`, `apps/larp/src/hooks.rs`):** Activated by default on `Xbox S` / `Xbox X` (`LARP_SWEET_SPOT=0` restores raw stock defaults): enables Tier-2 VelocityVRS (`VRS+` / `foveated`), half-rate volumetric local-light compute throttling, velocity-gated `Smart` interleaved off-screen phases, scoped D3D12 barriers (`VODKA_SCOPED_BARRIERS=1`), and `upload-only` ReBAR on `>= 10 GiB` VRAM GPUs.
+- **Digital Foundry-Style RAGE 9 Micro-Cuts (`crates/larp-hle/src/settings.rs`):** Added `SWEET_SPOT_SOFT_DEFAULTS` (`volumetrics_raymarch_resolution_unclamped=off`, `volumetrics_quality=low`, `volumetrics_raymarch_quality=low`, `tree_tessellation_enabled=off`, `shadow_particle_shadows=off`, `rt_lod_light_shadows=off`, `water_reflection_res=512x256`, `lens_flares_screen_res_div_exponent=2`, `map_msaa=off`, `sharpen_enabled=off`) while preserving RTGI, `ssro_sample_count=4`, `rt_dynamic_shadows=on`, `draw_scale=100%`, crowd/traffic density, and full textures.
+
+### VODKA v0.7.2–v0.7.3 Port & Zero-Allocation Hot Paths
+- **Promoted Bindings & Core Engine (`crates/larp-gpu/`, `crates/larp-shader/`, `crates/larp-formats/`, `crates/larp-hle/`):** Ported VODKA v0.7.2–v0.7.3 Promoted Bindings, `CardConstPool`, VSH5 cache, RTX 40 sun-tile hotfix, `fast-bcpack`, GPU detile scratch pool, thin scheduling, `mips` `RwLock`, heap-release, SMT audio, scoped barriers, DXIL validator COM fix, 1s over-budget spare trim, and DirectStorage burst workers; restored live `sampler_bias_epoch` invalidation and wired `poolheap` reset cleanup + `heapfeed::cut` into `host::submit`.
+- **Zero-Alloc Per-Draw / Per-Barrier / Per-Submit Hot Paths (`crates/larp-gpu/src/list/thin.rs`, `draw.rs`, `barriers.rs`, `host.rs`):** Eliminated 4 heap `Vec` allocations per deferred `BarrierX` call and 2 heap allocs + idle QPC syscall in `thin::submitted()`, inlined `Root::Constants` with `SmallVec<[u32; 8]>`, moved `barriers::bracket()` / `bracket_copy_dest()` to `SmallVec<[Texture; 4]>`, and replaced `BTreeSet` + `Vec` in `host::object_send()` with stack-backed `SmallVec`s.
+
+### Hardened Opt-In Recovery Modes & F9 Telemetry
+- **Tier 1 & Tier 2 Recovery Modes (`drivercache.rs`, `host.rs`, `drs.rs`, `half_rate_rt.hlsli`, `settings.rs`, `hooks.rs`):** Added `LARP_RAM_TRIM=targeted` (cold NVIDIA/AMD/Intel/D3DSCache `VirtualUnlock` eviction without `SetProcessWorkingSetSizeEx` page-fault storms), `LARP_GPU_UPLOAD=upload-only` + `_mm_sfence()` (ReBAR strictly on `Pool::Upload`, never `Pool::FedHeap`), near-field `rq_tmin` + disocclusion + co-planarity guards in `half_rate_rt.hlsli`, anti-cascade `reset_after_transition()` settling in `drs.rs`, 10s cooldown + valid `0..=4` clamp + `in_world()` gate on `LARP_DYNAMIC_CULL`, and camera velocity gating for `PHASE_REFLECTION_MAP` (`18`) in `Smart` mode.
+- **F9 Performance Overlay (`crates/larp-gpu/src/overlay/perf.rs`):** Added live `Bound` bottleneck readout (`GPU-bound`, `CPU-bound`, `GPU+CPU`, `Balanced`, `Capped / Idle`) and fixed the `Main thread 0%` bug caused by reading x64 `SYSTEM_PROCESS_INFORMATION::UniqueProcessId` at offset `0x68` instead of `0x50`.
+
 ## 0.6.9 — Sharded Pipeline Packfiles, Cold/Warm Compile Acceleration & Full-Stack CPU/GPU/RAM Audit
 
 ### Pipeline Compilation & Caching
