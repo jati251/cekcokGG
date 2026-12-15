@@ -31,7 +31,7 @@ try {
                 Get-ChildItem -LiteralPath $destShaders -File | Where-Object {
                     -not (Test-Path -LiteralPath (Join-Path $builtShaders $_.Name) -PathType Leaf)
                 } | Remove-Item -Force
-                Copy-Item -Path (Join-Path $builtShaders '*') -Destination $destShaders -Force
+                Copy-Item -Path (Join-Path $builtShaders '*') -Destination $destShaders -Recurse -Force
             }
         }
     }
