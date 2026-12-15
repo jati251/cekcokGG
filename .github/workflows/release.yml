@@ -1,0 +1,115 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.4.0)'
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build & Publish Windows x64 Release
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      RUSTUP_TOOLCHAIN: stable
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Setup Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.21.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install launcher dependencies
+        shell: pwsh
+        run: |
+          Set-Location launcher
+          pnpm install --frozen-lockfile
+
+      - name: Fetch encrypted Indonesian language pack
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path lang -Force | Out-Null
+          $url = "${{ secrets.LANG_LPACK_URL }}"
+          if ([string]::IsNullOrWhiteSpace($url)) {
+            $url = "https://lang.cekcok.my.id/cekcokgg-lang/id-ID.lpack"
+          }
+          Invoke-WebRequest -Uri $url -OutFile "lang/id-ID.lpack" -UseBasicParsing
+          if ((Get-Item "lang/id-ID.lpack").Length -lt 1000000) {
+            throw "Downloaded id-ID.lpack is unexpectedly small"
+          }
+
+      - name: Build release package
+        shell: pwsh
+        run: |
+          .\scripts\build-release.ps1 -Lto thin -CodegenUnits 4
+
+      - name: Extract release notes from CHANGELOG.md
+        id: notes
+        shell: pwsh
+        run: |
+          $tag = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "${{ inputs.tag }}" }
+          $ver = $tag.TrimStart('v')
+          $lines = Get-Content -Path CHANGELOG.md
+          $capturing = $false
+          $out = [System.Collections.Generic.List[string]]::new()
+          foreach ($line in $lines) {
+            if ($line -match '^##\s+(.+)$') {
+              if ($capturing) { break }
+              if ($Matches[1] -match [regex]::Escape($ver)) {
+                $capturing = $true
+                continue
+              }
+            } elseif ($capturing) {
+              $out.Add($line)
+            }
+          }
+          if ($out.Count -eq 0) {
+            $out.Add("cekcokGG $tag release.")
+          }
+          Set-Content -Path release-notes.md -Value ($out -join "`n") -Encoding UTF8
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          body_path: release-notes.md
+          files: |
+            dist/cekcokgg-win64.zip
+            dist/SHA256SUMS.txt
+          generate_release_notes: false
+
+      - name: Upload workflow artifacts (manual dispatch)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: cekcokgg-win64
+          path: |
+            dist/cekcokgg-win64.zip
+            dist/SHA256SUMS.txt
