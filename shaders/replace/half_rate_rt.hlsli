@@ -82,8 +82,14 @@
         } \
     }
 #else
-#define LARP_RT_SHADOW_CAP 24u
-#define LARP_RT_SHADOW_TMAX(orig) (orig)
+// Tuned stock RT shadow cap & horizon tmax:
+// - 16u matches `trace_shadow_rays.hlsli` (`SHADOW_RAY_CANDIDATE_CAP = 16u`),
+//   cutting worst-case foliage/fence alpha-test warp divergence by 33% with
+//   zero leaf-edge crawling (issues only appeared below 16u).
+// - 512m horizon tmax trims ultra-far sun-shadow ray traversal where CSM
+//   already covers distant geometry.
+#define LARP_RT_SHADOW_CAP 16u
+#define LARP_RT_SHADOW_TMAX(orig) min((orig), 512.0f)
 #define LARP_HR_SHADOW_BEGIN(valid_expr) if (valid_expr)
 #define LARP_HR_SHADOW_END()
 #endif

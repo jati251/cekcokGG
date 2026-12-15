@@ -3299,21 +3299,21 @@ fn auto_compact_enabled() -> bool {
 }
 
 /// Returns `true` when compacting a static slab BLAS from `current_size` to
-/// `compacted_aligned` saves at least 20% and at least 4 KiB.
+/// `compacted_aligned` saves at least 15% and at least 4 KiB.
 const fn should_auto_compact(current_size: u64, compacted_aligned: u64) -> bool {
     if compacted_aligned == 0 || compacted_aligned >= current_size {
         return false;
     }
     let saved = current_size - compacted_aligned;
-    saved >= 4096 && saved.saturating_mul(5) >= current_size
+    saved >= 4096 && saved.saturating_mul(20) >= current_size.saturating_mul(3)
 }
 
 /// Queue of static rehydrated slab BLAS addresses awaiting background compaction.
 static PENDING_COMPACT: Mutex<std::collections::VecDeque<u64>> = Mutex::new(std::collections::VecDeque::new());
 
 const PENDING_COMPACT_CAP: usize = 8192;
-const AUTO_COMPACT_MAX_PER_CALL: usize = 12;
-const AUTO_COMPACT_MAX_BYTES_PER_CALL: u64 = 8 << 20;
+const AUTO_COMPACT_MAX_PER_CALL: usize = 24;
+const AUTO_COMPACT_MAX_BYTES_PER_CALL: u64 = 16 << 20;
 
 fn queue_auto_compact(dest: u64) {
     let mut q = PENDING_COMPACT.lock().unwrap_or_else(|e| e.into_inner());

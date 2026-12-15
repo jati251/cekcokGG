@@ -644,22 +644,48 @@ const XBOX_S_SOFT_DEFAULTS: &[(&str, &str)] = &[("motion_blur", "off")];
 /// (keeps all PC engine/GPU/DXIL/Zero-GS/RT layer optimizations).
 const XBOX_X_SOFT_DEFAULTS: &[(&str, &str)] = &[("motion_blur", "off")];
 
-/// Digital Foundry-style visual-safe GPU micro-cuts activated only when
-/// `LARP_SWEET_SPOT=1` is set on `Xbox S` / `Xbox X`. Keeps RTGI,
-/// `ssro_sample_count`, `rt_dynamic_shadows`, `draw_scale`, crowd/traffic
-/// density, and full texture quality 100% untouched.
+/// Digital Foundry-style visual-safe GPU micro-cuts activated by default under
+/// `LARP_SWEET_SPOT` (opt-out via `LARP_SWEET_SPOT=0`) on `Xbox S` / `Xbox X`.
+/// Targets the heaviest secondary GPU shader/shadow/water/tessellation passes
+/// while keeping RTGI, `ssro_sample_count`, `rt_dynamic_shadows`, `bvh_quality`,
+/// `draw_scale`, `lod_scale`, `grass_lod`, crowd/traffic density, and full
+/// texture quality 100% untouched.
 const SWEET_SPOT_SOFT_DEFAULTS: &[(&str, &str)] = &[
+    // Volumetrics & post-FX micro-cuts
     ("volumetrics_raymarch_resolution_unclamped", "off"),
     ("volumetrics_quality", "low"),
     ("volumetrics_raymarch_quality", "low"),
-    ("tree_tessellation_enabled", "off"),
-    ("shadow_particle_shadows", "off"),
-    ("rt_lod_light_shadows", "off"),
-    ("water_reflection_res_x", "512"),
-    ("water_reflection_res_y", "256"),
     ("lens_flares_screen_res_div_exponent", "2"),
     ("map_msaa", "off"),
     ("sharpen_enabled", "off"),
+    // Secondary shadows (redundant with RT + CSM or costly in motion)
+    ("rt_lod_light_shadows", "off"),
+    ("shadow_particle_shadows", "off"),
+    ("shadow_grass_shadows", "low"),
+    ("shadow_long_shadows", "off"),
+    ("directional_screen_space_shadow_quality", "0"),
+    ("world_height_shadow_quality", "0"),
+    // Expensive per-pixel / tessellation / secondary surface passes
+    ("tree_tessellation_enabled", "off"),
+    ("deepsurface_quality", "low"),
+    ("pom_quality", "low"),
+    ("subsurface_scatter_quality", "low"),
+    ("mirror_quality", "low"),
+    ("hair_simulation_quality", "low"),
+    ("hair_gpu_memory_budget", "low"),
+    ("fur_display_quality", "low"),
+    ("particle_quality", "low"),
+    ("particle_lighting_quality", "low"),
+    ("decal_quality", "low"),
+    // Water compute/tessellation/reflection relief
+    ("water_reflection_res_x", "512"),
+    ("water_reflection_res_y", "256"),
+    ("water_tessellation_quality", "low"),
+    ("water_refraction_quality", "low"),
+    ("water_simulation_quality", "low"),
+    ("water_surface_wave_sim_quality", "low"),
+    // Cull tiny distant clutter (cans/pebbles) without affecting landmarks or props
+    ("small_cull_threshold", "2"),
 ];
 
 /// Keys actively taking effect from each soft-default layer (not overridden by

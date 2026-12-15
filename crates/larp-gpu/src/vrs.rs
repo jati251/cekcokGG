@@ -43,17 +43,17 @@ pub const COMBINER_MAX: u32 = 3;
 pub const COMBINER_SUM: u32 = 4;
 
 /// Tier 0 (`Still`) inner foveated radius (`VRS+`): 100% native `1x1` center sharpness.
-const FOVEA_INNER_RADIUS: f32 = 0.68;
-/// Tier 0 (`Still`) mid-periphery ring outer radius (`VRS+`): `2x1` left/right, `1x2` top/bottom; `> 0.86` uses `2x2`.
-const FOVEA_MID_RADIUS: f32 = 0.86;
+const FOVEA_INNER_RADIUS: f32 = 0.62;
+/// Tier 0 (`Still`) mid-periphery ring outer radius (`VRS+`): `2x1` left/right, `1x2` top/bottom; `> 0.82` uses `2x2`.
+const FOVEA_MID_RADIUS: f32 = 0.82;
 /// Tier 0 (`Still`) aggressive Turbo (`VRS++`) inner sharp `1x1` focus ellipse radius.
 const FOVEA_AGGRESSIVE_INNER_RADIUS: f32 = 0.55;
 /// Tier 0 (`Still`) aggressive Turbo (`VRS++`) mid-periphery ring outer radius (`2x1`/`1x2`; `> 0.76` uses `2x2`).
 const FOVEA_AGGRESSIVE_MID_RADIUS: f32 = 0.76;
 
 /// Tier 1 (`Moving`) tighter ellipse radii for `VRS+` and `VRS++`.
-const FOVEA_MOVING_INNER_RADIUS: f32 = 0.55;
-const FOVEA_MOVING_MID_RADIUS: f32 = 0.76;
+const FOVEA_MOVING_INNER_RADIUS: f32 = 0.52;
+const FOVEA_MOVING_MID_RADIUS: f32 = 0.72;
 const FOVEA_AGGRESSIVE_MOVING_INNER_RADIUS: f32 = 0.48;
 const FOVEA_AGGRESSIVE_MOVING_MID_RADIUS: f32 = 0.68;
 
@@ -64,17 +64,17 @@ const FOVEA_FAST_MID_RADIUS: f32 = 0.64;
 const FOVEA_FAST_EXTREME_RADIUS: f32 = 0.86;
 
 /// VelocityVRS camera-motion hysteresis thresholds (per frame).
-const ANGULAR_TIER1_ENTER: f32 = 0.015;
-const ANGULAR_TIER2_ENTER: f32 = 0.045;
-const LINEAR_TIER1_ENTER: f32 = 0.20;
-const LINEAR_TIER2_ENTER: f32 = 0.55;
-const ANGULAR_TIER1_EXIT: f32 = 0.008;
-const ANGULAR_TIER2_EXIT: f32 = 0.028;
-const LINEAR_TIER1_EXIT: f32 = 0.12;
-const LINEAR_TIER2_EXIT: f32 = 0.35;
+const ANGULAR_TIER1_ENTER: f32 = 0.012;
+const ANGULAR_TIER2_ENTER: f32 = 0.040;
+const LINEAR_TIER1_ENTER: f32 = 0.16;
+const LINEAR_TIER2_ENTER: f32 = 0.50;
+const ANGULAR_TIER1_EXIT: f32 = 0.006;
+const ANGULAR_TIER2_EXIT: f32 = 0.024;
+const LINEAR_TIER1_EXIT: f32 = 0.10;
+const LINEAR_TIER2_EXIT: f32 = 0.32;
 /// Consecutive calm frames held before stepping down one VelocityVRS tier
-/// (~15 frames prevents per-frame SRI flickering).
-const HOLD_FRAMES_STEP_DOWN: u8 = 15;
+/// (~18 frames prevents per-frame SRI flickering).
+const HOLD_FRAMES_STEP_DOWN: u8 = 18;
 
 /// Motion-velocity adaptive VRS tier selecting which pre-uploaded SRI in the
 /// 3-tier immutable bank is bound on eligible full-resolution color targets.
