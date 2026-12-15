@@ -923,7 +923,7 @@ function renderResolutionSelectHtml(id: string): string {
   ]
   return `
     <div class="select-wrap">
-      <select id="${id}" class="select-native" data-launch="resolution">
+      <select id="${id}" class="select-native" data-option="resolution">
         ${opts.map(([v, l]) => `<option value="${esc(v)}"${current === v ? ' selected' : ''}>${esc(l)}</option>`).join('')}
       </select>
       <span class="select-chevron">${icons.chevron}</span>
@@ -1389,10 +1389,11 @@ function renderImpactTags(key: string): string {
 
 function renderTitleSettingRow(def: Definition): string {
   const isRes = def.key === 'resolution'
-  const current = settingValue(def.key)
-  const modified = isTitleModified(def.key)
+  const isLaunch = def.launchOnly && def.key in config.launch
+  const current = isLaunch ? String((config.launch as unknown as Record<string, unknown>)[def.key] ?? 'default') : settingValue(def.key)
+  const modified = isLaunch ? isLaunchModified(def.key as keyof LaunchOptions) : isTitleModified(def.key)
   const dim = getFieldDimState(def.key)
-  const id = 'setting-' + def.key
+  const id = (isLaunch ? 'option-' : 'setting-') + def.key
   const desc = dim.disabled && dim.offHint ? dim.offHint : friendlyDescriptions[def.key] ?? def.description
 
   let controlHtml = ''
@@ -1433,7 +1434,7 @@ function renderTitleSettingRow(def: Definition): string {
       ['default', defaultLabel],
       ...choicesFor(def.key, def.choices).map(choice => [choice, t(formatChoiceLabel(choice))] as [string, string]),
     ]
-    const attr = `data-setting="${esc(def.key)}"`
+    const attr = isLaunch ? `data-option="${esc(def.key)}"` : `data-setting="${esc(def.key)}"`
     controlHtml = `
       <div class="select-wrap">
         <select id="${id}" class="select-native" ${attr}${dim.disabled ? ' disabled' : ''}>
@@ -1455,7 +1456,7 @@ function renderTitleSettingRow(def: Definition): string {
       </div>
       <div class="${cellClass}">
         <button type="button" class="btn sm icon-only ghost revert-btn"
-          data-revert-kind="setting" data-revert-key="${esc(def.key)}"
+          data-revert-kind="${isLaunch ? 'option' : 'setting'}" data-revert-key="${esc(def.key)}"
           title="Reset ${esc(t(def.label))}" aria-label="Reset ${esc(t(def.label))}"${dim.disabled ? ' disabled' : ''}>${icons.revert}</button>
         ${controlHtml}
       </div>
