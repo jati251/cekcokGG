@@ -57,6 +57,30 @@ const GET_SETTING: u32 = 0x73BF_8338;
 const SETTING: u32 = 0x001A_BC0F;
 const BIT: u32 = 0x4000_0000;
 
+/// NVIDIA DRS Resizable BAR (ReBAR) settings for DX12 profiles:
+/// - `0x000F00BA`: rBAR - Feature (`1` = Enabled)
+/// - `0x000F00BB`: rBAR - Options (`1` = standard DX12 enable)
+/// - `0x000F00FF`: rBAR - Size Limit (`0x4000_0000` = 1 GiB)
+const RBAR_FEATURE: u32 = 0x000F_00BA;
+const RBAR_OPTIONS: u32 = 0x000F_00BB;
+const RBAR_SIZE_LIMIT: u32 = 0x000F_00FF;
+const RBAR_SETTINGS: [(u32, u32); 3] = [
+    (RBAR_FEATURE, 1),
+    (RBAR_OPTIONS, 1),
+    (RBAR_SIZE_LIMIT, 0x4000_0000),
+];
+
+/// Parses `LARP_NV_REBAR` (`1|on|true` forces writing ReBAR settings into the NVIDIA
+/// DRS profile; `0|off|false` suppresses writing ReBAR even when creating a new profile).
+fn rebar_env() -> Option<bool> {
+    let raw = std::env::var("LARP_NV_REBAR").ok()?;
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" | "yes" => Some(true),
+        "0" | "off" | "false" | "no" => Some(false),
+        _ => None,
+    }
+}
+
 /// The profile a program with none is put into.
 const PROFILE: &str = "larp";
 
@@ -313,6 +337,7 @@ fn write(api: &Api) -> Result<Done, Refused> {
         _ => return Err(Refused { why: format!("NvAPI_DRS_GetSetting: status {status}"), status }),
     };
     let now = before | BIT;
+    let mut dirty = added || now != before;
     if now != before {
         let mut setting = zeroed::<Setting>();
         setting.version = crate::reflex::version::<Setting>();
@@ -321,7 +346,33 @@ fn write(api: &Api) -> Result<Done, Refused> {
         // SAFETY: the session, the profile and the setting.
         ok(unsafe { (api.set_setting)(session.handle, profile, &mut *setting) }, "NvAPI_DRS_SetSetting")?;
     }
-    if added || now != before {
+    // Configure NVIDIA DRS Resizable BAR when explicitly requested (`LARP_NV_REBAR=1`)
+    // or alongside a fresh profile/shader-heap write (unless opted out via `LARP_NV_REBAR=0`),
+    // avoiding spurious administrator-privilege failures on already-configured launches.
+    let write_rebar = match rebar_env() {
+        Some(v) => v,
+        None => dirty,
+    };
+    if write_rebar {
+        for (id, want) in RBAR_SETTINGS {
+            let mut cur = zeroed::<Setting>();
+            cur.version = crate::reflex::version::<Setting>();
+            // SAFETY: the session, the profile and an out structure.
+            let st = unsafe { (api.get_setting)(session.handle, profile, id, &mut *cur) };
+            let already = st == 0 && cur.kind == 0 && cur.current.dword == want;
+            if !already {
+                let mut s = zeroed::<Setting>();
+                s.version = crate::reflex::version::<Setting>();
+                s.id = id;
+                s.current.dword = want;
+                // SAFETY: the session, the profile and the setting.
+                if (unsafe { (api.set_setting)(session.handle, profile, &mut *s) }) == 0 {
+                    dirty = true;
+                }
+            }
+        }
+    }
+    if dirty {
         // SAFETY: the session.
         ok(unsafe { (api.save_settings)(session.handle) }, "NvAPI_DRS_SaveSettings")?;
     }

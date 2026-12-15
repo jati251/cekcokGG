@@ -1111,6 +1111,26 @@ const UAV_BARRIER: Barrier = Barrier {
     last: 0,
 };
 
+/// Whether a legacy D3D12 barrier on a title buffer requires a host UAV
+/// synchronization barrier. Split `BEGIN_ONLY` transitions, no-op transitions,
+/// and pure read-to-read state transitions need no UAV flush.
+fn buffer_barrier_needs_uav(kind: u32, flags: u32, before: u32, after: u32) -> bool {
+    const BEGIN_ONLY: u32 = 1;
+    // D3D12_RESOURCE_STATE write bits: RENDER_TARGET(0x4) | UNORDERED_ACCESS(0x8)
+    // | DEPTH_WRITE(0x10) | STREAM_OUT(0x100) | COPY_DEST(0x400).
+    const WRITE_STATES: u32 = 0x4 | 0x8 | 0x10 | 0x100 | 0x400;
+    match kind {
+        2 => true,
+        0 => {
+            if flags & BEGIN_ONLY != 0 || before == after {
+                return false;
+            }
+            (before & WRITE_STATES) != 0 || (after & WRITE_STATES) != 0
+        }
+        _ => false,
+    }
+}
+
 /// Returns the console's barrier "actions" (none).
 extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> u32 {
     let _zone = larp_tracy::zone_fine!("list: barrier");
@@ -1123,16 +1143,58 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
     {
         // SAFETY: the title passes `count` barriers.
         let barriers = unsafe { std::slice::from_raw_parts(barriers, count as usize) };
+        let mut kept_shadows: smallvec::SmallVec<[std::sync::Arc<crate::shadow::Shadow>; 8]> =
+            smallvec::SmallVec::new();
         LEGACY.with_borrow_mut(|host| {
+            use windows::core::Interface;
             host.clear();
             host.extend(barriers.iter().filter_map(|b| host_barrier(list, b)));
-            // Buffers have host copies, not resources the barrier can name:
-            // a barrier on one waits for every shader write before it.
-            if barriers.iter().any(|b| {
-                b.kind != 1 && !b.first.is_null() && crate::resource::buffer_bytes(b.first).is_some()
-            }) {
-                host.push(UAV_BARRIER);
+            // Emit targeted per-resource UAV barriers for title buffers whose
+            // host shadow is already materialized; fall back to a global `NULL`
+            // UAV barrier only when a buffer has no known host shadow.
+            let mut need_global_uav = false;
+            #[cfg(feature = "diagnostics")]
+            let mut any_buf_uav = false;
+            for b in barriers {
+                if b.kind == 1 || b.first.is_null() {
+                    continue;
+                }
+                let Some((ptr, size)) = crate::resource::buffer_bytes(b.first) else {
+                    continue;
+                };
+                let before = (b.second >> 32) as u32;
+                let after = b.last as u32;
+                if !buffer_barrier_needs_uav(b.kind, b.flags, before, after) {
+                    continue;
+                }
                 #[cfg(feature = "diagnostics")]
+                {
+                    any_buf_uav = true;
+                }
+                if need_global_uav {
+                    continue;
+                }
+                if let Some(shadow) = crate::shadow::existing(ptr as u64, size) {
+                    let raw = shadow.buffer.as_raw().cast_const().cast();
+                    if !host.iter().any(|h| h.kind == 2 && h.first == raw) {
+                        host.push(Barrier {
+                            kind: 2,
+                            flags: 0,
+                            first: raw,
+                            second: 0,
+                            last: 0,
+                        });
+                        kept_shadows.push(shadow);
+                    }
+                } else {
+                    need_global_uav = true;
+                }
+            }
+            if need_global_uav {
+                host.push(UAV_BARRIER);
+            }
+            #[cfg(feature = "diagnostics")]
+            if any_buf_uav {
                 crate::copystat::add(crate::copystat::C::WaitsForBuffers, 1);
             }
             if !host.is_empty() {
@@ -1142,8 +1204,9 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
                 crate::barriers::other_barrier(list);
                 use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_BARRIER;
                 const _: () = assert!(size_of::<Barrier>() == size_of::<D3D12_RESOURCE_BARRIER>());
-                // SAFETY: the same layout; borrowed resource pointers, never
-                // released through this slice.
+                // SAFETY: the same layout; borrowed resource pointers (kept alive
+                // by `kept_shadows` for the duration of this call), never released
+                // through this slice.
                 let host = unsafe {
                     std::slice::from_raw_parts(
                         host.as_ptr().cast::<D3D12_RESOURCE_BARRIER>(),
@@ -1154,6 +1217,7 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
                 unsafe { list.list.ResourceBarrier(host) };
             }
         });
+        drop(kept_shadows);
     }
     0
 }
@@ -3223,3 +3287,27 @@ pub(crate) fn submitted_as(this: This) -> This {
 
 #[cfg(test)]
 mod wait_tests;
+
+#[cfg(test)]
+mod barrier_uav_tests {
+    use super::buffer_barrier_needs_uav;
+
+    #[test]
+    fn skips_noop_split_begin_and_read_to_read_buffer_transitions() {
+        const BEGIN_ONLY: u32 = 1;
+        const UAV: u32 = 0x8;
+        const COPY_DEST: u32 = 0x400;
+        const SRV_CS: u32 = 0x40;
+        const SRV_PS: u32 = 0x80;
+        const INDIRECT: u32 = 0x200;
+
+        assert!(buffer_barrier_needs_uav(2, 0, 0, 0));
+        assert!(!buffer_barrier_needs_uav(0, BEGIN_ONLY, UAV, SRV_CS));
+        assert!(!buffer_barrier_needs_uav(0, 0, SRV_CS, SRV_CS));
+        assert!(!buffer_barrier_needs_uav(0, 0, SRV_CS, SRV_PS));
+        assert!(!buffer_barrier_needs_uav(0, 0, SRV_CS, INDIRECT));
+        assert!(buffer_barrier_needs_uav(0, 0, UAV, SRV_CS));
+        assert!(buffer_barrier_needs_uav(0, 0, SRV_CS, UAV));
+        assert!(buffer_barrier_needs_uav(0, 0, COPY_DEST, INDIRECT));
+    }
+}

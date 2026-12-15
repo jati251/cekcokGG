@@ -82,6 +82,22 @@ const BUFFER_DISTORTION: u32 = 50;
 /// the list it is tagged with.
 const ONLY_VALID_NOW: u32 = 0;
 
+/// `ResourceLifecycle::eValidUntilPresent`: resource stays valid and untouched
+/// until `IDXGISwapChain::Present`, avoiding full-res VRAM copies inside
+/// `slSetTagForFrame` when tagging our own private copies (`dlssfg::dispatched`
+/// input pool + `hudless`). Opt back into copies via `LARP_SL_COPY_TAGS=1`.
+const VALID_UNTIL_PRESENT: u32 = 1;
+
+fn tag_lifecycle() -> u32 {
+    static COPY_TAGS: OnceLock<bool> = OnceLock::new();
+    let copy = *COPY_TAGS.get_or_init(|| {
+        std::env::var("LARP_SL_COPY_TAGS").ok().is_some_and(|v| {
+            matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes")
+        })
+    });
+    if copy { ONLY_VALID_NOW } else { VALID_UNTIL_PRESENT }
+}
+
 /// `DLSSGFlags::eRetainResourcesWhenOff`.
 const RETAIN_RESOURCES_WHEN_OFF: u32 = 1 << 3;
 
@@ -1038,11 +1054,12 @@ pub(crate) fn tag(frame: u64, list: &ID3D12GraphicsCommandList, depth: Tag, vect
         hudless.as_ref().map(|h| (resource(h), BUFFER_HUDLESS, h.extent)),
         distortion.as_ref().map(|d| (resource(d), BUFFER_DISTORTION, d.extent)),
     ];
+    let lifecycle = tag_lifecycle();
     let mut tags = std::array::from_fn::<ResourceTag, 4, _>(|_| ResourceTag {
         base: Base::new(Guid(0x4c6a5aad, 0xb445, 0x496c, [0x87, 0xff, 0x1a, 0xf3, 0x84, 0x5b, 0xe6, 0x53]), 1),
         resource: std::ptr::null_mut(),
         kind: 0,
-        lifecycle: ONLY_VALID_NOW,
+        lifecycle,
         extent: Extent::default(),
     });
     let mut count = 0usize;
@@ -1051,7 +1068,7 @@ pub(crate) fn tag(frame: u64, list: &ID3D12GraphicsCommandList, depth: Tag, vect
             base: Base::new(Guid(0x4c6a5aad, 0xb445, 0x496c, [0x87, 0xff, 0x1a, 0xf3, 0x84, 0x5b, 0xe6, 0x53]), 1),
             resource: r,
             kind: *kind,
-            lifecycle: ONLY_VALID_NOW,
+            lifecycle,
             extent: *extent,
         };
         count += 1;

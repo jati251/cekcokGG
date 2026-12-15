@@ -1865,9 +1865,15 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     }
     crate::list::with_state(title_list, |list, state| {
         ran = true;
-        // The colour's host copy once, for the upscaler and Ray Reconstruction both.
+        // The colour and motion-vector host copies once, shared by DLSS/RR and GPU CAS-VRS.
         let color_res = input_resource(list, title_color).cloned();
-        let found = (color_res.as_ref().map(Interface::as_raw), input(list, depth), input(list, vectors), output(list, out));
+        let vectors_res = input_resource(list, title_vectors).cloned();
+        let found = (
+            color_res.as_ref().map(Interface::as_raw),
+            input(list, depth),
+            vectors_res.as_ref().map(Interface::as_raw),
+            output(list, out),
+        );
         let (Some(color), Some(depth), Some(vectors), Some(out)) = found else {
             SKIPPED.fetch_add(1, Relaxed);
             static SAID: AtomicBool = AtomicBool::new(false);
@@ -1912,7 +1918,8 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             r.as_raw()
         });
 
-        if let Some(guides) = crate::rr::gather(list, render, ctx.flags, color_res.as_ref()) {
+        let rr_color_for_reactive = if reactive.is_none() { color_res.as_ref() } else { None };
+        if let Some(guides) = crate::rr::gather(list, render, ctx.flags, rr_color_for_reactive) {
             let request = FeatureRequest { packed: Some(guides.packed), ..request };
             let (feature, made) = ensure_feature(ngx, ctx, &ctx.rr_feature, raw, render, request);
             if let Some(feature) = feature {
@@ -2020,6 +2027,18 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             }
             if let Some((src, strength, mode)) = sharpen_src {
                 crate::sharpen::record_from(list, state, &src, out, hdr, strength, mode);
+            }
+            if let Some(ref c_res) = color_res {
+                crate::vrs::record_cas_vrs(
+                    list,
+                    state,
+                    c_res,
+                    vectors_res.as_ref(),
+                    render,
+                    scale,
+                    hdr,
+                    reset,
+                );
             }
             // The frame's depth, motion vectors and camera, for the frame
             // generated at its present.

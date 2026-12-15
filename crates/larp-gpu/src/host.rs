@@ -2328,6 +2328,7 @@ fn create(usage: HostUse) -> Result<Host, DeviceFailure> {
         let adapter = selected.cast::<IDXGIAdapter3>().ok();
         let nvidia = desc.VendorId == 0x10de;
         let amd = desc.VendorId == 0x1002;
+        HOST_INTEL_GPU.store(desc.VendorId == 0x8086, Ordering::Release);
         let rdna2 = amd && larp_shader::emit::rdna2_device(desc.DeviceId);
         // Set these before any worker, heap probe, or translation cache key
         // is made (vodka-rdna 830c64b, 48f5910). The console DXGI shim
@@ -3090,6 +3091,11 @@ fn record_plane_pass(
     let mip_count = u32::from(of.MipLevels);
     if slice_count == 0 || mip_count == 0 {
         return;
+    }
+    // Reset VRS state so any title shading rate / SRI bound earlier on this
+    // list never affects the internal depth-twin copy pass.
+    if let Ok(list7) = list.cast::<ID3D12GraphicsCommandList7>() {
+        crate::vrs::reset_on_list(host, &list7);
     }
     // Hoist invariant heap/root/pipeline/topology setup outside the slice*mip loop.
     // SAFETY: an open list and live pass objects (alive for the process).
@@ -11194,6 +11200,23 @@ impl Host {
         self.run_own(list, fence, value)
     }
 
+    pub(crate) fn run_one_shot(&self, list: &ID3D12GraphicsCommandList) -> windows::core::Result<()> {
+        // SAFETY: valid device creating a temporary fence and Win32 wait event.
+        let fence: ID3D12Fence = unsafe { self.device.CreateFence(0, D3D12_FENCE_FLAG_NONE)? };
+        self.run_own(list, &fence, 1)?;
+        // SAFETY: creating an auto-reset event for fence completion.
+        let event = unsafe { CreateEventW(None, false, false, None)? };
+        // SAFETY: setting event on fence value 1, waiting, and closing the event handle.
+        unsafe {
+            let set = fence.SetEventOnCompletion(1, event);
+            if set.is_ok() {
+                WaitForSingleObject(event, INFINITE);
+            }
+            let _ = windows::Win32::Foundation::CloseHandle(event);
+            set
+        }
+    }
+
     /// Sends `list`, a closed list of ours (the present's copy), as a
     /// flight ([`late`]): not waited for, settled with the
     /// others. The caller keeps the list and does not reset it before the
@@ -11836,9 +11859,23 @@ impl Host {
                     order
                 });
                 // Prepend coalesced `GRAPHICS` helper lists into this batch and
-                // shift group end indices accordingly.
+                // shift group end indices accordingly. When async compute is active
+                // and helper sends need a fence for `sends_at`, place a group boundary
+                // right after the helper lists so `COMPUTE` waits only for the helper
+                // uploads instead of serializing behind the entire first graphics draw group.
+                let mut split_prelude_mark = false;
                 if let Some(ref mut prelude) = prelude_sends {
+                    let prelude_len = prelude.lists.len();
                     prelude.prepend_into(&mut lists, &mut ends);
+                    if defer_sends_signal
+                        && crate::queues::async_compute()
+                        && prelude_len > 0
+                        && prelude_len < lists.len()
+                        && ends.first().copied() != Some(prelude_len)
+                    {
+                        ends.insert(0, prelude_len);
+                        split_prelude_mark = true;
+                    }
                 }
                 // A group that would end with the submission's last list
                 // is the submission itself.
@@ -11853,6 +11890,7 @@ impl Host {
                 // reset/free copy-queue allocators & buffers mid-DMA (0x887A0006).
                 self.behind_copies(queue);
                 self.send_groups(&mut submitted, queue, &lists, &ends)
+                    .map(|sent| (sent, split_prelude_mark))
             });
             cut_executed.fire();
             self.card_sent(queue);
@@ -11863,7 +11901,7 @@ impl Host {
             ends.clear();
             SUBMIT_ENDS.set(ends);
             crate::submitzones::to(crate::submitzones::Place::After);
-            let (marks, fence) = match signalled {
+            let ((marks, fence), split_prelude_mark) = match signalled {
                 Ok(sent) => sent,
                 Err(e) => fail(format_args!("a submission sent ahead could not be followed by a signal ({e})")),
             };
@@ -11877,7 +11915,8 @@ impl Host {
             let mut closed: Vec<Closed> = Vec::new();
             let mut backs = Vec::new();
             let mut writes = Vec::new();
-            let mut group = 0;
+            // Skip `marks[0]` when it belongs to the prepended helper-sends group.
+            let mut group = usize::from(split_prelude_mark);
             for list in runs {
                 if list.has_dirty(DIRTY_CARD_CLOSED) {
                     for (copy, address, len, from) in list.card_closed.lock().unwrap_or_else(|e| e.into_inner()).iter() {
@@ -16210,6 +16249,7 @@ impl Host {
                         post_refit(HWND(shown as *mut std::ffi::c_void));
                     }
                     crate::hdr::apply_swap_chain(&p.swap_chain, format);
+                    crate::vrs::ensure_foveated_image(self, width, height);
                     tracing::info!(
                         width,
                         height,
@@ -16529,6 +16569,7 @@ impl Host {
                 (u64::from(width) << 32) | u64::from(height),
                 Ordering::Release,
             );
+            crate::vrs::ensure_foveated_image(self, width, height);
             SHOWN_IN.store(hwnd.0 as usize, Ordering::Release);
             // Apply startup window mode asynchronously via PostMessageW to the
             // window thread so we never deadlock the Win32 message loop from
@@ -17842,6 +17883,19 @@ unsafe impl Send for Windowed {}
 static WINDOWED: Mutex<Option<Windowed>> = Mutex::new(None);
 /// Packed swapchain dimensions `(width << 32) | height` for borderless aspect fitting.
 static SWAPCHAIN_SIZE: AtomicU64 = AtomicU64::new(0);
+static HOST_INTEL_GPU: AtomicBool = AtomicBool::new(false);
+
+/// Whether the host D3D12 adapter is an Intel GPU (`VendorId == 0x8086`, e.g. Intel Arc).
+pub fn is_intel_gpu() -> bool {
+    HOST_INTEL_GPU.load(Ordering::Acquire)
+}
+
+#[inline]
+pub(crate) fn swapchain_size() -> Option<(u32, u32)> {
+    let packed = SWAPCHAIN_SIZE.load(Ordering::Acquire);
+    let (w, h) = ((packed >> 32) as u32, packed as u32);
+    (w > 0 && h > 0).then_some((w, h))
+}
 /// Full-monitor black backdrop window behind a letterboxed borderless game window.
 static BACKDROP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 

@@ -19,6 +19,8 @@ use crate::host::HostList;
 pub(super) const NOV: f32 = 0.5;
 pub(super) const UNWRITTEN: f32 = 0.5;
 const FORMAT: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
+const ALBEDO_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R11G11B10_FLOAT;
+const SPECULAR_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R11G11B10_FLOAT;
 const HIT_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R16_FLOAT;
 const REACTIVE_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R8_UNORM;
 const GROUP: u32 = 8;
@@ -58,7 +60,7 @@ impl Kinds {
 }
 
 const SOURCE: &str = r#"
-#define RS "RootConstants(num32BitConstants=16, b0), DescriptorTable(SRV(t0, numDescriptors=6), UAV(u0, numDescriptors=5))"
+#define RS "RootConstants(num32BitConstants=18, b0), DescriptorTable(SRV(t0, numDescriptors=6), UAV(u0, numDescriptors=5))"
 cbuffer Constants : register(b0) {
     uint width;
     uint height;
@@ -70,6 +72,8 @@ cbuffer Constants : register(b0) {
     float scale_y;
     float3 back;
     uint flags;
+    uint hit_width;
+    uint hit_height;
 };
 Texture2D<float4> albedo_in : register(t0);
 Texture2D<float4> normals_in : register(t1);
@@ -77,8 +81,8 @@ Texture2D<float4> rough_in : register(t2);
 Texture2D<float4> specular_in : register(t3);
 Texture2D<float> hit_in : register(t4);
 Texture2D<float4> color_in : register(t5);
-RWTexture2D<float4> albedo_out : register(u0);
-RWTexture2D<float4> specular_out : register(u1);
+RWTexture2D<float3> albedo_out : register(u0);
+RWTexture2D<float3> specular_out : register(u1);
 RWTexture2D<float4> normals_out : register(u2);
 RWTexture2D<float> hit_out : register(u3);
 RWTexture2D<unorm float> reactive_out : register(u4);
@@ -123,8 +127,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         return;
     }
     if ((flags & 1u) != 0u) {
-        uint2 hit_size;
-        hit_in.GetDimensions(hit_size.x, hit_size.y);
+        uint2 hit_size = uint2(hit_width, hit_height);
         hit_out[id.xy] = hit_in[min(id.xy * hit_size / uint2(width, height), hit_size - 1)];
     }
     if ((flags & 2u) != 0u) {
@@ -137,8 +140,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     float3 albedo = albedo_in[id.xy].rgb;
     float3 specular = specular_in[id.xy].rgb;
     if (!any(normal_texel.rgb) && !any(albedo) && !any(specular)) {
-        albedo_out[id.xy] = float4(UNWRITTEN, UNWRITTEN, UNWRITTEN, 1.0);
-        specular_out[id.xy] = float4(0.0, 0.0, 0.0, 1.0);
+        albedo_out[id.xy] = float3(UNWRITTEN, UNWRITTEN, UNWRITTEN);
+        specular_out[id.xy] = float3(0.0, 0.0, 0.0);
         normals_out[id.xy] = float4(0.0, 0.0, 0.0, 0.0);
         return;
     }
@@ -166,8 +169,8 @@ void main(uint3 id : SV_DispatchThreadID) {
 #if SPECULAR != 0
     specular = EnvBRDFApprox2(specular, roughness * roughness, n_dot_v);
 #endif
-    albedo_out[id.xy] = float4(albedo, 1.0);
-    specular_out[id.xy] = float4(specular, 1.0);
+    albedo_out[id.xy] = max(albedo, 0.0);
+    specular_out[id.xy] = max(specular, 0.0);
     normals_out[id.xy] = float4(n, roughness);
 }
 "#;
@@ -354,7 +357,9 @@ enum Guide {
 impl Guide {
     fn format(self) -> DXGI_FORMAT {
         match self {
-            Guide::Albedo | Guide::Specular | Guide::Normals => FORMAT,
+            Guide::Albedo => ALBEDO_FORMAT,
+            Guide::Specular => SPECULAR_FORMAT,
+            Guide::Normals => FORMAT,
             Guide::Hit => HIT_FORMAT,
             Guide::Reactive => REACTIVE_FORMAT,
         }
@@ -522,10 +527,30 @@ fn make_views(
 /// The outputs in the order of the shader's `u0..u4`.
 const GUIDES: [Guide; 5] = [Guide::Albedo, Guide::Specular, Guide::Normals, Guide::Hit, Guide::Reactive];
 
-fn constants(render: [u32; 2], view: Option<super::View>, hit: bool, reactive: bool) -> [u32; 16] {
+fn constants(render: [u32; 2], view: Option<super::View>, hit_size: Option<[u32; 2]>, reactive: bool) -> [u32; 18] {
     let camera = view.filter(|v| v.scale[0] > 0.0 && v.scale[1] > 0.0);
-    let flags = u32::from(hit) | (u32::from(reactive) << 1);
-    let mut words = [render[0], render[1], NOV.to_bits(), u32::from(camera.is_some()), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, flags];
+    let [hit_w, hit_h] = hit_size.unwrap_or([0, 0]);
+    let flags = u32::from(hit_w > 0 && hit_h > 0) | (u32::from(reactive) << 1);
+    let mut words = [
+        render[0],
+        render[1],
+        NOV.to_bits(),
+        u32::from(camera.is_some()),
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        flags,
+        hit_w,
+        hit_h,
+    ];
     if let Some(v) = camera {
         for (row, axis) in v.view_to_world.iter().take(3).enumerate() {
             words[4 + row * 4..7 + row * 4].copy_from_slice(&[axis[0], axis[1], axis[2]].map(f32::to_bits));
@@ -558,7 +583,12 @@ pub(super) fn record(
     let (heap, slot) =
         views_slot(list, &host.device).map_err(|e| format!("failed creating RR guide descriptor heap: {e}"))?;
     let table = make_views(&host.device, &heap, slot, inputs, hit, color, &present);
-    let words = constants(render, view, hit.is_some(), color.is_some());
+    let hit_size = hit.map(|h| {
+        // SAFETY: live D3D12 resource.
+        let desc = unsafe { h.GetDesc() };
+        [desc.Width as u32, desc.Height]
+    });
+    let words = constants(render, view, hit_size, color.is_some());
     for tex in present.iter().flatten() {
         list.keep(*tex);
     }
@@ -572,7 +602,7 @@ pub(super) fn record(
         list.list.SetDescriptorHeaps(&[Some(heap.clone())]);
         list.list.SetComputeRootSignature(&made.root);
         list.list.SetPipelineState(&made.pso);
-        list.list.SetComputeRoot32BitConstants(0, 16, words.as_ptr().cast(), 0);
+        list.list.SetComputeRoot32BitConstants(0, 18, words.as_ptr().cast(), 0);
         list.list.SetComputeRootDescriptorTable(1, table);
         list.list.Dispatch(render[0].div_ceil(GROUP), render[1].div_ceil(GROUP), 1);
     }

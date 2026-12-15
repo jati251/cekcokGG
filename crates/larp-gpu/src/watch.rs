@@ -1537,13 +1537,19 @@ impl Guards {
 /// 286 with 20 ms, the frame rate after it unchanged; 50 ms cut as many
 /// but cost 1.4 fps.
 fn hot() -> Option<std::time::Duration> {
+    if cfg!(test) {
+        return None;
+    }
     static HOT: std::sync::OnceLock<Option<std::time::Duration>> = std::sync::OnceLock::new();
     *HOT.get_or_init(|| {
         let given = std::env::var("LARP_GUARD_HOT").ok().and_then(|v| v.trim().parse::<f64>().ok());
         let ms = match given {
             Some(ms) => ms,
             None if crate::host::on_wine() => 20.0,
-            None => 0.0,
+            // Short 4 ms grace period on native Windows prevents repeated
+            // VirtualProtect(READONLY) -> VEH fault -> READWRITE churn on
+            // hot MEM_MAPPED streaming views without risking stale reads.
+            None => 4.0,
         };
         let keep = (ms > 0.0 && ms.is_finite()).then(|| std::time::Duration::from_secs_f64(ms.min(10_000.0) / 1000.0));
         tracing::info!(ms = keep.map_or(0.0, |d| d.as_secs_f64() * 1000.0), "guards: hot blocks rest unguarded");

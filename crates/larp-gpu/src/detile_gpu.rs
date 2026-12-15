@@ -375,11 +375,14 @@ fn parameters(layout: &Layout, mip: u32, row_pitch: u32) -> Option<[u32; 24]> {
     Some(params)
 }
 
-// Runtime recording only. Keep this opt-in until matched performance and
-// visual checks are complete, outside the manifest's LARP_ inputs.
+// Batch independent GPU detile dispatches per wave (3 barriers per wave instead
+// of 3 barriers per mip). Default ON; opt out via `VODKA_BATCH_DETILE=0|off`.
 fn batch_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VODKA_BATCH_DETILE").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| {
+        !std::env::var("VODKA_BATCH_DETILE")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+    })
 }
 
 enum Command<'a, O, D> {

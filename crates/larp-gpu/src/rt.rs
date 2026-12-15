@@ -6020,6 +6020,8 @@ const COPY_ROOT: RootShape = RootShape { constants: 4, srvs: 0, uavs: 1 };
 fn pass(device: &ID3D12Device, what: &str, source: &str, shape: &RootShape) -> Option<Pass> {
     let mut code: Option<ID3DBlob> = None;
     let mut errors: Option<ID3DBlob> = None;
+    // D3DCOMPILE_OPTIMIZATION_LEVEL3 (`1 << 15`) for optimal FXC codegen on internal RT compute shaders.
+    const D3DCOMPILE_OPTIMIZATION_LEVEL3: u32 = 1 << 15;
     // SAFETY: the source and names live through the call; out pointers ours.
     let compiled = unsafe {
         D3DCompile(
@@ -6030,7 +6032,7 @@ fn pass(device: &ID3D12Device, what: &str, source: &str, shape: &RootShape) -> O
             None,
             s!("main"),
             s!("cs_5_1"),
-            0,
+            D3DCOMPILE_OPTIMIZATION_LEVEL3,
             0,
             &mut code,
             Some(&mut errors),

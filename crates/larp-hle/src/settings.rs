@@ -487,6 +487,69 @@ pub fn load(path: PathBuf) {
     install(path, file, opts);
 }
 
+/// Visual-safe desktop GPU soft defaults applied when `LARP_SWEET_SPOT=1` or
+/// `LARP_MAX_FPS=1` is set (strictly opt-in; never overrides explicit values
+/// in `settings.ini` or environment variables). Keeps RTGI, primary RT shadows,
+/// `draw_scale`, `lod_scale`, `grass_lod`, crowd/traffic density, and full
+/// texture quality 100% untouched.
+const SWEET_SPOT_SOFT_DEFAULTS: &[(&str, &str)] = &[
+    // Volumetrics & post-FX micro-cuts (native RAGE froxel/march reductions, zero strobing)
+    ("volumetrics_raymarch_resolution_unclamped", "off"),
+    ("volumetrics_quality", "low"),
+    ("volumetrics_lighting_quality", "low"),
+    ("volumetrics_raymarch_quality", "low"),
+    ("lens_flares_screen_res_div_exponent", "2"),
+    ("map_msaa", "off"),
+    ("sharpen_enabled", "off"),
+    // Secondary shadows (redundant with RT + CSM or costly in motion)
+    ("rt_lod_light_shadows", "off"),
+    ("shadow_particle_shadows", "off"),
+    ("shadow_alpha_tinted_shadows", "off"),
+    ("shadow_grass_shadows", "low"),
+    ("shadow_long_shadows", "off"),
+    ("directional_screen_space_shadow_quality", "0"),
+    ("world_height_shadow_quality", "0"),
+    // Expensive per-pixel / tessellation / secondary surface passes
+    ("tree_tessellation_enabled", "off"),
+    ("deepsurface_quality", "low"),
+    ("pom_quality", "low"),
+    ("subsurface_scatter_quality", "low"),
+    ("mirror_quality", "low"),
+    ("hair_simulation_quality", "low"),
+    ("hair_gpu_memory_budget", "low"),
+    ("fur_display_quality", "low"),
+    ("particle_quality", "low"),
+    ("particle_lighting_quality", "low"),
+    ("decal_quality", "low"),
+    // Water compute/tessellation/reflection relief
+    ("water_reflection_ssr", "off"),
+    ("water_reflection_res_x", "512"),
+    ("water_reflection_res_y", "256"),
+    ("water_tessellation_quality", "low"),
+    ("water_refraction_quality", "low"),
+    ("water_simulation_quality", "low"),
+    ("water_surface_wave_sim_quality", "low"),
+    // Cull tiny distant clutter (cans/pebbles) without affecting landmarks or props
+    ("small_cull_threshold", "2"),
+];
+
+/// Applies `SWEET_SPOT_SOFT_DEFAULTS` to options left at default (neither set
+/// in `settings.ini` nor overridden by an environment variable).
+fn apply_sweet_spot_soft_defaults(opts: &mut [Opt]) -> usize {
+    let mut count = 0;
+    for &(key, value) in SWEET_SPOT_SOFT_DEFAULTS {
+        if let Some(o) = opts.iter_mut().find(|o| o.def.key == key)
+            && o.wanted.is_none()
+            && o.env.is_none()
+            && let Some(Some(pick)) = parse(o.def, value)
+        {
+            o.wanted = Some(pick);
+            count += 1;
+        }
+    }
+    count
+}
+
 /// The last valid file choice wins, with environment overrides taking
 /// precedence through `Opt::written` on both startup paths.
 fn options(path: &Path, file: &file::File) -> Vec<Opt> {
@@ -540,6 +603,12 @@ fn options(path: &Path, file: &file::File) -> Vec<Opt> {
                 e.key,
                 file::values(o.def)
             ),
+        }
+    }
+    if larp_gpu::console::is_sweet_spot() {
+        let applied = apply_sweet_spot_soft_defaults(&mut opts);
+        if applied > 0 {
+            tracing::info!(applied, "settings: applied LARP_SWEET_SPOT / LARP_MAX_FPS soft defaults");
         }
     }
     for o in &mut opts {

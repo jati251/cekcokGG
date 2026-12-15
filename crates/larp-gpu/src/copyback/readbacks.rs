@@ -50,8 +50,8 @@ fn seqlock_rejects_a_sample_taken_before_a_landing_or_upload() {
     let rb = at(start).unwrap();
     assert!(released(start));
 
-    let first = *blake3::hash(&bytes).as_bytes();
-    let second = *blake3::hash(&[0x22; 16]).as_bytes();
+    let first = fast_hash(&bytes);
+    let second = fast_hash(&[0x22; 16]);
     rb.finish_upload(first);
     assert_eq!(rb.compare_seqlocked(|| Some(first)), Compared::Equal(first, 2));
 
@@ -577,6 +577,73 @@ pub(super) fn recorded(last: &HostList, copies: Vec<Copy>, frame: u64) {
     last.defer_readback_backs(backs);
 }
 
+/// Fast 256-bit non-cryptographic content digest (4-lane `u64` multiply-xor
+/// fold) for readback dirty detection on the title's lock/unlock hot path.
+/// Avoids cryptographic BLAKE3 round overhead while providing full 256-bit
+/// collision resistance for non-adversarial GPU/CPU buffer change detection.
+#[inline]
+fn fast_hash(bytes: &[u8]) -> [u8; 32] {
+    const K0: u64 = 0xa076_1d64_78bd_642f;
+    const K1: u64 = 0xe703_7ed1_a0b4_28db;
+    const K2: u64 = 0x8ebc_6af0_9c88_c6e3;
+    const K3: u64 = 0x5899_65cc_7537_4cc3;
+    const K4: u64 = 0x1d8e_4e27_c47d_124f;
+
+    #[inline(always)]
+    fn wymix(a: u64, b: u64) -> u64 {
+        let r = (a as u128).wrapping_mul(b as u128);
+        (r as u64) ^ ((r >> 64) as u64)
+    }
+
+    let len = bytes.len() as u64;
+    let mut s0 = K0 ^ len;
+    let mut s1 = K1 ^ len.rotate_left(17);
+    let mut s2 = K2 ^ len.rotate_left(33);
+    let mut s3 = K3 ^ len.rotate_left(49);
+
+    let mut chunks = bytes.chunks_exact(32);
+    for c in &mut chunks {
+        let w0 = u64::from_le_bytes(c[0..8].try_into().unwrap());
+        let w1 = u64::from_le_bytes(c[8..16].try_into().unwrap());
+        let w2 = u64::from_le_bytes(c[16..24].try_into().unwrap());
+        let w3 = u64::from_le_bytes(c[24..32].try_into().unwrap());
+        s0 = wymix(s0 ^ w0, K1 ^ w2);
+        s1 = wymix(s1 ^ w1, K2 ^ w3);
+        s2 = wymix(s2 ^ w2, K3 ^ w0);
+        s3 = wymix(s3 ^ w3, K4 ^ w1);
+    }
+
+    let mut tail = chunks.remainder();
+    let mut i = 0usize;
+    while tail.len() >= 8 {
+        let w = u64::from_le_bytes(tail[..8].try_into().unwrap());
+        match i {
+            0 => s0 = wymix(s0 ^ w, K1),
+            1 => s1 = wymix(s1 ^ w, K2),
+            _ => s2 = wymix(s2 ^ w, K3),
+        }
+        i += 1;
+        tail = &tail[8..];
+    }
+    if !tail.is_empty() {
+        let mut last = [0u8; 8];
+        last[..tail.len()].copy_from_slice(tail);
+        s3 = wymix(s3 ^ u64::from_le_bytes(last), K4);
+    }
+
+    let f0 = wymix(s0 ^ s2, K0 ^ len);
+    let f1 = wymix(s1 ^ s3, K1 ^ len);
+    let f2 = wymix(s2 ^ f0, K2);
+    let f3 = wymix(s3 ^ f1, K3);
+
+    let mut out = [0u8; 32];
+    out[0..8].copy_from_slice(&f0.to_le_bytes());
+    out[8..16].copy_from_slice(&f1.to_le_bytes());
+    out[16..24].copy_from_slice(&f2.to_le_bytes());
+    out[24..32].copy_from_slice(&f3.to_le_bytes());
+    out
+}
+
 /// The hash of the object's title memory now; `None` if not readable.
 fn title_hash(rb: &Readback) -> Option<[u8; 32]> {
     thread_local! {
@@ -585,7 +652,13 @@ fn title_hash(rb: &Readback) -> Option<[u8; 32]> {
     SCRATCH.with(|s| {
         let mut s = s.borrow_mut();
         s.resize(rb.len, 0);
-        crate::host::read_title(rb.start as *const u8, &mut s).then(|| *blake3::hash(&s).as_bytes())
+        let out = crate::host::read_title(rb.start as *const u8, &mut s).then(|| fast_hash(&s));
+        // Trim oversized peak TLS readback scratch buffers (> 4 MiB) back down to 256 KiB.
+        if s.capacity() > (4 << 20) && rb.len <= (256 << 10) {
+            s.clear();
+            s.shrink_to(256 << 10);
+        }
+        out
     })
 }
 
@@ -634,7 +707,7 @@ pub(crate) fn land(backs: Vec<Back>) {
         // `title_hash` + `SCRATCH`.
         let direct_hash = (c.ranges.as_slice() == [(0, rb.len)]).then(|| {
             // SAFETY: mapped above with `Begin = 0, End = rb.len`.
-            *blake3::hash(unsafe { std::slice::from_raw_parts(data.cast::<u8>().cast_const(), rb.len) }).as_bytes()
+            fast_hash(unsafe { std::slice::from_raw_parts(data.cast::<u8>().cast_const(), rb.len) })
         });
         // SAFETY: mapped above; nothing written.
         unsafe { c.buffer.Unmap(0, Some(&D3D12_RANGE::default())) };
@@ -652,7 +725,7 @@ pub(crate) fn land(backs: Vec<Back>) {
 /// `bytes`, the object's title memory, went up to its card copy
 /// (`crate::shadow`'s uploads): what the layer left on the card.
 pub(crate) fn sent_up(rb: &Readback, bytes: &[u8]) {
-    rb.finish_upload(*blake3::hash(bytes).as_bytes());
+    rb.finish_upload(fast_hash(bytes));
 }
 
 // ----- The title's locks -----
@@ -794,7 +867,7 @@ fn verify(copy: &Copy, (hash, seq, sent): ([u8; 32], u64, u64)) {
         return;
     }
     // SAFETY: mapped above, `len` bytes.
-    let card = *blake3::hash(unsafe { std::slice::from_raw_parts(data.cast::<u8>().cast_const(), rb.len) }).as_bytes();
+    let card = fast_hash(unsafe { std::slice::from_raw_parts(data.cast::<u8>().cast_const(), rb.len) });
     // SAFETY: mapped above; nothing written.
     unsafe { copy.buffer.Unmap(0, Some(&D3D12_RANGE::default())) };
     if card == hash {

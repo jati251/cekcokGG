@@ -4849,6 +4849,20 @@ pub(crate) fn find(address: u64, len: u64) -> Option<Arc<Shadow>> {
     found(address, len).map(Found::shared)
 }
 
+/// Read-only lookup for an already-materialized host [`Shadow`] covering
+/// `[address, address + len)` without allocating a new shadow buffer.
+/// Used by legacy buffer UAV barriers (`crate::list::barrier`) to emit
+/// targeted per-resource UAV barriers instead of global `NULL` flushes.
+pub(crate) fn existing(address: u64, len: u64) -> Option<Arc<Shadow>> {
+    let end = address.checked_add(len.max(1))?;
+    if crate::pieces::holds(address, len) {
+        return crate::pieces::answer(address);
+    }
+    let map = buffers();
+    let key = holding(&map, address, end)?;
+    map.get(&key)?.shadow.clone()
+}
+
 /// A registered buffer couldn't get its card allocation or initial upload.
 /// A later lookup can retry. Callers that would cache a null
 /// view or defer a read past the source's lifetime must distinguish this

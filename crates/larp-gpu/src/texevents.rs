@@ -361,12 +361,19 @@ fn unaligned_blocks() -> bool {
 /// the description.
 static SHAPES: Mutex<BTreeMap<([u32; 14], u32, bool), Option<Arc<Shape>>>> = Mutex::new(BTreeMap::new());
 
+/// Upper bound on cached texture layout shapes so long sessions cannot grow `SHAPES` unboundedly.
+const SHAPES_CAP: usize = 8_192;
+
 fn shape(key: &[u32; 14], first: u32, handle: bool) -> Option<Arc<Shape>> {
     if let Some(s) = SHAPES.lock().unwrap_or_else(|e| e.into_inner()).get(&(*key, first, handle)) {
         return s.clone();
     }
     let made = make_shape(key, first, handle).map(Arc::new);
-    SHAPES.lock().unwrap_or_else(|e| e.into_inner()).insert((*key, first, handle), made.clone());
+    let mut shapes = SHAPES.lock().unwrap_or_else(|e| e.into_inner());
+    if shapes.len() >= SHAPES_CAP {
+        shapes.clear();
+    }
+    shapes.insert((*key, first, handle), made.clone());
     made
 }
 

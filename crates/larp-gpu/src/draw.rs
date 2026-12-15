@@ -41,7 +41,7 @@ enum Root {
     None,
     /// A descriptor table's first descriptor (an address in a heap).
     Table(u64),
-    Constants(Vec<u32>),
+    Constants(smallvec::SmallVec<[u32; 8]>),
     /// A root view's GPU address, and the size the engine's setter stored
     /// for it right before the bind (`crate::rootsize`; 0: none).
     View(u64, u64),
@@ -595,6 +595,13 @@ pub(crate) struct State {
     blend: Option<[f32; 4]>,
     stencil: Option<u32>,
     depth_bounds: Option<[f32; 2]>,
+    shading_rate: (u32, [u32; 2]),
+    shading_rate_set: bool,
+    host_vrs: Option<(u32, Option<[u32; 2]>, usize)>,
+    dirty_vrs: bool,
+    vrs_foreign_dirty: bool,
+    vrs_sri_epoch: u64,
+    target_vrs_dims: (usize, u32, u32, u32, u32, u32),
     /// The quad sample mask the title set since it last set a pipeline
     /// ([`State::set_quad_mask`]); none: the pipeline's own sample mask on all
     /// four pixels of the quad. A host list that continues this one after a
@@ -4073,6 +4080,13 @@ impl State {
             blend,
             stencil,
             depth_bounds,
+            shading_rate,
+            shading_rate_set,
+            host_vrs,
+            dirty_vrs,
+            vrs_foreign_dirty,
+            vrs_sri_epoch,
+            target_vrs_dims,
             quad_mask,
             quad_classed,
             quad_bits,
@@ -4164,6 +4178,13 @@ impl State {
         *blend = None;
         *stencil = None;
         *depth_bounds = None;
+        *shading_rate = (0, [0, 0]);
+        *shading_rate_set = false;
+        *host_vrs = None;
+        *dirty_vrs = true;
+        *vrs_foreign_dirty = false;
+        *vrs_sri_epoch = 0;
+        *target_vrs_dims = (0, 0, 0, 0, 0, 0);
         *quad_mask = None;
         *quad_classed = None;
         *quad_bits = 0;
@@ -4553,7 +4574,7 @@ impl State {
         let roots = self.roots(compute);
         let s = slot as usize;
         if !matches!(roots.get(s), Some(Root::Constants(_))) {
-            set(roots, slot, Root::Constants(Vec::new()));
+            set(roots, slot, Root::Constants(smallvec::SmallVec::new()));
         }
         if let Root::Constants(c) = &mut roots[s] {
             let end = offset as usize + values.len();
@@ -4653,10 +4674,30 @@ impl State {
         let mut rtvs = std::mem::take(&mut self.scratch.rtvs);
         rtvs.clear();
         let collect_rr = crate::rr::gbuffer::active(self.target_handles.len(), self.depth_view.is_some());
+        let track_vrs = crate::vrs::foveated_active(host);
+        let mut vrs_first_w = 0u32;
+        let mut vrs_first_h = 0u32;
+        let mut vrs_max_w = 0u32;
+        let mut vrs_max_h = 0u32;
+        let mut vrs_samples = 0u32;
+        let mut vrs_all_2d = true;
         let mut gb_slots = smallvec::SmallVec::<[(usize, u32); 8]>::new();
         for record in &self.target_views {
             let Some(texture) = crate::resource::host_resource(record.resource) else {
-                if collect_rr {
+                self.target_vrs_dims = if track_vrs {
+            (
+                self.targets.len(),
+                vrs_first_w,
+                vrs_first_h,
+                vrs_max_w,
+                vrs_max_h,
+                if vrs_all_2d { vrs_samples } else { 0 },
+            )
+        } else {
+            (self.targets.len(), 0, 0, 0, 0, 0)
+        };
+        self.dirty_vrs = true;
+        if collect_rr {
                     gb_slots.push((0, 0));
                 }
                 // A typed null view (or a target without a host copy) still
@@ -4674,11 +4715,42 @@ impl State {
                 continue;
             };
             let desc = record.desc();
-            if collect_rr {
+            self.target_vrs_dims = if track_vrs {
+            (
+                self.targets.len(),
+                vrs_first_w,
+                vrs_first_h,
+                vrs_max_w,
+                vrs_max_h,
+                if vrs_all_2d { vrs_samples } else { 0 },
+            )
+        } else {
+            (self.targets.len(), 0, 0, 0, 0, 0)
+        };
+        self.dirty_vrs = true;
+        if collect_rr {
                 let fmt = desc.as_ref().map_or(0, |d| d.Format.0 as u32);
                 gb_slots.push((record.resource as usize, fmt));
             }
             self.targets.push(record.resource as usize);
+            if track_vrs {
+                // SAFETY: live host texture.
+                let td = unsafe { texture.GetDesc() };
+                if td.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D {
+                    vrs_all_2d = false;
+                }
+                let w = td.Width as u32;
+                let h = td.Height;
+                if vrs_first_w == 0 {
+                    vrs_first_w = w;
+                    vrs_first_h = h;
+                    vrs_samples = td.SampleDesc.Count;
+                } else if td.SampleDesc.Count != vrs_samples {
+                    vrs_samples = 0;
+                }
+                vrs_max_w = vrs_max_w.max(w);
+                vrs_max_h = vrs_max_h.max(h);
+            }
             #[cfg(feature = "diagnostics")]
             crate::capture::note_target(record.resource);
             rtvs.push(host.rtv(rtvs.len() as u32, Some(texture), desc.as_ref()));
@@ -4696,6 +4768,19 @@ impl State {
             crate::capture::note_target(record.resource);
             Some(host.dsv(texture, dd.as_ref()))
         });
+        self.target_vrs_dims = if track_vrs {
+            (
+                self.targets.len(),
+                vrs_first_w,
+                vrs_first_h,
+                vrs_max_w,
+                vrs_max_h,
+                if vrs_all_2d { vrs_samples } else { 0 },
+            )
+        } else {
+            (self.targets.len(), 0, 0, 0, 0, 0)
+        };
+        self.dirty_vrs = true;
         if collect_rr {
             // Missing records and unrepresentable null views shift the host slots.
             // Still show the binding to a probe, but never use it as a mapped pass.
@@ -4742,6 +4827,9 @@ impl State {
         }
         self.viewports.clear();
         self.viewports.extend_from_slice(viewports);
+        if crate::vrs::mode().is_sri_mode() {
+            self.dirty_vrs = true;
+        }
         if !self.pending_replay {
             crate::draw::viewports(list, viewports);
         }
@@ -4835,6 +4923,11 @@ impl State {
         self.host_topology = None;
         self.pending_replay = true;
         self.dirty_targets |= dirty_targets;
+        self.host_vrs = None;
+        self.dirty_vrs = true;
+        if dirty_targets {
+            self.vrs_foreign_dirty = true;
+        }
     }
 
     /// Replays deferred graphics fixed-function state onto `list` just before
@@ -5073,6 +5166,7 @@ impl State {
             my_counter_shard().failed(path, PrepFailure::Bind);
             return false;
         }
+        self.sync_vrs(list);
         if !self.input_buffers(list, p.slots, indexed) {
             #[cfg(feature = "diagnostics")]
             my_counter_shard().failed(path, PrepFailure::Geometry);
@@ -5087,6 +5181,140 @@ impl State {
             crate::barriers::drawn(list, key.finish());
         }
         true
+    }
+
+    /// Applies RAGE's native `RSSetShadingRate` and (when active on eligible
+    /// full-res color targets) cekcokGG's Tier-2 CAS-VRS / Foveated Shading
+    /// Rate Image. Short-circuits with ZERO locks, ZERO `Arc::clone`, and ZERO
+    /// COM calls whenever local VRS inputs and `vrs::sri_epoch()` are unchanged.
+    fn sync_vrs(&mut self, list: &HostList) {
+        if list.compute {
+            return;
+        }
+        let epoch = crate::vrs::sri_epoch();
+        if !self.dirty_vrs && self.vrs_sri_epoch == epoch {
+            return;
+        }
+        let mode = crate::vrs::mode();
+        if mode == crate::vrs::Mode::Off {
+            self.dirty_vrs = false;
+            self.vrs_foreign_dirty = false;
+            self.vrs_sri_epoch = epoch;
+            return;
+        }
+        let Some(host) = crate::host::host() else {
+            return;
+        };
+        let caps = crate::vrs::caps(host);
+        if caps.tier == 0 {
+            self.dirty_vrs = false;
+            self.vrs_foreign_dirty = false;
+            self.vrs_sri_epoch = epoch;
+            return;
+        }
+        if mode == crate::vrs::Mode::On
+            && !self.shading_rate_set
+            && !self.vrs_foreign_dirty
+            && self.host_vrs.is_none()
+        {
+            self.dirty_vrs = false;
+            self.vrs_sri_epoch = epoch;
+            return;
+        }
+
+        let foveated = if mode.is_sri_mode() && caps.tier >= 2 && caps.tile_size > 0 {
+            let (num_rtvs, rt_w, rt_h, max_w, max_h, samples) = self.target_vrs_dims;
+            if num_rtvs > 0 && samples == 1 {
+                crate::vrs::foveated_image(host).filter(|img| {
+                    let vp = self.viewports.first().map(|v| (v.Width, v.Height));
+                    crate::vrs::is_foveated_eligible(
+                        num_rtvs,
+                        rt_w,
+                        rt_h,
+                        max_w,
+                        max_h,
+                        img.width,
+                        img.height,
+                        samples,
+                        vp,
+                        img.tiles_x,
+                        img.tiles_y,
+                        img.tile_size,
+                    )
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let num_rtvs = self.targets.len();
+        let (rate, mut combiners, use_sri) = crate::vrs::effective_state(
+            mode,
+            caps,
+            self.shading_rate.0,
+            num_rtvs,
+            foveated.is_some(),
+        );
+        if !use_sri && mode == crate::vrs::Mode::On && combiners.is_none() && self.shading_rate.1 != [0, 0] {
+            combiners = Some(self.shading_rate.1);
+        }
+        let sri_raw = if use_sri {
+            foveated.as_ref().map_or(0, |img| img.raw)
+        } else {
+            0
+        };
+        let desired = (rate, combiners, sri_raw);
+
+        let force_bind = self.vrs_foreign_dirty;
+        if !force_bind {
+            if self.host_vrs == Some(desired) {
+                self.dirty_vrs = false;
+                self.vrs_sri_epoch = epoch;
+                return;
+            }
+            if self.host_vrs.is_none() && desired == (0, None, 0) {
+                self.host_vrs = Some(desired);
+                self.dirty_vrs = false;
+                self.vrs_sri_epoch = epoch;
+                return;
+            }
+        }
+
+        if let Some(img) = foveated.as_ref().filter(|_| use_sri) {
+            self.keep_unk(list, img.raw, Some(&img.unknown));
+        }
+
+        let prev_sri = self.host_vrs.map_or(0, |v| v.2);
+        let prev_rate = self.host_vrs.map(|v| (v.0, v.1));
+        let need_sri_call = caps.tier >= 2 && (force_bind || prev_sri != sri_raw);
+        let need_rate_call = force_bind || prev_rate != Some((rate, combiners));
+
+        // SAFETY: an open direct `ID3D12GraphicsCommandList7` (which inherits `List5`)
+        // on a VRS-capable device; any bound SRI is permanently in
+        // `D3D12_RESOURCE_STATE_SHADING_RATE_SOURCE`, validated to cover all bound
+        // targets, and pinned to `list` via `keep_unk`.
+        unsafe {
+            if need_sri_call {
+                let res = foveated.as_ref().filter(|_| use_sri).map(|img| &img.resource);
+                list.list7.RSSetShadingRateImage(res);
+            }
+            if need_rate_call {
+                let c = combiners.map(|[c0, c1]| [
+                    D3D12_SHADING_RATE_COMBINER(c0 as i32),
+                    D3D12_SHADING_RATE_COMBINER(c1 as i32),
+                ]);
+                list.list7.RSSetShadingRate(
+                    D3D12_SHADING_RATE(rate as i32),
+                    c.as_ref().map(|arr| arr.as_ptr()),
+                );
+            }
+        }
+        self.host_vrs = Some(desired);
+        self.dirty_vrs = false;
+        self.vrs_foreign_dirty = false;
+        self.vrs_sri_epoch = epoch;
     }
 
     /// The vertex buffers the pipeline's input layout reads (`slots`) and,

@@ -63,6 +63,7 @@ pub mod ffx;
 pub mod fsr;
 pub mod xess;
 pub mod xefg;
+pub mod vrs;
 mod fsrfg;
 pub mod capture;
 pub mod console;
