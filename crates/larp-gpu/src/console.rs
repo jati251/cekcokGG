@@ -172,23 +172,18 @@ pub fn parse_turbo(raw: Option<&str>, pc_optimized: bool) -> bool {
     parse_turbo_env(raw).unwrap_or(pc_optimized)
 }
 
-/// Sweet-Spot GPU tuning mode (`LARP_SWEET_SPOT=1|0`, **default ON**):
-/// Digital Foundry-style visual-safe GPU preset for desktop cards running
-/// `Xbox S` / `Xbox X`: activates `VRS+` (`foveated`), `Smart` velocity-gated
-/// interleaved phases, and visual-safe RAGE 9 micro-cuts while keeping RTGI,
-/// `ssro_sample_count = 4`, `draw_scale = 100%`, and full textures 100% intact.
-/// Experimental GPU flags (`VODKA_SCOPED_BARRIERS`, `LARP_GPU_UPLOAD=upload-only`,
-/// `LARP_COMPUTE_THROTTLE`) remain strictly opt-in so they never corrupt frames.
-/// Opt out via `LARP_SWEET_SPOT=0` for raw stock defaults.
+/// Sweet-Spot GPU tuning mode (`LARP_SWEET_SPOT=1|on|true|yes`, **default OFF**):
+/// Digital Foundry-style GPU preset for `Xbox S` / `Xbox X` (opt-in until
+/// live A/B GPU verification confirms zero visual glitches on all scenes).
 pub fn is_sweet_spot() -> bool {
     static SWEET_ENV: OnceLock<bool> = OnceLock::new();
     static LOGGED: AtomicBool = AtomicBool::new(false);
     let enabled = *SWEET_ENV.get_or_init(|| {
-        parse_turbo_env(std::env::var("LARP_SWEET_SPOT").ok().as_deref()).unwrap_or(true)
+        parse_turbo_env(std::env::var("LARP_SWEET_SPOT").ok().as_deref()).unwrap_or(false)
     });
     if enabled && !LOGGED.swap(true, Ordering::Relaxed) {
         tracing::info!(
-            "console: Sweet-Spot GPU mode enabled (default ON, opt-out LARP_SWEET_SPOT=0: VRS+, smart phases, visual-safe RAGE micro-cuts)"
+            "console: Sweet-Spot GPU mode enabled (opt-in LARP_SWEET_SPOT=1: VRS+, smart phases, visual-safe RAGE micro-cuts)"
         );
     }
     enabled

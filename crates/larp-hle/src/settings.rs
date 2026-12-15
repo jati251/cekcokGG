@@ -2892,32 +2892,28 @@ shadow_long_shadows = on
             assert_eq!(opt_by_key(&opts_low, "rt_dynamic_shadows").written(), Some(1.0));
         }
 
-        // `xbox-s` (and legacy `balanced`) keep core Xbox Series S visuals (draw_scale,
-        // crowd_density, RTGI, BVH untouched) with motion_blur=off + Sweet-Spot micro-cuts.
+        // `xbox-s` (and legacy `balanced`) use original Xbox Series S defaults (motion_blur=off only)
+        // when `LARP_SWEET_SPOT` is off (default).
         for xs_ini in ["performance_profile = xbox-s\n", "performance_profile = balanced\n"] {
             let xs = file::File::parse(xs_ini);
             let (opts_xs, applied_xs) = build_opts_full(&xs, Path::new("settings.ini"), |_| None, true, true, true, true, false, true, false);
             assert!(applied_xs.pc_opt.is_empty());
-            assert!(applied_xs.ultra_light.contains(&"motion_blur"));
+            assert_eq!(applied_xs.ultra_light, vec!["motion_blur"]);
             assert_eq!(opt_by_key(&opts_xs, "motion_blur").written(), Some(0.0));
-            assert_eq!(opt_by_key(&opts_xs, "tree_tessellation_enabled").written(), Some(0.0));
-            assert_eq!(opt_by_key(&opts_xs, "rt_lod_light_shadows").written(), Some(0.0));
             assert_eq!(opt_by_key(&opts_xs, "draw_scale").written(), None);
             assert_eq!(opt_by_key(&opts_xs, "crowd_density").written(), None);
             assert_eq!(opt_by_key(&opts_xs, "global_illumination_quality").written(), None);
             assert_eq!(opt_by_key(&opts_xs, "bvh_quality").written(), None);
         }
 
-        // `xbox-x` (and legacy `high`) keep core Xbox Series X visuals (draw_scale,
-        // crowd_density, RTGI, BVH untouched) with motion_blur=off + Sweet-Spot micro-cuts.
+        // `xbox-x` (and legacy `high`) use original Xbox Series X defaults (motion_blur=off only)
+        // when `LARP_SWEET_SPOT` is off (default).
         for xx_ini in ["performance_profile = xbox-x\n", "performance_profile = high\n"] {
             let xx = file::File::parse(xx_ini);
             let (opts_xx, applied_xx) = build_opts_full(&xx, Path::new("settings.ini"), |_| None, true, true, true, true, false, true, false);
             assert!(applied_xx.pc_opt.is_empty());
-            assert!(applied_xx.ultra_light.contains(&"motion_blur"));
+            assert_eq!(applied_xx.ultra_light, vec!["motion_blur"]);
             assert_eq!(opt_by_key(&opts_xx, "motion_blur").written(), Some(0.0));
-            assert_eq!(opt_by_key(&opts_xx, "tree_tessellation_enabled").written(), Some(0.0));
-            assert_eq!(opt_by_key(&opts_xx, "rt_lod_light_shadows").written(), Some(0.0));
             assert_eq!(opt_by_key(&opts_xx, "draw_scale").written(), None);
             assert_eq!(opt_by_key(&opts_xx, "crowd_density").written(), None);
             assert_eq!(opt_by_key(&opts_xx, "global_illumination_quality").written(), None);

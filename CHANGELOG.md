@@ -1,9 +1,15 @@
 # Changelog
 
-## 0.6.10 — Default-ON Sweet-Spot GPU Preset, VODKA v0.7.2–v0.7.3 Tier 1 Wins, Zero-Alloc Hot Paths & F9 Bottleneck Telemetry
+## 0.6.11 — Hotfix: Clean Main Stability, Opt-In Sweet-Spot GPU Preset & Deploy Sync
 
-### Sweet-Spot GPU Preset (Default ON, Opt-Out via `LARP_SWEET_SPOT=0`)
-- **Unified Visual-Safe GPU Stack (`crates/larp-gpu/src/console.rs`, `vrs.rs`, `rt.rs`, `shaders/replace/half_rate_rt.hlsli`, `apps/larp/src/hooks.rs`):** Activated by default on `Xbox S` / `Xbox X` (`LARP_SWEET_SPOT=0` restores raw stock defaults): enables tightened Tier-2 VelocityVRS (`VRS+` / `foveated`, `0.62/0.82` Still & `0.52/0.72` Moving), velocity-gated `Smart` interleaved off-screen phases, `16u / 512m` stock RT shadow cap/tmax, and 2× faster static BLAS auto-compaction (`24` / `16 MiB` per call, `15%` threshold). Experimental flags (`VODKA_SCOPED_BARRIERS`, `LARP_GPU_UPLOAD`, `LARP_COMPUTE_THROTTLE`) remain strictly opt-in.
+### Hotfix & Stability
+- **Clean `main` Pipeline & Opt-In GPU Flags (`crates/larp-gpu/src/console.rs`, `crates/larp-hle/src/settings.rs`):** Kept `LARP_SWEET_SPOT` strictly **opt-in (`default OFF`, enable via `LARP_SWEET_SPOT=1`)** alongside `VODKA_SCOPED_BARRIERS`, `LARP_GPU_UPLOAD`, and `LARP_COMPUTE_THROTTLE`, and excluded the unfinished Promoted Bindings port (parked on `feat/promoted-bindings`) to eliminate blocky 3D tile corruption while preserving clean stock visuals.
+- **Deploy Script Sync (`scripts/deploy.ps1`):** Updated the default portable deploy target to `C:\Games\Grand Theft Auto VI\cekcokGG` and added automatic `shader-replace\` synchronization with stale foreign file cleanup.
+
+## 0.6.10 — Sweet-Spot GPU Preset (Opt-In), VODKA v0.7.2–v0.7.3 Tier 1 Wins, Zero-Alloc Hot Paths & F9 Bottleneck Telemetry
+
+### Sweet-Spot GPU Preset (Opt-In via `LARP_SWEET_SPOT=1`)
+- **Unified Visual-Safe GPU Stack (`crates/larp-gpu/src/console.rs`, `vrs.rs`, `rt.rs`, `shaders/replace/half_rate_rt.hlsli`, `apps/larp/src/hooks.rs`):** Opt-in Digital Foundry-style GPU preset for `Xbox S` / `Xbox X` (`LARP_SWEET_SPOT=1`): enables tightened Tier-2 VelocityVRS (`VRS+` / `foveated`, `0.62/0.82` Still & `0.52/0.72` Moving), velocity-gated `Smart` interleaved off-screen phases, `16u / 512m` stock RT shadow cap/tmax, and 2× faster static BLAS auto-compaction (`24` / `16 MiB` per call, `15%` threshold). Experimental flags (`VODKA_SCOPED_BARRIERS`, `LARP_GPU_UPLOAD`, `LARP_COMPUTE_THROTTLE`) remain strictly opt-in.
 - **Digital Foundry-Style RAGE 9 Micro-Cuts (`crates/larp-hle/src/settings.rs`):** Added 30 visual-safe secondary GPU cuts in `SWEET_SPOT_SOFT_DEFAULTS` (volumetrics, grass/long/screen-space/height shadows, tree/water tessellation, POM, SSS, mirror, hair/fur sim, decals/particles, `small_cull_threshold=2`) while preserving RTGI, `ssro_sample_count=4`, `rt_dynamic_shadows=on`, `bvh_quality`, `draw_scale=100%`, crowd/traffic density, and full textures.
 
 ### VODKA v0.7.2–v0.7.3 Tier 1 Port & Zero-Allocation Hot Paths

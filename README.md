@@ -2,7 +2,7 @@
 
 ![cekcokGG Banner](assets/banner.png)
 
-# cekcokGG `v0.6.10`
+# cekcokGG `v0.6.11`
 
 <p>
   <a href="README.md"><img src="https://img.shields.io/badge/EN-6366f1?style=for-the-badge" alt="EN" /></a>
@@ -11,7 +11,7 @@
 
 **Windows x64 Xbox Series compatibility layer** (forked from **VODKA** / `larp`) focused on smooth frame rates, lower RAM/VRAM usage, NVIDIA RTX, AMD Radeon, Intel Arc UMA handhelds, experimental Linux (Proton/Wine), and built-in **Bahasa Indonesia (`id-ID`)** localization.
 
-[![Version](https://img.shields.io/badge/version-v0.6.10-6366f1?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v0.6.11-6366f1?style=flat-square)](CHANGELOG.md)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20Linux%20(Proton%2FWine)-0ea5e9?style=flat-square)](#requirements)
 [![GPU](https://img.shields.io/badge/GPU-NVIDIA%20%7C%20AMD%20Radeon%20%7C%20Intel%20Arc-10b981?style=flat-square)](#requirements)
 [![Localization](https://img.shields.io/badge/id--ID-650%2C331%20entries-f59e0b?style=flat-square)](CHANGELOG.md)
@@ -56,13 +56,13 @@
    - **Language:** `English` or `Bahasa Indonesia (Mod)` *(built right into `cekcokgg.exe` — works offline, no extra JSON files needed)*.
    - *(Recommended before first launch)* Click **Prepare Shaders** to reduce in-game stutter.
 
-[↑ Top](#cekcokgg-v0610)
+[↑ Top](#cekcokgg-v0611)
 
 ---
 
-## What's New in v0.6.10
+## What's New in v0.6.11
 
-- **Default-ON Sweet-Spot GPU Preset (`LARP_SWEET_SPOT`, opt-out via `LARP_SWEET_SPOT=0`):** Enables Digital Foundry-style visual-safe GPU tuning by default on `Xbox S` / `Xbox X` — tightened Tier-2 VelocityVRS (`VRS+` / `foveated`), velocity-gated `Smart` interleaved phases (`LARP_INTERLEAVED_PHASES=smart`), 30 visual-safe RAGE 9 micro-cuts, `16u / 512m` stock RT shadow cap/tmax, and 2× faster static BLAS auto-compaction while keeping RTGI, `ssro_sample_count = 4`, `draw_scale = 100%`, crowd/traffic, and full textures intact.
+- **Hotfix & Clean Defaults (`LARP_SWEET_SPOT`, `scripts/deploy.ps1`):** Kept `LARP_SWEET_SPOT` strictly opt-in (`LARP_SWEET_SPOT=1`, default OFF) alongside experimental GPU flags (`VODKA_SCOPED_BARRIERS`, `LARP_GPU_UPLOAD`, `LARP_COMPUTE_THROTTLE`) and excluded the unfinished Promoted Bindings port (parked on `feat/promoted-bindings`) to guarantee clean 3D rendering out of the box; updated `scripts/deploy.ps1` to sync `cekcokGG\` and clean stale foreign `shader-replace\` files.
 - **VODKA v0.7.2–v0.7.3 Tier 1 Wins & Zero-Alloc Hot Paths:** Ported `fast-bcpack`, detile pool, thin scheduling, `mips` `RwLock`, heap-release, SMT audio, DXIL validator COM fix, 1s over-budget spare trim, DirectStorage burst workers, and eliminated per-call heap allocations in `thin::barrier_groups` / `submitted`, `draw::Root::Constants`, `barriers::bracket`, and `host::object_send`.
 - **Hardened Opt-In Recovery Modes & F9 Telemetry Upgrade:** Added `LARP_RAM_TRIM=targeted`, `LARP_GPU_UPLOAD=upload-only` (+ `_mm_sfence()`), near-field/disocclusion guards in `half_rate_rt.hlsli`, anti-cascade `HyperDRS` transition settling (`drs.rs`), 10s clamped `LARP_DYNAMIC_CULL`, live `Bound` (`GPU-bound` / `CPU-bound`) indicator in F9 Full HUD, and fixed F9 `Main thread 0%` bug (`UniqueProcessId` offset `0x50`).
 
@@ -108,7 +108,7 @@
 
 </details>
 
-See [`CHANGELOG.md`](CHANGELOG.md) for the full version history. &nbsp;|&nbsp; [↑ Top](#cekcokgg-v0610)
+See [`CHANGELOG.md`](CHANGELOG.md) for the full version history. &nbsp;|&nbsp; [↑ Top](#cekcokgg-v0611)
 
 ---
 
@@ -127,7 +127,7 @@ Dedicated CLI modes **`--console handheld`** (Intel Arc / UMA handhelds) and **`
 > [!NOTE]
 > Known visual/FPS traps (`LARP_RAM_TRIM`, `LARP_RTGI_ONLY`, Foveated `VRS+` on desktop, etc.) are documented in [`docs/THINGS_THAT_DONT_WORK.md`](docs/THINGS_THAT_DONT_WORK.md).
 
-[↑ Top](#cekcokgg-v0610)
+[↑ Top](#cekcokgg-v0611)
 
 ---
 
@@ -143,7 +143,7 @@ Dedicated CLI modes **`--console handheld`** (Intel Arc / UMA handhelds) and **`
 - **Runtimes:** Direct3D 12 Agility SDK `1.620.2`, SDL3, and your GPU's upscaler DLLs — downloaded automatically before launch by `cekcokgg-launcher.exe`, `cekcokgg.exe`, or `scripts\get-runtimes.ps1`.
 - **Memory:** 16 GB RAM recommended (Windows pagefile enabled — the Launcher's **Setup** tab checks this for you).
 
-[↑ Top](#cekcokgg-v0610)
+[↑ Top](#cekcokgg-v0611)
 
 ---
 
@@ -193,7 +193,7 @@ Linux x86-64 runs experimentally via **Proton (umu-launcher)** or **Wine + vkd3d
 - **Import LarpCity Saves:** Available in the Launcher **Setup** tab.
 - **Mods:** Put trusted `.dll` / `.asi` mods inside a `mods\` folder next to `cekcokgg.exe` (or set `LARP_MODS_DIR`; disable all with `LARP_NO_MODS=1`).
 
-[↑ Top](#cekcokgg-v0610)
+[↑ Top](#cekcokgg-v0611)
 
 ---
 
@@ -204,7 +204,7 @@ Native 1:1 raw mouse aiming, context-aware driving/boat/aircraft controls, nativ
 | Key | Action |
 | --- | --- |
 | **`F9`** | Cycle performance HUD: **Off → Simple** (FPS, FG, frametime, 1% low) **→ Full** (graph, GPU/CPU, RAM/VRAM, pipelines) **→ Off** |
-| **`F10`** | Open in-game **cekcokGG v0.6.9** settings & live **Controls** editor (resolution, profiles, upscaler, HDR, post-FX, keybinds) |
+| **`F10`** | Open in-game **cekcokGG** settings & live **Controls** editor (resolution, profiles, upscaler, HDR, post-FX, keybinds) |
 | **`F5`** | Force On-Foot control context toggle |
 | **`F6`** | Lock / unlock cursor |
 | **`F7`** | Toggle First-Person View |
@@ -212,7 +212,7 @@ Native 1:1 raw mouse aiming, context-aware driving/boat/aircraft controls, nativ
 | **`[` / `]`** | Adjust `AimSensitivity` live |
 | **`Alt+Enter`** | Toggle Borderless Fullscreen / Windowed |
 
-[↑ Top](#cekcokgg-v0610)
+[↑ Top](#cekcokgg-v0611)
 
 ---
 
@@ -263,7 +263,7 @@ Check `%LOCALAPPDATA%\cekcokgg\data\<TITLE_ID>\crashes.log` and the **Console** 
 
 </details>
 
-[↑ Top](#cekcokgg-v0610)
+[↑ Top](#cekcokgg-v0611)
 
 ---
 
@@ -319,7 +319,7 @@ For cross-building the Windows CLI on Linux, see [`linux/README.md`](linux/READM
 
 </details>
 
-[↑ Top](#cekcokgg-v0610)
+[↑ Top](#cekcokgg-v0611)
 
 ---
 
@@ -358,7 +358,7 @@ For cross-building the Windows CLI on Linux, see [`linux/README.md`](linux/READM
 
 </details>
 
-[↑ Top](#cekcokgg-v0610)
+[↑ Top](#cekcokgg-v0611)
 
 ---
 
@@ -391,7 +391,7 @@ flowchart LR
 
 </details>
 
-[↑ Top](#cekcokgg-v0610)
+[↑ Top](#cekcokgg-v0611)
 
 ---
 
