@@ -3,7 +3,7 @@ param(
     [switch]$Launcher,
     [switch]$SkipExe,
     [switch]$NativeCpu,
-    [string]$PortableDir = 'C:\Games\Grand Theft Auto VI\cekcokGG-v0.3.0'
+    [string]$PortableDir = 'C:\Games\Grand Theft Auto VI\cekcokGG'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -19,8 +19,20 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "deploy-americas.ps1 failed ($LASTEXITCODE)" }
 
         $builtExe = Join-Path $repo 'target\release\cekcokgg.exe'
+        $builtShaders = Join-Path $repo 'target\shader-replace'
         if ($PortableDir -and (Test-Path -LiteralPath $PortableDir)) {
             Copy-Item -LiteralPath $builtExe -Destination (Join-Path $PortableDir 'cekcokgg.exe') -Force
+            if (Test-Path -LiteralPath $builtShaders -PathType Container) {
+                $destShaders = Join-Path $PortableDir 'shader-replace'
+                if (-not (Test-Path -LiteralPath $destShaders -PathType Container)) {
+                    New-Item -ItemType Directory -Path $destShaders -Force | Out-Null
+                }
+                # Remove stale shader metadata/files not present in target\shader-replace
+                Get-ChildItem -LiteralPath $destShaders -File | Where-Object {
+                    -not (Test-Path -LiteralPath (Join-Path $builtShaders $_.Name) -PathType Leaf)
+                } | Remove-Item -Force
+                Copy-Item -Path (Join-Path $builtShaders '*') -Destination $destShaders -Force
+            }
         }
     }
 
