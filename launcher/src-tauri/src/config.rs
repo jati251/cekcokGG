@@ -75,6 +75,26 @@ mod ds_input {
     }
 }
 
+fn deserialize_perf_overlay<'de, D>(deserializer: D) -> std::result::Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum PerfOverlayCompat {
+        Bool(bool),
+        Str(String),
+    }
+
+    Ok(match PerfOverlayCompat::deserialize(deserializer)? {
+        PerfOverlayCompat::Bool(value) => value,
+        PerfOverlayCompat::Str(s) => !matches!(
+            s.trim().to_ascii_lowercase().as_str(),
+            "" | "0" | "off" | "false" | "no"
+        ),
+    })
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LaunchOptions {
@@ -94,6 +114,7 @@ pub struct LaunchOptions {
     pub subrender_workers: u8,
     pub lazy_pipelines: bool,
     pub prepare_mode: String,
+    #[serde(deserialize_with = "deserialize_perf_overlay")]
     pub perf_overlay: bool,
     pub hide_pipeline_banner: bool,
     pub auto_minimize: bool,
