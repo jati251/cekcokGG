@@ -1275,6 +1275,10 @@ pub(crate) fn writing(handle: u64) -> Writing {
     Writing(stripe)
 }
 
+/// Spin iterations before yielding under descriptor write contention so a
+/// preempted writer does not starve on an SMT sibling core.
+const READ_RECORD_YIELD: u32 = 64;
+
 /// The first `N` words of the record at `handle` (3: tag, index,
 /// generation; 8: a view's whole record), never parts of two writes
 /// ([`Stripe`]).
@@ -1284,6 +1288,7 @@ pub(crate) fn read_record<const N: usize>(handle: u64) -> [u32; N] {
     let stripe = stripe(handle);
     #[cfg(feature = "diagnostics")]
     let mut again = false;
+    let mut spins = 0u32;
     loop {
         let before = stripe.load(Ordering::Acquire);
         if before & (STRIPE_DONE - 1) == 0 {
@@ -1308,7 +1313,12 @@ pub(crate) fn read_record<const N: usize>(handle: u64) -> [u32; N] {
         {
             again = true;
         }
-        std::hint::spin_loop();
+        spins = spins.wrapping_add(1);
+        if spins & (READ_RECORD_YIELD - 1) == 0 {
+            std::thread::yield_now();
+        } else {
+            std::hint::spin_loop();
+        }
     }
 }
 

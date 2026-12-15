@@ -1203,7 +1203,10 @@ extern "system" fn frame_token_posting(token: u64) -> u64 {
     RENDER_FRAME_SEQ.fetch_add(1, Ordering::Relaxed);
     larp_hle::reflex::frame_posted(token);
     larp_hle::dlss::render_frame_begins();
-    if larp_gpu::vrs::mode().is_foveated() || larp_gpu::rt::behind_cull_enabled() {
+    if larp_gpu::vrs::mode().is_foveated()
+        || larp_gpu::rt::behind_cull_enabled()
+        || interleaved_phases_mode() == InterleavedPhasesMode::Smart
+    {
         let _ = camera();
     }
     original(token)
@@ -1303,6 +1306,15 @@ fn global_table_bound<const N: usize>(context: u64, block: u64) -> u64 {
             GLOBAL_TABLE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
         }
     };
+    // Double-check after acquiring the lock: if another thread already completed
+    // this block's first-bind rewrite while we waited, skip the redundant `thin_drain()`.
+    let written_now = index < GLOBAL_TABLE_WRITTEN[1].load(Ordering::Relaxed)
+        // SAFETY: the title's array of a byte per block, in its image.
+        && unsafe { ((GLOBAL_TABLE_WRITTEN[0].load(Ordering::Relaxed) + index) as *const u8).read_volatile() } & 1 != 0;
+    if written_now {
+        drop(held);
+        return original(context, block);
+    }
     GLOBAL_TABLE_COUNTS[0].fetch_add(1, Ordering::Relaxed);
     // Lists written down (`LARP_DEFER_LISTS`): the tables the rewrite writes
     // are kept from the draws being translated until it ends. Under the lock

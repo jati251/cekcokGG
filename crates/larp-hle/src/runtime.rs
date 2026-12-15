@@ -208,12 +208,21 @@ pub fn use_console_timers() {
         PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE,
         ProcessPowerThrottling, SetProcessInformation,
     };
+    let disable_ecoqos = std::env::var("LARP_DISABLE_ECOQOS")
+        .ok()
+        .is_none_or(|v| v.trim() != "0");
     // Call separately so Windows 10 (which does not know IGNORE_TIMER_RESOLUTION)
-    // still applies the EXECUTION_SPEED opt-out cleanly.
-    for flag in [
-        PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
-        PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
-    ] {
+    // still applies the EXECUTION_SPEED opt-out cleanly, and the 1 ms mixer timer
+    // opt-out is never dropped silently.
+    let flags: &[u32] = if disable_ecoqos {
+        &[
+            PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+            PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+        ]
+    } else {
+        &[PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION]
+    };
+    for &flag in flags {
         let keep = PROCESS_POWER_THROTTLING_STATE {
             Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
             ControlMask: flag,

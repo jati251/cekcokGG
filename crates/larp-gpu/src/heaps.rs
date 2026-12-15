@@ -235,14 +235,15 @@ impl Growth {
 // SAFETY: D3D12 heaps are free-threaded.
 unsafe impl Send for Pool {}
 
-static POOLS: Mutex<[Pool; KINDS]> = Mutex::new([const { Pool { heaps: Vec::new(), growth: Growth::Ready } }; KINDS]);
+static POOLS: [Mutex<Pool>; KINDS] =
+    [const { Mutex::new(Pool { heaps: Vec::new(), growth: Growth::Ready }) }; KINDS];
 
 /// Buffers placed, buffers given back, pieces lost (a buffer that took no
 /// private data), heaps released.
 static COUNT: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
-fn pools() -> std::sync::MutexGuard<'static, [Pool; KINDS]> {
-    POOLS.lock().unwrap_or_else(|e| e.into_inner())
+fn pool(kind: Kind) -> std::sync::MutexGuard<'static, Pool> {
+    POOLS[kind as usize].lock().unwrap_or_else(|e| e.into_inner())
 }
 
 // Adapted from iPixzl/larp's upload burst handling. Keep VODKA's
@@ -288,7 +289,7 @@ fn request_growth(device: &ID3D12Device) {
         let work = move || {
             while rx.recv().is_ok() {
                 let Some(_growth) = UPLOAD_GROWTH.begin(UPLOAD_WAIT) else { continue };
-                let needed = needs_room(&pools()[Kind::Upload as usize]);
+                let needed = needs_room(&pool(Kind::Upload));
                 if needed {
                     let _ = grow(&device, Kind::Upload, 0);
                 }
@@ -321,8 +322,7 @@ pub(crate) fn second() {
     let now = crate::host::now_ms();
     let mut retired = Vec::new();
     {
-        let mut pools = pools();
-        let pool = &mut pools[Kind::Upload as usize];
+        let mut pool = pool(Kind::Upload);
         let empty = pool.heaps.iter().flatten().filter(|h| h.empty()).count();
         for slot in &mut pool.heaps {
             if slot.as_ref().is_some_and(|h| h.empty() && trim_upload(empty, h.empty_since, now, pressure)) {
@@ -434,14 +434,16 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
     let one = crate::perf_flags::heap_grow_one();
     // Some(None) is a refusal, not a request for more space.
     let available = || {
-        let mut pools = pools();
-        let pool = &mut pools[kind as usize];
+        let mut pool = pool(kind);
         let fullest = pool
             .heaps
             .iter()
             .enumerate()
             .filter_map(|(i, h)| {
                 let h = h.as_ref()?;
+                if h.free_bytes < len {
+                    return None;
+                }
                 let (&at, &n) = h.free.iter().find(|&(_, &n)| n >= len)?;
                 Some((h.free_bytes, i, at, n))
             })
@@ -459,7 +461,7 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
             // Trigger background upload refill for any allocation size so small
             // command-list scratch chunks cannot drain the pool to zero and hit
             // a synchronous 128 MiB CreateHeap stall on a translator thread.
-            let ahead = should_prefill_upload(one, kind, pool);
+            let ahead = should_prefill_upload(one, kind, &pool);
             return Some(Some((result, ahead)));
         }
         (pool.growth != Growth::Ready && !pool.growth.allowed(crate::host::now_ms())).then_some(None)
@@ -533,12 +535,11 @@ fn grow(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
         if len == 0 {
             return None;
         }
-        let mut pools = pools();
-        let pool = &mut pools[kind as usize];
+        let mut pool = pool(kind);
         let previous = pool.growth;
         pool.growth = previous.failed(error, crate::host::now_ms());
         let state = pool.growth;
-        drop(pools);
+        drop(pool);
         if previous == Growth::Ready || (previous != state && state == Growth::Unsupported) {
             tracing::warn!(kind = kind as usize, ?error, ?state, "heap growth failed, falling back to committed buffers");
         }
@@ -552,8 +553,7 @@ fn grow(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
         free.insert(len, free_bytes);
     }
     let made = Heap { heap: heap.clone(), size, free, free_bytes, empty_since: (len == 0).then(crate::host::now_ms) };
-    let mut pools = pools();
-    let pool = &mut pools[kind as usize];
+    let mut pool = pool(kind);
     if len != 0 && matches!(pool.growth, Growth::RetryAfter(_)) {
         pool.growth = Growth::Ready;
     }
@@ -582,8 +582,7 @@ fn give(kind: Kind, heap: usize, at: u64, len: u64) {
 fn put_back(kind: Kind, heap: usize, mut at: u64, mut len: u64) {
     let retain = kind == Kind::Upload && crate::perf_flags::upload_heap_retain();
     let released = {
-        let mut pools = pools();
-        let pool = &mut pools[kind as usize];
+        let mut pool = pool(kind);
         let Some(Some(h)) = pool.heaps.get_mut(heap) else { return };
         h.free_bytes += len;
         if let Some((&before, &n)) = h.free.range(..at).next_back()
@@ -654,8 +653,8 @@ pub(crate) fn trim_idle_card_spare() {
     let Some(idle_ms) = card_spare_idle_ms(f, crate::cardmem::tight_budget()) else { return };
     let now = crate::host::now_ms();
     let released = {
-        let mut pools = pools();
-        pools[Kind::Card as usize].heaps.iter_mut()
+        let mut pool = pool(Kind::Card);
+        pool.heaps.iter_mut()
             .find(|h| h.as_ref().is_some_and(|h| spare_idle_for(h.empty_since, now, idle_ms)))
             .and_then(Option::take)
     };
@@ -784,8 +783,8 @@ mod tests {
             )
         };
         let snapshot = || {
-            let pools = pools();
-            let mut heaps = pools[Kind::Card as usize].heaps.iter().flatten();
+            let card = pool(Kind::Card);
+            let mut heaps = card.heaps.iter().flatten();
             let h = heaps.next().expect("one card heap");
             assert!(heaps.next().is_none());
             (h.heap.clone(), h.size, h.free_bytes, h.free.clone())
@@ -1036,7 +1035,9 @@ fn fixed_kind(kind: Kind, pool: crate::hostmem::Pool, len: u64) -> Kind {
 /// For the line of `crate::made`: buffers placed and given back since the
 /// start, pieces lost, heaps held, heaps released since the start.
 pub(crate) fn counts() -> [u64; 5] {
-    let heaps = pools().iter().map(|p| p.heaps.iter().flatten().count() as u64).sum();
+    let heaps = POOLS.iter().map(|p| {
+        p.lock().unwrap_or_else(|e| e.into_inner()).heaps.iter().flatten().count() as u64
+    }).sum();
     [
         COUNT[0].load(Ordering::Relaxed),
         COUNT[1].load(Ordering::Relaxed),

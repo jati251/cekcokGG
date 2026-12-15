@@ -12,6 +12,7 @@ mod inspect;
 mod mips;
 mod mods;
 mod pieces;
+mod rain;
 mod run;
 mod runtimes;
 mod shader;

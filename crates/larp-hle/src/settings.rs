@@ -132,6 +132,24 @@ static STATE: Mutex<Option<State>> = Mutex::new(None);
 /// hook reads while none does.
 static QUEUED: AtomicBool = AtomicBool::new(false);
 
+// The menu writes only the choice. The weather thread owns all game memory changes.
+static RAIN_FIX: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static RAIN_HOOK: AtomicBool = AtomicBool::new(false);
+
+/// None follows LARP_RAIN_FIX, so its environment value never locks F10.
+pub fn rain_fix() -> Option<bool> {
+    match RAIN_FIX.load(Ordering::Relaxed) {
+        1 => Some(false),
+        2 => Some(true),
+        _ => None,
+    }
+}
+
+/// Called once during startup, after the weather update hook is ready.
+pub fn set_rain_hook_available() {
+    RAIN_HOOK.store(true, Ordering::Relaxed);
+}
+
 fn state() -> std::sync::MutexGuard<'static, Option<State>> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -256,6 +274,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         },
         Target::DrawScale => parse_scale_env(&text, 0.20, 1.50),
         Target::CrowdDensity | Target::TrafficDensity => parse_scale_env(&text, 0.0, 1.50),
+        Target::RainFix => None,
     };
     match value {
         Some(v) => Some((text.trim().to_owned(), v)),
@@ -306,6 +325,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::CrowdDensity => crate::population::set_crowd(value.map(|v| v as f32)),
         Target::TrafficDensity => crate::population::set_traffic(value.map(|v| v as f32)),
         Target::PerformanceProfile => {}
+        Target::RainFix => RAIN_FIX.store(value.map_or(0, |v| if v == 0.0 { 1 } else { 2 }), Ordering::Relaxed),
         Target::Field { .. } | Target::OutputSize { .. } | Target::DrawScale => {}
     }
 }
@@ -325,6 +345,10 @@ fn ours_status(target: Target) -> String {
         Target::Hdr => larp_gpu::hdr::status(),
         Target::CrowdDensity => crate::population::crowd_status(),
         Target::TrafficDensity => crate::population::traffic_status(),
+        Target::RainFix if !RAIN_HOOK.load(Ordering::Relaxed) => {
+            "Rain Fix unavailable. Requires the weather hook for build 1.0.2.1.".into()
+        }
+        Target::RainFix => String::new(),
         Target::FirstPerson
         | Target::SkipIntro
         | Target::PerformanceProfile
@@ -880,6 +904,8 @@ fn apply_soft_defaults(
             }
             if ultra_light && !pascal_4gb {
                 apply_layer(ULTRA_LIGHT_SOFT_DEFAULTS, &mut ultra_light_applied);
+            } else if !handheld && !pascal_4gb && larp_gpu::console::is_sweet_spot() {
+                apply_layer(SWEET_SPOT_SOFT_DEFAULTS, &mut ultra_light_applied);
             }
             if handheld {
                 apply_layer(HANDHELD_SOFT_DEFAULTS, &mut handheld_applied);
@@ -1506,7 +1532,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::CrowdDensity
             | Target::TrafficDensity
             | Target::SkipIntro
-            | Target::PerformanceProfile => None,
+            | Target::PerformanceProfile
+            | Target::RainFix => None,
         }
     }
 }
@@ -1543,7 +1570,8 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::CrowdDensity
             | Target::TrafficDensity
             | Target::SkipIntro
-            | Target::PerformanceProfile => {}
+            | Target::PerformanceProfile
+            | Target::RainFix => {}
         }
     }
 }

@@ -102,6 +102,43 @@ pub fn read_optional(path: &Path) -> Result<String> {
 }
 
 pub fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
+    persist_staged(stage_write(path, data)?, path, || Ok(()))
+}
+
+// Adapted from readmet3xt-lab/Beer-by-Foxhound 7cfbd14 (GPL-3.0-or-later).
+// A scanner can briefly hold the destination open after a read. Keep the
+// synced file and recheck any concurrent edits before each replacement.
+pub(crate) fn persist_staged(
+    file: tempfile::NamedTempFile,
+    path: &Path,
+    check: impl FnMut() -> Result<()>,
+) -> Result<()> {
+    retry_persist(file, path, check, |file| file.persist(path), std::thread::sleep)
+}
+
+fn retry_persist(
+    mut file: tempfile::NamedTempFile,
+    path: &Path,
+    mut check: impl FnMut() -> Result<()>,
+    mut persist: impl FnMut(tempfile::NamedTempFile) -> Result<fs::File, tempfile::PersistError>,
+    mut sleep: impl FnMut(std::time::Duration),
+) -> Result<()> {
+    let mut retries = 20;
+    loop {
+        check()?;
+        match persist(file) {
+            Ok(_) => return Ok(()),
+            Err(e) if e.error.kind() == std::io::ErrorKind::PermissionDenied && retries > 0 => {
+                file = e.file;
+                retries -= 1;
+                sleep(std::time::Duration::from_millis(25));
+            }
+            Err(e) => return Err(e.error).with_context(|| format!("Replacing {}", path.display())),
+        }
+    }
+}
+
+pub fn stage_write(path: &Path, data: &[u8]) -> Result<tempfile::NamedTempFile> {
     use std::io::Write;
     let parent = path
         .parent()
@@ -110,9 +147,7 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
     file.write_all(data)?;
     file.as_file().sync_all()?;
-    file.persist(path)
-        .with_context(|| format!("Replacing {}", path.display()))?;
-    Ok(())
+    Ok(file)
 }
 
 pub fn path(data_dir: &Path) -> std::path::PathBuf {

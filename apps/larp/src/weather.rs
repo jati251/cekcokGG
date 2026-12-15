@@ -47,12 +47,21 @@ pub(crate) const fn is_night_hour(hour: i32) -> bool {
 pub(crate) fn is_night() -> bool {
     if AT.get().is_none() {
         let addr = CLOCK_ADDR.load(Ordering::Acquire);
-        if addr != 0 {
+        if addr != 0 && addr.is_multiple_of(align_of::<std::sync::atomic::AtomicI32>()) {
             // SAFETY: `CLOCK_ADDR` is `base + w.globals.clock` inside the mapped
             // title image's `.data` section, verified for this build's BLAKE3 hash.
-            let clk = unsafe { get::<DateTime>(addr) };
-            if clock_is_valid(&clk) {
-                let night = is_night_hour(clk.hour);
+            // Use atomic i32 loads for `year` (+12) and `hour` (+16) so concurrent
+            // recording workers never race with the game thread's clock update.
+            let year = unsafe {
+                std::sync::atomic::AtomicI32::from_ptr((addr + std::mem::offset_of!(DateTime, year)) as *mut i32)
+                    .load(Ordering::Relaxed)
+            };
+            let hour = unsafe {
+                std::sync::atomic::AtomicI32::from_ptr((addr + std::mem::offset_of!(DateTime, hour)) as *mut i32)
+                    .load(Ordering::Relaxed)
+            };
+            if (1970..=2100).contains(&year) && (0..24).contains(&hour) {
+                let night = is_night_hour(hour);
                 IS_NIGHT.store(night, Ordering::Relaxed);
                 return night;
             }
@@ -69,6 +78,10 @@ struct At {
 }
 
 static AT: OnceLock<At> = OnceLock::new();
+
+pub fn installed() -> bool {
+    AT.get().is_some()
+}
 
 fn at() -> &'static At {
     AT.get().expect("weather hooks installed before title runs")
@@ -981,6 +994,8 @@ extern "system" fn hook_update_dynamic() {
     let orig: extern "system" fn() =
         unsafe { std::mem::transmute(ORIG_UPDATE_DYNAMIC.load(Ordering::Acquire)) };
     orig();
+    // SAFETY: still on the title thread, immediately after its dynamic update.
+    unsafe { crate::rain::tick() };
 
     unsafe {
         if !weather_tables_ready(t) {

@@ -268,6 +268,11 @@ fn cpu_percent() -> Option<(f32, f32, f32)> {
     }
 
     let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(before) = last.0
+        && before.at.elapsed().as_secs_f32() < 1.0
+    {
+        return last.1;
+    }
     let now = read()?;
     match last.0 {
         Some(before) if now.at.duration_since(before.at).as_secs_f32() >= 1.0 => {

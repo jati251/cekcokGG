@@ -77,6 +77,8 @@ pub enum Target {
     SkipIntro,
     /// 3-tier performance preset (`low` [experimental], `balanced` [default], `high`).
     PerformanceProfile,
+    /// Live override of the launcher rain fix. Default follows LARP_RAIN_FIX.
+    RainFix,
 }
 
 impl Target {
@@ -102,6 +104,7 @@ impl Target {
             Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity => Some("100%"),
             Target::SkipIntro => Some("off"),
             Target::PerformanceProfile => Some("xbox-s"),
+            Target::RainFix => Some("launcher"),
         }
     }
 
@@ -126,7 +129,8 @@ impl Target {
             | Target::CrowdDensity
             | Target::TrafficDensity
             | Target::SkipIntro
-            | Target::PerformanceProfile => false,
+            | Target::PerformanceProfile
+            | Target::RainFix => false,
         }
     }
 }
@@ -565,6 +569,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: SWITCH,
         when: When::Start("the startup intro video plays once when the title boots"),
         env: Some("LARP_SKIP_INTRO"),
+    },
+    Setting {
+        key: "rain_fix",
+        page: Page::Picture,
+        label: "Rain Fix override (F10)",
+        about: "Default follows LARP_RAIN_FIX. On or Off overrides it immediately. Missions and cutscenes keep their own rain.",
+        target: Target::RainFix,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
     },
     Setting {
         key: "vignette",
