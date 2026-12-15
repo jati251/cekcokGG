@@ -2,7 +2,7 @@
 
 ![cekcokGG Banner](assets/banner.png)
 
-# cekcokGG `v0.6.11`
+# cekcokGG `v0.7.0`
 
 <p>
   <a href="README.md"><img src="https://img.shields.io/badge/EN-6366f1?style=for-the-badge" alt="EN" /></a>
@@ -11,7 +11,7 @@
 
 **Windows x64 Xbox Series compatibility layer** (forked from **VODKA** / `larp`) focused on smooth frame rates, lower RAM/VRAM usage, NVIDIA RTX, AMD Radeon, Intel Arc UMA handhelds, experimental Linux (Proton/Wine), and built-in **Bahasa Indonesia (`id-ID`)** localization.
 
-[![Version](https://img.shields.io/badge/version-v0.6.11-6366f1?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v0.7.0-6366f1?style=flat-square)](CHANGELOG.md)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20Linux%20(Proton%2FWine)-0ea5e9?style=flat-square)](#requirements)
 [![GPU](https://img.shields.io/badge/GPU-NVIDIA%20%7C%20AMD%20Radeon%20%7C%20Intel%20Arc-10b981?style=flat-square)](#requirements)
 [![Localization](https://img.shields.io/badge/id--ID-650%2C331%20entries-f59e0b?style=flat-square)](CHANGELOG.md)
@@ -56,11 +56,11 @@
    - **Language:** `English` or `Bahasa Indonesia (Mod)` *(built right into `cekcokgg.exe` — works offline, no extra JSON files needed)*.
    - *(Recommended before first launch)* Click **Prepare Shaders** to reduce in-game stutter.
 
-[↑ Top](#cekcokgg-v0611)
+[↑ Top](#cekcokgg-v070)
 
 ---
 
-## What's New in v0.6.11
+## What's New in v0.7.0
 
 - **VODKA v0.7.5 Rebase & Full Engine/Launcher Parity:** Rebased on VODKA v0.7.5 (`926b76c`) — keeping 100% cache compatibility (`v072_cache_compat`), Reflex 2 Frame Warp (`dlss-latewarp`) 1-click installer, DLSS 5 Neural Rendering, interactive F10 FOV slider, F9 `panel_scale`, Mods manager, redacted Diagnostics export, Window State persistence, Quick Play (`--play`), and Update Rollback History alongside cekcokGG's TrueType overlay, custom launcher UI, and embedded `id-ID` (`650,331` entries) localization.
 - **Faster Pipeline Compilation & Smart Hot-Set:** Ported 16-shard append-only pipeline blob packfiles (`pack-00.bin`..`pack-0f.bin`, >25% dead-byte auto-compaction), 2-phase parallel unique shader pre-translation, LPT compute scheduling, `GfxLane` representative-first/O(1) conflict rotation, `RwLock` warm manifest, and `LARP_HOT_PIPELINES` Smart Hot-Set (with automatic `hot-pipelines.txt` migration).
@@ -109,7 +109,7 @@
 
 </details>
 
-See [`CHANGELOG.md`](CHANGELOG.md) for the full version history. &nbsp;|&nbsp; [↑ Top](#cekcokgg-v0611)
+See [`CHANGELOG.md`](CHANGELOG.md) for the full version history. &nbsp;|&nbsp; [↑ Top](#cekcokgg-v070)
 
 ---
 
@@ -128,7 +128,7 @@ Dedicated CLI modes **`--console handheld`** (Intel Arc / UMA handhelds) and **`
 > [!NOTE]
 > Known visual/FPS traps (`LARP_RAM_TRIM`, `LARP_RTGI_ONLY`, Foveated `VRS+` on desktop, etc.) are documented in [`docs/THINGS_THAT_DONT_WORK.md`](docs/THINGS_THAT_DONT_WORK.md).
 
-[↑ Top](#cekcokgg-v0611)
+[↑ Top](#cekcokgg-v070)
 
 ---
 
@@ -144,7 +144,7 @@ Dedicated CLI modes **`--console handheld`** (Intel Arc / UMA handhelds) and **`
 - **Runtimes:** Direct3D 12 Agility SDK `1.620.2`, SDL3, and your GPU's upscaler DLLs — downloaded automatically before launch by `cekcokgg-launcher.exe`, `cekcokgg.exe`, or `scripts\get-runtimes.ps1`.
 - **Memory:** 16 GB RAM recommended (Windows pagefile enabled — the Launcher's **Setup** tab checks this for you).
 
-[↑ Top](#cekcokgg-v0611)
+[↑ Top](#cekcokgg-v070)
 
 ---
 
@@ -194,7 +194,7 @@ Linux x86-64 runs experimentally via **Proton (umu-launcher)** or **Wine + vkd3d
 - **Import LarpCity Saves:** Available in the Launcher **Setup** tab.
 - **Mods:** Put trusted `.dll` / `.asi` mods inside a `mods\` folder next to `cekcokgg.exe` (or set `LARP_MODS_DIR`; disable all with `LARP_NO_MODS=1`).
 
-[↑ Top](#cekcokgg-v0611)
+[↑ Top](#cekcokgg-v070)
 
 ---
 
@@ -213,7 +213,7 @@ Native 1:1 raw mouse aiming, context-aware driving/boat/aircraft controls, nativ
 | **`[` / `]`** | Adjust `AimSensitivity` live |
 | **`Alt+Enter`** | Toggle Borderless Fullscreen / Windowed |
 
-[↑ Top](#cekcokgg-v0611)
+[↑ Top](#cekcokgg-v070)
 
 ---
 
@@ -264,7 +264,7 @@ Check `%LOCALAPPDATA%\cekcokgg\data\<TITLE_ID>\crashes.log` and the **Console** 
 
 </details>
 
-[↑ Top](#cekcokgg-v0611)
+[↑ Top](#cekcokgg-v070)
 
 ---
 
@@ -320,7 +320,7 @@ For cross-building the Windows CLI on Linux, see [`linux/README.md`](linux/READM
 
 </details>
 
-[↑ Top](#cekcokgg-v0611)
+[↑ Top](#cekcokgg-v070)
 
 ---
 
@@ -359,7 +359,7 @@ For cross-building the Windows CLI on Linux, see [`linux/README.md`](linux/READM
 
 </details>
 
-[↑ Top](#cekcokgg-v0611)
+[↑ Top](#cekcokgg-v070)
 
 ---
 
@@ -392,7 +392,7 @@ flowchart LR
 
 </details>
 
-[↑ Top](#cekcokgg-v0611)
+[↑ Top](#cekcokgg-v070)
 
 ---
 

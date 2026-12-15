@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.11 — cekcokGG on VODKA v0.7.5 Base
+## 0.7.0 — cekcokGG on VODKA v0.7.5 Base
 
 ### Base, UI & Localization
 - **VODKA v0.7.5 Engine & Launcher Backend:** Rebased on VODKA v0.7.5 (`926b76c`) with 100% `v072_cache_compat` cache preservation, Reflex 2 Frame Warp (`dlss-latewarp`) 1-click installer, DLSS 5 Neural Rendering (`dlss-nr`), interactive F10 FOV slider, F9 `panel_scale`, Mods manager, redacted Diagnostics export, Window State persistence, Quick Play (`--play`), and Update Rollback History.
