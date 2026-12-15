@@ -41,7 +41,7 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, Once, OnceLock};
+use std::sync::{Mutex, Once, OnceLock, RwLock};
 
 use larp_shader::emit::Strips;
 
@@ -96,6 +96,7 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_PIPELINE_RECOVERY",
     "LARP_NV_COMPILER_PRIO",
     "LARP_LAZY_PIPELINES",
+    "LARP_HOT_PIPELINES",
     "LARP_LAZY_DRAWN_REPLAY",
     "LARP_CUT_PSO_PRELOAD",
     "LARP_WARM_SIBLINGS",
@@ -222,6 +223,8 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_LIGHTING_PROF",
     "LARP_P11_SPLIT",
     "LARP_RT_PHASE_BOOST",
+    "LARP_PRETRANSLATE_SHADERS",
+    "LARP_PIPELINE_PACKFILES",
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 3] = ["LARP_PRELOAD_", "LARP_LOG_", "LARP_FRAME_WARP"];
@@ -295,7 +298,7 @@ struct Loaded {
     mode: Mode,
     path: PathBuf,
     identity: [u8; IDENTITY],
-    state: Mutex<State>,
+    state: RwLock<State>,
     trimmed: Once,
 }
 
@@ -309,8 +312,12 @@ static MANIFEST: OnceLock<Loaded> = OnceLock::new();
 /// One save at a time, in the order their contents were taken.
 static FLUSHING: Mutex<()> = Mutex::new(());
 
-fn state(loaded: &Loaded) -> std::sync::MutexGuard<'_, State> {
-    loaded.state.lock().unwrap_or_else(|e| e.into_inner())
+fn state_read(loaded: &Loaded) -> std::sync::RwLockReadGuard<'_, State> {
+    loaded.state.read().unwrap_or_else(|e| e.into_inner())
+}
+
+fn state_write(loaded: &Loaded) -> std::sync::RwLockWriteGuard<'_, State> {
+    loaded.state.write().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Reads the manifest of this build, if it is on (`make::listed`, before
@@ -332,7 +339,7 @@ pub(crate) fn load() {
     let began = std::time::Instant::now();
     let Some(identity) = identity_now(dir) else { return };
     let (loaded, found) = load_from(dir, identity, mode);
-    let count = state(&loaded).entries.len();
+    let count = state_read(&loaded).entries.len();
     if MANIFEST.set(loaded).is_err() {
         return;
     }
@@ -381,7 +388,7 @@ fn load_from(dir: &Path, identity: [u8; IDENTITY], mode: Mode) -> (Loaded, &'sta
         }
         Err(reason) => (Entries::new(), reason),
     };
-    let state = Mutex::new(State { entries, dirty: false });
+    let state = RwLock::new(State { entries, dirty: false });
     (Loaded { mode, path, identity, state, trimmed: Once::new() }, found)
 }
 
@@ -390,12 +397,17 @@ pub(crate) fn mode() -> Mode {
     MANIFEST.get().map_or(Mode::Off, |loaded| loaded.mode)
 }
 
-/// The blob's name the manifest has for the title pipeline with `key`.
-pub(crate) fn expected(key: &str) -> Option<String> {
+/// The 16-byte blob name the manifest has for the title pipeline with `key`
+/// without allocating a hex `String`.
+pub(crate) fn expected_bytes(key: &str) -> Option<[u8; 16]> {
     let loaded = MANIFEST.get()?;
     let key = hex16(key)?;
-    let name = *state(loaded).entries.get(&key)?;
-    Some(to_hex(&name))
+    state_read(loaded).entries.get(&key).copied()
+}
+
+/// The blob's name the manifest has for the title pipeline with `key`.
+pub(crate) fn expected(key: &str) -> Option<String> {
+    expected_bytes(key).map(|name| to_hex(&name))
 }
 
 /// The title pipeline with `key` was made, loaded or passed over under the
@@ -406,7 +418,7 @@ pub(crate) fn expected(key: &str) -> Option<String> {
 /// and would pass the pipeline over for an older one of another name.
 pub(crate) fn note(key: &str, name: Option<String>, run_own: bool) {
     let Some(loaded) = MANIFEST.get() else { return };
-    let mut state = state(loaded);
+    let mut state = state_write(loaded);
     if described_into(&mut state.entries, key, name.as_deref(), run_own) {
         state.dirty = true;
     }
@@ -429,7 +441,7 @@ fn note_into(entries: &mut Entries, key: &str, name: &str) -> bool {
 /// Drops the entry of the title pipeline with `key`.
 pub(crate) fn forget(key: &str) {
     let (Some(loaded), Some(key)) = (MANIFEST.get(), hex16(key)) else { return };
-    let mut state = state(loaded);
+    let mut state = state_write(loaded);
     if state.entries.remove(&key).is_some() {
         state.dirty = true;
     }
@@ -456,7 +468,7 @@ pub(crate) fn verified(key: &str, expected: &str, actual: Option<&str>) -> bool 
 /// An executable change can rebuild the manifest entirely from existing
 /// blobs. Neither new blob writes nor new title creations are required.
 pub(super) fn waiting() -> bool {
-    MANIFEST.get().is_some_and(|loaded| state(loaded).dirty)
+    MANIFEST.get().is_some_and(|loaded| state_read(loaded).dirty)
 }
 
 /// Writes the manifest if it changed (`blobs::save_created`): the number of
@@ -469,7 +481,7 @@ pub(crate) fn flush() -> Option<io::Result<usize>> {
 fn flush_loaded(loaded: &Loaded) -> Option<io::Result<usize>> {
     let _one = FLUSHING.lock().unwrap_or_else(|e| e.into_inner());
     let (count, mut bytes) = {
-        let mut state = state(loaded);
+        let mut state = state_write(loaded);
         if !state.dirty {
             return None;
         }
@@ -490,7 +502,7 @@ fn flush_loaded(loaded: &Loaded) -> Option<io::Result<usize>> {
             Some(Ok(count))
         }
         Err(e) => {
-            state(loaded).dirty = true;
+            state_write(loaded).dirty = true;
             Some(Err(e))
         }
     }
@@ -626,7 +638,7 @@ fn hex16(text: &str) -> Option<[u8; 16]> {
     Some(bytes)
 }
 
-fn to_hex(bytes: &[u8; 16]) -> String {
+pub(crate) fn to_hex(bytes: &[u8; 16]) -> String {
     use std::fmt::Write;
     bytes.iter().fold(String::with_capacity(32), |mut text, b| {
         let _ = write!(text, "{b:02x}");
@@ -995,6 +1007,10 @@ mod tests {
         for knob in RUNTIME_ONLY {
             assert!(!affects_blobs(OsStr::new(knob)), "{knob}");
         }
+    }
+
+    fn state(loaded: &Loaded) -> std::sync::RwLockWriteGuard<'_, State> {
+        state_write(loaded)
     }
 
     fn name(n: u8) -> [u8; 16] {

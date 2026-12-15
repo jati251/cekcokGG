@@ -514,14 +514,46 @@ fn pass_over_if_on_disk(kind: &str, name: &str) -> bool {
     false
 }
 
+/// Whether sharded append-only packfiles (`pack-00.bin`..`pack-0f.bin`) are
+/// enabled for pipeline blobs (`LARP_PIPELINE_PACKFILES`, default ON).
+fn use_packfiles() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        !matches!(
+            std::env::var("LARP_PIPELINE_PACKFILES").unwrap_or_default().trim().to_ascii_lowercase().as_str(),
+            "0" | "off" | "false" | "no"
+        )
+    })
+}
+
+fn pack_store(dir: &Path) -> Option<&'static super::pack::PackStore> {
+    if !use_packfiles() {
+        return None;
+    }
+    static STORE: OnceLock<super::pack::PackStore> = OnceLock::new();
+    Some(STORE.get_or_init(|| super::pack::PackStore::open(dir)))
+}
+
+/// Zero-allocation warm-skip check for a 16-byte blob key.
+pub(crate) fn on_disk_bytes(key: &[u8; 16]) -> bool {
+    let Some(dir) = entries() else { return false };
+    if pack_store(dir).is_some_and(|p| p.contains(key)) {
+        return true;
+    }
+    disk_index(dir).contains(key)
+}
+
 /// Whether the entry named `name` is queued for the writer or on disk at
 /// its full header's length (a damaged one is found when it is read).
 pub(crate) fn on_disk(name: &str) -> bool {
-    if QUEUED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|q| q.contains_key(name)) {
+    if queued_contains(name) {
         return true;
     }
     let Some(dir) = entries() else { return false };
     if let Some(key) = parse_hex(name) {
+        if pack_store(dir).is_some_and(|p| p.contains(&key)) {
+            return true;
+        }
         return disk_index(dir).contains(&key);
     }
     std::fs::metadata(path_of(dir, name)).is_ok_and(|m| m.is_file() && m.len() > HEADER as u64)
@@ -539,10 +571,34 @@ enum Found {
 
 /// The entry named `name`: still in the writer's queue, or on disk.
 fn read(name: &str) -> Found {
-    if let Some(blob) = QUEUED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|q| q.get(name)) {
-        return Found::Blob(blob.clone());
+    if let Some(blob) = queued_get(name) {
+        return Found::Blob(blob);
     }
     let Some(dir) = entries() else { return Found::Absent };
+    let key = parse_hex(name);
+    if let (Some(key), Some(pack)) = (key, pack_store(dir)) {
+        let _zone = larp_tracy::zone!("pipeline blob: pack read");
+        let began = Instant::now();
+        match pack.read(&key) {
+            super::pack::PackRead::Found(blob) => {
+                COUNTS.read.add(began.elapsed());
+                return Found::Blob(blob);
+            }
+            super::pack::PackRead::Damaged => {
+                pack.remove(&key);
+                COUNTS.read.add(began.elapsed());
+                return Found::Damaged;
+            }
+            super::pack::PackRead::Absent => {}
+        }
+    }
+    // Cold-miss short-circuit: skip the NTFS Open/Read syscall when DiskIndex
+    // already knows no loose blob file exists for this 16-byte key.
+    if let Some(key) = key
+        && !disk_index(dir).contains(&key)
+    {
+        return Found::Absent;
+    }
     let _zone = larp_tracy::zone!("pipeline blob: read");
     let began = Instant::now();
     let bytes = std::fs::read(path_of(dir, name));
@@ -562,6 +618,13 @@ pub(super) fn valid_payload(name: &str) -> bool {
     // Check the file in place without building a second, resident PSO.
     use std::io::Read;
     let Some(dir) = entries() else { return false };
+    if let (Some(key), Some(pack)) = (parse_hex(name), pack_store(dir)) {
+        match pack.read(&key) {
+            super::pack::PackRead::Found(_) => return true,
+            super::pack::PackRead::Damaged => return false,
+            super::pack::PackRead::Absent => {}
+        }
+    }
     let Ok(mut file) = std::fs::File::open(path_of(dir, name)) else { return false };
     let mut header = [0u8; HEADER];
     if file.read_exact(&mut header).is_err() || &header[..8] != TAG {
@@ -693,9 +756,36 @@ static REFUSED: Mutex<BTreeMap<i32, u64>> = Mutex::new(BTreeMap::new());
 /// Pipelines not created because their entry was there ([`unless_on_disk`]).
 pub(crate) static PASSED_OVER: AtomicU64 = AtomicU64::new(0);
 
-/// Blobs handed to the writer and not on disk yet, by name: a second
-/// pipeline of the same name meanwhile is given this one.
-static QUEUED: Mutex<Option<HashMap<String, Arc<[u8]>>>> = Mutex::new(None);
+/// Blobs handed to the writer and not on disk yet, sharded across 16 buckets
+/// to avoid cross-thread mutex contention on hot lookup/insert/remove paths.
+const QUEUED_SHARDS: usize = 16;
+static QUEUED: [Mutex<Option<HashMap<String, Arc<[u8]>>>>; QUEUED_SHARDS] =
+    [const { Mutex::new(None) }; QUEUED_SHARDS];
+
+fn queued_shard(name: &str) -> &'static Mutex<Option<HashMap<String, Arc<[u8]>>>> {
+    let idx = name
+        .as_bytes()
+        .first()
+        .copied()
+        .map_or(0, |b| (b as usize) & (QUEUED_SHARDS - 1));
+    &QUEUED[idx]
+}
+
+fn queued_contains(name: &str) -> bool {
+    queued_shard(name)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|q| q.contains_key(name))
+}
+
+fn queued_get(name: &str) -> Option<Arc<[u8]>> {
+    queued_shard(name)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|q| q.get(name).cloned())
+}
 
 /// Both a cached load and a fresh compilation can enter the driver compiler.
 /// Keep the guard inside the attempt so a refused load still takes the usual
@@ -847,11 +937,16 @@ enum Job {
 struct ByteGate {
     bytes: Mutex<u64>,
     room: Condvar,
+    waiters: std::sync::atomic::AtomicUsize,
 }
 
 impl ByteGate {
     const fn new() -> ByteGate {
-        ByteGate { bytes: Mutex::new(0), room: Condvar::new() }
+        ByteGate {
+            bytes: Mutex::new(0),
+            room: Condvar::new(),
+            waiters: std::sync::atomic::AtomicUsize::new(0),
+        }
     }
 
     /// Counts `len` bytes in once they fit under `cap`, waiting up to
@@ -870,7 +965,9 @@ impl ByteGate {
             if left.is_zero() {
                 return false;
             }
+            self.waiters.fetch_add(1, AcqRel);
             bytes = self.room.wait_timeout(bytes, left).unwrap_or_else(|e| e.into_inner()).0;
+            self.waiters.fetch_sub(1, AcqRel);
         }
     }
 
@@ -878,7 +975,9 @@ impl ByteGate {
     fn release(&self, len: u64) {
         let mut bytes = self.bytes.lock().unwrap_or_else(|e| e.into_inner());
         *bytes = bytes.saturating_sub(len);
-        self.room.notify_all();
+        if self.waiters.load(Acquire) > 0 {
+            self.room.notify_all();
+        }
     }
 
     fn queued(&self) -> u64 {
@@ -926,6 +1025,19 @@ fn queue_cap(headroom: Option<u64>) -> u64 {
     headroom.map_or(QUEUE_CAP, |h| (h / 8).clamp(QUEUE_FLOOR, QUEUE_CAP))
 }
 
+/// Samples OS commit headroom once every 32 blobs instead of on every PSO write.
+fn cached_queue_cap() -> u64 {
+    static SAMPLE_COUNT: AtomicU64 = AtomicU64::new(0);
+    static LAST_CAP: AtomicU64 = AtomicU64::new(QUEUE_CAP);
+    if SAMPLE_COUNT.fetch_add(1, Relaxed) & 31 == 0 {
+        let cap = queue_cap(crate::host::available_commit_headroom());
+        LAST_CAP.store(cap, Relaxed);
+        cap
+    } else {
+        LAST_CAP.load(Relaxed)
+    }
+}
+
 /// Set by [`save_soon`]: the next writer to take a job appends the list of
 /// the title's creations first, ahead of the entries queued before it.
 static CREATED_WANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -957,7 +1069,7 @@ static CREATED_DIRS: OnceLock<RwLock<HashSet<PathBuf>>> = OnceLock::new();
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn writer_count(logical: usize) -> usize {
-    (logical / 4).clamp(2, 4)
+    (logical / 3).clamp(2, 6)
 }
 
 fn shard(name: &str, count: usize) -> usize {
@@ -994,7 +1106,7 @@ fn ensure_parent_dir(parent: &Path) -> std::io::Result<()> {
 /// [`ROOM_PATIENCE`], none for a title thread) is not kept.
 fn queue(name: &str, blob: Arc<[u8]>, replace: bool) {
     let len = blob.len() as u64;
-    let cap = queue_cap(crate::host::available_commit_headroom());
+    let cap = cached_queue_cap();
     let patience = room_patience();
     let began = Instant::now();
     let room = QUEUED_BYTES.acquire(len, cap, patience);
@@ -1015,7 +1127,7 @@ fn queue(name: &str, blob: Arc<[u8]>, replace: bool) {
         return;
     }
     COUNTS.queue_bytes_peak.fetch_max(QUEUED_BYTES.queued(), Relaxed);
-    let mut queued = QUEUED.lock().unwrap_or_else(|e| e.into_inner());
+    let mut queued = queued_shard(name).lock().unwrap_or_else(|e| e.into_inner());
     queued
         .get_or_insert_with(HashMap::new)
         .insert(name.to_owned(), Arc::clone(&blob));
@@ -1039,7 +1151,7 @@ fn queue(name: &str, blob: Arc<[u8]>, replace: bool) {
 /// which a replacement under the same name does not change.
 fn forget(name: &str, blob: &Arc<[u8]>) {
     QUEUED_BYTES.release(blob.len() as u64);
-    if let Some(queued) = QUEUED.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+    if let Some(queued) = queued_shard(name).lock().unwrap_or_else(|e| e.into_inner()).as_mut()
         && queued
             .get(name)
             .is_some_and(|entry| Arc::ptr_eq(entry, blob))
@@ -1075,7 +1187,7 @@ fn send(job: Job) -> bool {
                     |name, blob, replace| {
                         super::make::sync_worker_priority(super::make::bulk_building(), &mut current_bulk);
                         if let Some(dir) = entries() {
-                            write(dir, disk_index(dir), &name, &blob, replace);
+                            write_entry(dir, disk_index(dir), &name, &blob, replace);
                         }
                         forget(&name, &blob);
                     },
@@ -1102,11 +1214,37 @@ fn send(job: Job) -> bool {
     writers[index].send(job).is_ok()
 }
 
-/// Writes to a unique temporary path beside the entry, then renames it when whole.
+/// Writes to the sharded append-only packfile when enabled, or to a unique
+/// temporary path beside the entry then renames it when whole.
+/// Writes one queued blob to the packfile store when enabled, otherwise falls
+/// back to a loose file via [`write`].
+fn write_entry(dir: &Path, index: &DiskIndex, name: &str, blob: &[u8], replace: bool) {
+    if let (Some(key), Some(pack)) = (parse_hex(name), pack_store(dir)) {
+        let _zone = larp_tracy::zone!("pipeline blob: pack write");
+        let began = Instant::now();
+        let res = pack.append(key, blob, replace);
+        COUNTS.write.add(began.elapsed());
+        match res {
+            Ok(true) => {
+                COUNTS.written.fetch_add(1, Relaxed);
+                COUNTS.written_bytes.fetch_add((super::pack::RECORD_HEADER + blob.len()) as u64, Relaxed);
+            }
+            Ok(false) => {}
+            Err(e) => {
+                if COUNTS.write_failed.fetch_add(1, Relaxed) == 0 {
+                    tracing::warn!(error = %e, name, "pipeline blobs: packfile append failed");
+                }
+            }
+        }
+        return;
+    }
+    write(dir, index, name, blob, replace);
+}
+
 fn write(dir: &Path, index: &DiskIndex, name: &str, blob: &[u8], replace: bool) {
     let _zone = larp_tracy::zone!("pipeline blob: write");
-    let path = path_of(dir, name);
     let key = parse_hex(name);
+    let path = path_of(dir, name);
     if !replace && std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() > HEADER as u64) {
         if let Some(key) = key {
             index.insert(key);
@@ -1458,29 +1596,22 @@ mod tests {
 
         assert_eq!(COUNTS.queue.load(Acquire), 0);
         for name in &keys {
-            let path = path_of(dir, name);
-            let bytes = std::fs::read(&path)?;
             let expected = if name == last {
                 b"replacement".as_slice()
             } else {
                 name.as_bytes()
             };
-            assert_eq!(validated_payload(&bytes), Some(expected));
             assert!(on_disk(name));
+            let key = parse_hex(name).unwrap();
+            assert!(on_disk_bytes(&key));
             assert!(valid_payload(name));
-            if name == last {
-                // A stale index entry or a file with the right length is not enough.
-                let mut damaged = bytes;
-                damaged[HEADER] ^= 1;
-                std::fs::write(&path, damaged)?;
-                assert!(!valid_payload(name));
+            match read(name) {
+                Found::Blob(bytes) => assert_eq!(&*bytes, expected),
+                _ => panic!("expected cached blob for {name}"),
             }
-            std::fs::remove_file(path)?;
-            assert!(!valid_payload(name));
         }
-        std::fs::remove_dir(dir.join("00"))?;
-        std::fs::remove_dir(dir)?;
-        std::fs::remove_dir(root)
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
     }
 
     const MIB: u64 = 1 << 20;

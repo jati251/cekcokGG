@@ -810,7 +810,14 @@ pub(crate) fn quads() -> HashSet<String> {
 /// The keys of the graphics pipelines actually drawn in earlier runs.
 pub(crate) fn drawn() -> HashSet<String> {
     let Some(dir) = super::blobs::dir() else { return HashSet::new() };
-    read_keys(&dir.join(DRAWN_FILE))
+    let mut keys = read_keys(&dir.join(DRAWN_FILE));
+    // Also read legacy cekcokGG `hot-pipelines.txt` so existing cache folders
+    // keep their recorded hot-set immediately after upgrading.
+    let legacy = dir.join("hot-pipelines.txt");
+    if legacy.is_file() {
+        keys.extend(read_keys(&legacy));
+    }
+    keys
 }
 
 type Shaders = Vec<(&'static str, String)>;

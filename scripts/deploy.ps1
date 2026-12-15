@@ -27,11 +27,35 @@ try {
                 if (-not (Test-Path -LiteralPath $destShaders -PathType Container)) {
                     New-Item -ItemType Directory -Path $destShaders -Force | Out-Null
                 }
-                # Remove stale shader metadata/files not present in target\shader-replace
+                # Parse retired shaders so deploy matches release packaging and does not trigger retired-shader warnings.
+                $retiredShaders = @()
+                $retiredRsPath = Join-Path $repo 'crates\larp-gpu\src\retired_shaders.rs'
+                if (Test-Path -LiteralPath $retiredRsPath -PathType Leaf) {
+                    $retiredRs = Get-Content -Raw -LiteralPath $retiredRsPath
+                    $retiredBlock = [regex]::Match($retiredRs, '(?s)const RETIRED:\s*&\[&str\]\s*=\s*&\[(.*?)\];').Groups[1].Value
+                    $retiredShaders = @([regex]::Matches($retiredBlock, '"([0-9a-f]{16}\.(?:compute|pixel|vertex|mesh))"') |
+                        ForEach-Object { $_.Groups[1].Value.ToLowerInvariant() })
+                }
+                $isRetired = {
+                    param([string]$fileName)
+                    $stem = [IO.Path]::GetFileNameWithoutExtension($fileName).ToLowerInvariant()
+                    $retiredShaders -contains $stem
+                }
+
+                # Remove stale or retired shader metadata/files from destination
                 Get-ChildItem -LiteralPath $destShaders -File | Where-Object {
-                    -not (Test-Path -LiteralPath (Join-Path $builtShaders $_.Name) -PathType Leaf)
+                    (& $isRetired $_.Name) -or -not (Test-Path -LiteralPath (Join-Path $builtShaders $_.Name) -PathType Leaf)
                 } | Remove-Item -Force
-                Copy-Item -Path (Join-Path $builtShaders '*') -Destination $destShaders -Recurse -Force
+
+                # Copy active root shader files (excluding retired ones) and subdirectories (e.g. nvidia-od)
+                Get-ChildItem -LiteralPath $builtShaders -File | Where-Object {
+                    -not (& $isRetired $_.Name)
+                } | ForEach-Object {
+                    Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $destShaders $_.Name) -Force
+                }
+                Get-ChildItem -LiteralPath $builtShaders -Directory | ForEach-Object {
+                    Copy-Item -LiteralPath $_.FullName -Destination $destShaders -Recurse -Force
+                }
             }
         }
     }

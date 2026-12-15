@@ -233,6 +233,18 @@ impl Translated {
 }
 
 impl Shader {
+    /// Byte length of the title's shader container (used for LPT scheduling).
+    #[inline]
+    pub(super) fn container_len(&self) -> usize {
+        self.container.len()
+    }
+
+    /// Whether this shader has already been translated into host DXIL.
+    #[inline]
+    pub(super) fn is_translated(&self) -> bool {
+        self.translated.get().is_some()
+    }
+
     /// Returns whether this compute shader has a spilled user-data table
     /// (console ray-tracing structure builder), caching the result (#1700).
     pub(crate) fn is_builder_spilled(&self) -> bool {
@@ -1305,6 +1317,7 @@ pub(crate) mod host;
 pub(crate) mod samplers;
 mod make;
 mod manifest;
+mod pack;
 
 pub use host::compiler_guard::with_offline_shader;
 

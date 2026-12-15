@@ -30,7 +30,7 @@
 //! passes and frames read ([`Pending::lasting`]).
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -540,12 +540,12 @@ impl Pending {
         let warming = !is_compute && !keep_preload && self.asked.load(Ordering::Relaxed) == u64::MAX;
         #[cfg(feature = "diagnostics")]
         self.evidence.record_make(is_compute, keep_preload, warming, self.first_request_frame().is_some());
-        let expected = if warming { super::manifest::expected(&self.key) } else { None };
+        let expected = if warming { super::manifest::expected_bytes(&self.key) } else { None };
         let decision = super::manifest::warm_decision(
             super::manifest::mode(),
             warming,
             expected.is_some(),
-            expected.as_deref().is_some_and(super::blobs::on_disk),
+            expected.as_ref().is_some_and(super::blobs::on_disk_bytes),
         );
         let skip = decision == super::manifest::Warm::Skip;
         let warmed = warm_or_make(
@@ -554,9 +554,10 @@ impl Pending {
                 forget_described();
                 let (made, passed) = super::blobs::unless_on_disk(warming, host);
                 let name = super::blobs::take_last_name();
-                let checked = match (decision, expected.as_deref()) {
+                let checked = match (decision, expected.as_ref()) {
                     (super::manifest::Warm::Verify, Some(expected)) => {
-                        super::manifest::verified(&self.key, expected, name.as_deref())
+                        let expected_hex = super::manifest::to_hex(expected);
+                        super::manifest::verified(&self.key, &expected_hex, name.as_deref())
                     }
                     _ => true,
                 };
@@ -721,6 +722,11 @@ impl Pending {
             let key = Arc::as_ptr(s) as usize | usize::from(quad && s.stage == "pixel");
             (key, &s.compile_started)
         })
+    }
+
+    /// Total container bytecode size across this pipeline's stages (for LPT scheduling).
+    fn shader_bytes(&self) -> usize {
+        self.shaders.iter().map(|s| s.container_len()).sum()
     }
 
     /// Whether what a draw or dispatch with it would have written can be
@@ -1539,6 +1545,110 @@ fn queue(p: &Arc<Pending>) {
     }
 }
 
+/// Queues a batch of pipelines under a single `QUEUE` lock and a single
+/// `notify_all()`, avoiding tens of thousands of per-entry lock/wake pairs
+/// during startup replay (`listed()`).
+fn queue_batch(batch: &[Arc<Pending>]) {
+    if batch.is_empty() {
+        return;
+    }
+    if !workers() {
+        for p in batch {
+            queue(p);
+        }
+        return;
+    }
+    let mut added = 0u64;
+    {
+        let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        for p in batch {
+            if p.warmed.load(Ordering::Relaxed)
+                || p.shaders.is_empty()
+                || super::skipped_shader(&p.shaders).is_some()
+            {
+                continue;
+            }
+            if let Some(new) = q.push(p, QUEUED)
+                && new
+            {
+                added += 1;
+            }
+        }
+        if added > 0 {
+            let total = WAITING.fetch_add(added, Ordering::Relaxed) + added;
+            PEAK.fetch_max(total, Ordering::Relaxed);
+            Work::Any.signal().notify_all();
+        }
+    }
+}
+
+/// Phase-1 non-overlapping parallel unique shader pre-translation across all
+/// logical cores (LPT-ordered, largest containers first) before PSO workers
+/// start D3D12 driver compilation (`LARP_PRETRANSLATE_SHADERS`, default ON).
+fn pretranslate_shaders_sync(batch: &[Arc<Pending>]) {
+    let enabled = !matches!(
+        std::env::var("LARP_PRETRANSLATE_SHADERS").unwrap_or_default().trim().to_ascii_lowercase().as_str(),
+        "0" | "off" | "false" | "no"
+    );
+    if !enabled || batch.is_empty() {
+        return;
+    }
+    let manifest_on = super::manifest::mode() == super::manifest::Mode::On;
+    let mut seen: HashSet<usize> = HashSet::new();
+    let mut unique: Vec<Arc<Shader>> = Vec::new();
+    for p in batch {
+        if p.warmed.load(Ordering::Relaxed)
+            || p.shaders.is_empty()
+            || super::skipped_shader(&p.shaders).is_some()
+        {
+            continue;
+        }
+        // Skip shaders belonging only to pipelines that the warm manifest will pass over.
+        if manifest_on
+            && !p.computes()
+            && p.preload_tier() == TIER_NONE
+            && super::manifest::expected_bytes(&p.key).is_some_and(|b| super::blobs::on_disk_bytes(&b))
+        {
+            continue;
+        }
+        for s in &p.shaders {
+            if !s.is_translated() && seen.insert(Arc::as_ptr(s) as usize) {
+                unique.push(Arc::clone(s));
+            }
+        }
+    }
+    if unique.len() < 4 {
+        return;
+    }
+    // LPT order: start the heaviest DXBC->DXIL translations first.
+    unique.sort_unstable_by_key(|s| std::cmp::Reverse(s.container_len()));
+    let threads = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(unique.len())
+        .clamp(1, 32);
+    let next = AtomicUsize::new(0);
+    let began = Instant::now();
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    if i >= unique.len() {
+                        break;
+                    }
+                    let _ = unique[i].translated();
+                }
+            });
+        }
+    });
+    tracing::info!(
+        shaders = unique.len(),
+        threads,
+        ms = began.elapsed().as_millis() as u64,
+        "pipelines: pre-translated unique shaders (phase 1)"
+    );
+}
+
 /// Lazy mode skips replay of the full creation list. Still prepare the
 /// pipelines a cutscene cannot afford to wait on during its first shots.
 fn lazy_pipelines() -> bool {
@@ -1674,6 +1784,43 @@ fn mark_prediction(p: &Pending, lazy: bool, cuts: bool, sibling: bool, count: &A
     }
 }
 
+/// `LARP_HOT_PIPELINES`: Smart Hot-Set precompilation.
+/// When active (explicit `1`/`on`/`true`/`yes`, or automatically once at least
+/// [`SMART_HOT_MIN_HISTORY`] drawn gameplay pipelines are recorded in
+/// `drawn-pipelines.txt`), precompiles all compute pipelines plus previously
+/// drawn graphics pipelines and their exact quad-mask variants, skipping cold
+/// graphics permutations until first draw. Opt out with `LARP_HOT_PIPELINES=0`.
+fn parse_hot_pipelines_env(raw: Option<&str>) -> Option<bool> {
+    match raw?.trim().to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" | "yes" => Some(true),
+        "0" | "off" | "false" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+fn resolve_hot_pipelines_only_for(raw: Option<&str>, default_on: bool) -> bool {
+    parse_hot_pipelines_env(raw).unwrap_or(default_on)
+}
+
+const SMART_HOT_MIN_HISTORY: usize = 100;
+
+fn hot_pipelines_only() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let raw = std::env::var("LARP_HOT_PIPELINES").ok();
+        let has_history = prior_draws().len() >= SMART_HOT_MIN_HISTORY;
+        let on = resolve_hot_pipelines_only_for(raw.as_deref(), has_history);
+        if on {
+            tracing::info!(
+                hot_pipelines = prior_draws().len(),
+                auto = raw.is_none(),
+                "pipelines: Smart Hot-Set precompile active (all compute + previously drawn graphics + exact quads)"
+            );
+        }
+        on
+    })
+}
+
 fn preload_on_creation(lazy: bool, compute: bool, tier: u8) -> bool {
     !lazy || compute || matches!(tier, TIER_DRAWN | TIER_PREDICTED)
 }
@@ -1707,10 +1854,11 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
     } else if plan.cuts {
         mark_prediction(&p, lazy, true, false, &CUTS);
     }
-    if preload_on_creation(lazy, p.computes(), p.preload_tier()) {
+    let hot_only = !lazy && hot_pipelines_only();
+    if preload_on_creation(lazy || hot_only, p.computes(), p.preload_tier()) {
         queue(&p);
     }
-    if lazy && !p.computes() && prior_quads().contains(p.key()) {
+    if (lazy || hot_only) && !p.computes() && prior_quads().contains(p.key()) {
         let q = shared(Pending::quad_of(&p));
         q.mark_preload_drawn();
         queue(&q);
@@ -1767,6 +1915,39 @@ fn select_lazy(
     });
 }
 
+/// Smart Hot-Set filter for non-lazy warm runs: keeps all compute pipelines,
+/// previously drawn graphics pipelines (and their quad bases), plus optional
+/// predicted siblings/cuts before loading any shader containers from disk.
+fn select_hot(
+    list: &mut Vec<super::created::Listed>,
+    history: (&HashSet<String>, &HashSet<String>),
+    siblings: &HashSet<String>,
+    predict_cuts: bool,
+) {
+    let (drawn, quads) = history;
+    let mut cuts = 0;
+    list.retain(|record| {
+        if record.shaders.is_empty() {
+            return false;
+        }
+        if matches!(record.shaders.as_slice(), [only] if only.0 == "compute") {
+            return true;
+        }
+        let key = record.key();
+        if siblings.contains(&key) || drawn_history(&key, drawn, quads).0 {
+            return true;
+        }
+        if predict_cuts && cuts < cut_limit(
+            record.shaders.iter().map(|(stage, hash)| (*stage, hash.as_str())),
+            || record.graphics().is_none_or(|g| g.targets.NumRenderTargets == 0),
+        ) {
+            cuts += 1;
+            return true;
+        }
+        false
+    });
+}
+
 /// Queues the pipelines the list of earlier runs names
 /// (`super::created`), on a thread of its own, and starts the progress
 /// ([`progress`]). The title creates its first pipelines in its first
@@ -1804,6 +1985,8 @@ fn listed(lazy: bool, replay_drawn: bool, plan: Predictions) {
         let mut list = super::created::list();
         let with_variant = prior_quads();
         let drawn_keys = prior_draws();
+        let hot_only = !lazy && hot_pipelines_only();
+        let selective = lazy || hot_only;
         let count = list.len();
         let siblings = if predict && plan.siblings {
             super::created::sibling_keys(&list, drawn_keys, SIBLING_LIMIT)
@@ -1819,10 +2002,15 @@ fn listed(lazy: bool, replay_drawn: bool, plan: Predictions) {
             select_lazy(&mut list, history, &siblings, predict && plan.cuts);
             let hashes = list.iter().flat_map(|record| record.shaders.iter().map(|(_, h)| h.as_str())).collect();
             super::created::selected_containers(&hashes)
+        } else if hot_only {
+            select_hot(&mut list, (drawn_keys, with_variant), &siblings, predict && plan.cuts);
+            let hashes = list.iter().flat_map(|record| record.shaders.iter().map(|(_, h)| h.as_str())).collect();
+            super::created::selected_containers(&hashes)
         } else {
             super::created::containers()
         };
         let selected = list.len();
+        let skipped_cold = count.saturating_sub(selected);
         let stored_shaders = containers.len();
         let mut target_sets = HashSet::new();
         let [mut queued, mut variants, mut without_shader, mut drawn_marked] = [0u64; 4];
@@ -1834,7 +2022,7 @@ fn listed(lazy: bool, replay_drawn: bool, plan: Predictions) {
                 .collect();
             let Some(shaders) = shaders else {
                 // Even an unavailable shader can identify targets for other records.
-                if !lazy && !with_variant.is_empty()
+                if !selective && !with_variant.is_empty()
                     && with_variant.contains(&listed.key())
                     && let Some(g) = listed.graphics()
                 {
@@ -1850,7 +2038,7 @@ fn listed(lazy: bool, replay_drawn: bool, plan: Predictions) {
                 without_shader += 1;
                 return None;
             }
-            if !lazy && !with_variant.is_empty()
+            if !selective && !with_variant.is_empty()
                 && let Some(g) = &p.graphics
                 && with_variant.contains(listed_quad_key(&listed.shaders, &p).as_ref())
             {
@@ -1859,8 +2047,9 @@ fn listed(lazy: bool, replay_drawn: bool, plan: Predictions) {
             Some(shared(p))
         });
         let mut related_preloads = 0;
+        let mut batch: Vec<Arc<Pending>> = Vec::with_capacity(selected);
         let mut enqueue = |p: Arc<Pending>, variant: bool| {
-            if (lazy && variant) || drawn_keys.contains(p.key()) {
+            if (selective && variant) || drawn_keys.contains(p.key()) {
                 p.mark_preload_drawn();
                 drawn_marked += 1;
             } else if predict {
@@ -1870,24 +2059,31 @@ fn listed(lazy: bool, replay_drawn: bool, plan: Predictions) {
                     related_preloads += 1;
                 }
             }
-            if !preload_on_creation(lazy, p.computes(), p.preload_tier()) {
+            if !preload_on_creation(selective, p.computes(), p.preload_tier()) {
                 return;
             }
-            queue(&p);
-            queued += 1;
             if variant {
                 let q = shared(Pending::quad_of(&p));
-                if lazy || drawn_keys.contains(q.key()) {
+                if selective || drawn_keys.contains(q.key()) {
                     q.mark_preload_drawn();
                     drawn_marked += 1;
                 }
-                queue(&q);
+                batch.push(p);
+                batch.push(q);
+                queued += 1;
                 variants += 1;
+            } else {
+                batch.push(p);
+                queued += 1;
             }
         };
-        if lazy {
+        if selective {
             for p in resolved {
-                let (_, variant) = drawn_history(p.key(), drawn_keys, with_variant);
+                let (_, variant) = if p.computes() {
+                    (false, false)
+                } else {
+                    drawn_history(p.key(), drawn_keys, with_variant)
+                };
                 enqueue(p, variant);
             }
         } else if with_variant.is_empty() {
@@ -1903,8 +2099,12 @@ fn listed(lazy: bool, replay_drawn: bool, plan: Predictions) {
                 enqueue(p, variant);
             }
         }
+        pretranslate_shaders_sync(&batch);
+        queue_batch(&batch);
         tracing::info!(
             listed = count,
+            hot_only,
+            skipped_cold,
             drawn_only = lazy && replay_drawn && !predict,
             related_preloads,
             selected,
@@ -2358,18 +2558,136 @@ const MAKING: u8 = 3;
 /// run to more than 64 in the world's load.
 const GRAPHICS_SCAN: usize = 256;
 
+/// LPT (Longest Processing Time first) compute job: heaviest shader bytecode
+/// starts first so giant RT compute shaders never sit at the tail of startup.
+struct ComputeJob {
+    bytes: usize,
+    seq: u64,
+    pending: Arc<Pending>,
+}
+
+impl PartialEq for ComputeJob {
+    fn eq(&self, other: &Self) -> bool {
+        self.bytes == other.bytes && self.seq == other.seq
+    }
+}
+impl Eq for ComputeJob {}
+impl PartialOrd for ComputeJob {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for ComputeJob {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        // Max-heap by bytecode size, FIFO tie-break (smaller seq first).
+        self.bytes.cmp(&other.bytes).then_with(|| other.seq.cmp(&self.seq))
+    }
+}
+
+/// Representative-first graphics lane: compiles one representative PSO per
+/// unique shader stage before state variants so the GPU driver populates its
+/// internal DXIL->SASS shader cache once, with O(1) conflict rotation.
+struct GfxLane {
+    representatives: VecDeque<Arc<Pending>>,
+    variants: VecDeque<Arc<Pending>>,
+    seen_stages: Option<HashSet<usize>>,
+}
+
+impl GfxLane {
+    const fn new() -> Self {
+        Self {
+            representatives: VecDeque::new(),
+            variants: VecDeque::new(),
+            seen_stages: None,
+        }
+    }
+
+    fn push(&mut self, p: Arc<Pending>) {
+        let seen = self.seen_stages.get_or_insert_with(HashSet::new);
+        let mut is_rep = false;
+        for (k, _) in p.stage_keys() {
+            if seen.insert(k) {
+                is_rep = true;
+            }
+        }
+        if is_rep {
+            self.representatives.push_back(p);
+        } else {
+            self.variants.push_back(p);
+        }
+    }
+
+    fn drain_stale_front(dq: &mut VecDeque<Arc<Pending>>) {
+        while dq.front().is_some_and(|p| p.queue_state.load(Ordering::Relaxed) != QUEUED) {
+            dq.pop_front();
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.representatives.is_empty() && self.variants.is_empty()
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.representatives.len() + self.variants.len()
+    }
+
+    #[cfg(test)]
+    fn push_back(&mut self, p: Arc<Pending>) {
+        self.push(p);
+    }
+
+    fn is_empty_queued(&mut self) -> bool {
+        Self::drain_stale_front(&mut self.representatives);
+        Self::drain_stale_front(&mut self.variants);
+        self.representatives.is_empty() && self.variants.is_empty()
+    }
+
+    fn pop_conflict_free(
+        dq: &mut VecDeque<Arc<Pending>>,
+        compiling: &[(usize, usize)],
+    ) -> Option<Arc<Pending>> {
+        Self::drain_stale_front(dq);
+        if dq.is_empty() {
+            return None;
+        }
+        if compiling.is_empty() {
+            return dq.pop_front();
+        }
+        let scan = dq.len().min(GRAPHICS_SCAN);
+        for _ in 0..scan {
+            let p = dq.pop_front()?;
+            if p.queue_state.load(Ordering::Relaxed) != QUEUED {
+                continue;
+            }
+            let conflicts = p.stage_keys().any(|(k, _)| compiling.iter().any(|&(_, c)| c == k));
+            if !conflicts {
+                return Some(p);
+            }
+            dq.push_back(p);
+        }
+        Self::drain_stale_front(dq);
+        dq.pop_front()
+    }
+
+    fn pop(&mut self, compiling: &[(usize, usize)]) -> Option<Arc<Pending>> {
+        Self::pop_conflict_free(&mut self.representatives, compiling)
+            .or_else(|| Self::pop_conflict_free(&mut self.variants, compiling))
+    }
+}
+
 struct Queue {
-    /// Compute pipelines, made ahead of the graphics variants: the slowest
-    /// to make start with every worker free, not as the last few.
-    compute_queued: VecDeque<Arc<Pending>>,
+    /// Compute pipelines, LPT-ordered (largest bytecode first) ahead of graphics.
+    compute_queued: BinaryHeap<ComputeJob>,
+    compute_seq: u64,
     /// Previously drawn, bake, and cull graphics pipelines (highest graphics
     /// preload priority).
-    preload_drawn: VecDeque<Arc<Pending>>,
+    preload_drawn: GfxLane,
     /// Depth-only shadow casters (`graphics_no_depth`, `rts == 0`).
-    preload_shadows: VecDeque<Arc<Pending>>,
+    preload_shadows: GfxLane,
     /// Remaining non-depth-tested graphics pipelines (`graphics_no_depth`).
-    preload_other: VecDeque<Arc<Pending>>,
-    queued: VecDeque<Arc<Pending>>,
+    preload_other: GfxLane,
+    queued: GfxLane,
     requested: VecDeque<Arc<Pending>>,
     /// Shaders whose first pipeline is still being made, and by which
     /// worker, until that worker pops again ([`Queue::done`]).
@@ -2389,11 +2707,12 @@ struct Queue {
 impl Queue {
     const fn new() -> Self {
         Self {
-            compute_queued: VecDeque::new(),
-            preload_drawn: VecDeque::new(),
-            preload_shadows: VecDeque::new(),
-            preload_other: VecDeque::new(),
-            queued: VecDeque::new(),
+            compute_queued: BinaryHeap::new(),
+            compute_seq: 0,
+            preload_drawn: GfxLane::new(),
+            preload_shadows: GfxLane::new(),
+            preload_other: GfxLane::new(),
+            queued: GfxLane::new(),
             requested: VecDeque::new(),
             compiling: Vec::new(),
             bulk_limit: BulkLimit::Full,
@@ -2500,17 +2819,14 @@ impl Queue {
         // Match pop's treatment of promoted and title-claimed entries.
         // Stale priority entries cannot bypass the grace or trigger it
         // when the last drawn pipeline was already claimed.
-        while self.preload_drawn.front().is_some_and(|p| p.queue_state.load(Ordering::Relaxed) != QUEUED) {
-            self.preload_drawn.pop_front();
-        }
-        if self.preload_drawn.is_empty() {
+        if self.preload_drawn.is_empty_queued() {
             return None;
         }
         while self.requested.front().is_some_and(|p| p.queue_state.load(Ordering::Relaxed) != REQUESTED) {
             self.requested.pop_front();
         }
-        while self.compute_queued.front().is_some_and(|p| p.queue_state.load(Ordering::Relaxed) != QUEUED) {
-            self.compute_queued.pop_front();
+        while self.compute_queued.peek().is_some_and(|j| j.pending.queue_state.load(Ordering::Relaxed) != QUEUED) {
+            self.compute_queued.pop();
         }
         if !self.requested.is_empty() || !self.compute_queued.is_empty() {
             return None;
@@ -2544,13 +2860,19 @@ impl Queue {
         if priority == REQUESTED {
             self.requested.push_back(p.clone());
         } else if p.computes() {
-            self.compute_queued.push_back(p.clone());
+            let seq = self.compute_seq;
+            self.compute_seq = seq.wrapping_add(1);
+            self.compute_queued.push(ComputeJob {
+                bytes: p.shader_bytes(),
+                seq,
+                pending: p.clone(),
+            });
         } else {
             match p.preload_tier() {
-                TIER_DRAWN => self.preload_drawn.push_back(p.clone()),
-                TIER_NO_DEPTH_SHADOW => self.preload_shadows.push_back(p.clone()),
-                TIER_NO_DEPTH_OTHER | TIER_PREDICTED => self.preload_other.push_back(p.clone()),
-                _ => self.queued.push_back(p.clone()),
+                TIER_DRAWN => self.preload_drawn.push(p.clone()),
+                TIER_NO_DEPTH_SHADOW => self.preload_shadows.push(p.clone()),
+                TIER_NO_DEPTH_OTHER | TIER_PREDICTED => self.preload_other.push(p.clone()),
+                _ => self.queued.push(p.clone()),
             }
         }
         Some(prev == NOT_QUEUED)
@@ -2588,39 +2910,16 @@ impl Queue {
         // lookahead to avoid compiling the same brand-new shader on two workers.
         let p = requested
             .or_else(|| {
-                std::iter::from_fn(|| self.compute_queued.pop_front())
+                std::iter::from_fn(|| self.compute_queued.pop())
+                    .map(|j| j.pending)
                     .find(|p| p.queue_state.load(Ordering::Relaxed) == QUEUED)
             })
-            .or_else(|| Self::pop_from_graphics(&mut self.preload_drawn, &self.compiling))
-            .or_else(|| Self::pop_from_graphics(&mut self.preload_shadows, &self.compiling))
-            .or_else(|| Self::pop_from_graphics(&mut self.preload_other, &self.compiling))
-            .or_else(|| Self::pop_from_graphics(&mut self.queued, &self.compiling))?;
+            .or_else(|| self.preload_drawn.pop(&self.compiling))
+            .or_else(|| self.preload_shadows.pop(&self.compiling))
+            .or_else(|| self.preload_other.pop(&self.compiling))
+            .or_else(|| self.queued.pop(&self.compiling))?;
         self.begin(worker, &p);
         Some(p)
-    }
-
-    /// The first queued graphics pipeline in `lane` none of whose shaders
-    /// another worker is compiling for the first time, within [`GRAPHICS_SCAN`]
-    /// of the front; else the front one (larpcity/larp#4434: -14% cold CPU).
-    fn pop_from_graphics(
-        lane: &mut VecDeque<Arc<Pending>>,
-        compiling: &[(usize, usize)],
-    ) -> Option<Arc<Pending>> {
-        while lane.front().is_some_and(|p| p.queue_state.load(Ordering::Relaxed) != QUEUED) {
-            lane.pop_front();
-        }
-        let at = if compiling.is_empty() {
-            0
-        } else {
-            lane.iter()
-                .take(GRAPHICS_SCAN)
-                .position(|p| {
-                    p.queue_state.load(Ordering::Relaxed) == QUEUED
-                        && !p.stage_keys().any(|(k, _)| compiling.iter().any(|&(_, c)| c == k))
-                })
-                .unwrap_or(0)
-        };
-        lane.remove(at)
     }
 }
 
@@ -4490,7 +4789,7 @@ mod tests {
         let p = Arc::new(Pending::new(Vec::new(), None));
         p.queue_state.store(QUEUED, Ordering::Relaxed);
         queue.preload_drawn.push_back(p.clone());
-        queue.compute_queued.push_back(p);
+        queue.compute_queued.push(ComputeJob { bytes: 0, seq: 0, pending: p });
         assert_eq!(queue.preload_delay(floor, start, || panic!("compute first")), None);
         queue.compute_queued.clear();
         let low = || Some((8 * GIB, GIB));
@@ -4507,7 +4806,7 @@ mod tests {
         let old = Arc::new(Pending::new(Vec::new(), None));
         old.queue_state.store(MAKING, Ordering::Relaxed);
         queue.requested.push_back(old.clone());
-        queue.compute_queued.push_back(old.clone());
+        queue.compute_queued.push(ComputeJob { bytes: 0, seq: 0, pending: old.clone() });
         queue.preload_drawn.push_back(old);
         let drawn = Arc::new(Pending::new(Vec::new(), None));
         drawn.mark_preload_drawn();
@@ -4596,5 +4895,25 @@ mod tests {
         assert!(!headroom_allows_preload(Some((3 * GIB, 8 * GIB)), PRELOAD_UNSEEN_FLOOR_BYTES));
         assert!(!headroom_allows_preload(Some((8 * GIB, 3 * GIB)), PRELOAD_UNSEEN_FLOOR_BYTES));
         assert!(headroom_allows_preload(None, PRELOAD_UNSEEN_FLOOR_BYTES));
+    }
+
+    #[test]
+    fn hot_pipelines_env_and_auto_history_default() {
+        assert_eq!(parse_hot_pipelines_env(Some("1")), Some(true));
+        assert_eq!(parse_hot_pipelines_env(Some("true")), Some(true));
+        assert_eq!(parse_hot_pipelines_env(Some("0")), Some(false));
+        assert_eq!(parse_hot_pipelines_env(Some("off")), Some(false));
+        assert_eq!(parse_hot_pipelines_env(Some("invalid")), None);
+        assert_eq!(parse_hot_pipelines_env(None), None);
+
+        // Cold first run (no history): off unless explicitly requested.
+        assert!(!resolve_hot_pipelines_only_for(None, false));
+        assert!(resolve_hot_pipelines_only_for(Some("1"), false));
+        assert!(!resolve_hot_pipelines_only_for(Some("0"), false));
+
+        // Warm run (has >= SMART_HOT_MIN_HISTORY): auto-ON unless opted out with 0.
+        assert!(resolve_hot_pipelines_only_for(None, true));
+        assert!(!resolve_hot_pipelines_only_for(Some("0"), true));
+        assert!(resolve_hot_pipelines_only_for(Some("invalid"), true));
     }
 }
