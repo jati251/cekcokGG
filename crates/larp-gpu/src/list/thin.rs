@@ -498,6 +498,15 @@ fn default_on_flag(asked: Option<&str>) -> bool {
     })
 }
 
+fn opt_in_flag(asked: Option<&str>) -> bool {
+    asked.map(str::trim).is_some_and(|v| {
+        v == "1"
+            || v.eq_ignore_ascii_case("on")
+            || v.eq_ignore_ascii_case("true")
+            || v.eq_ignore_ascii_case("yes")
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 enum Pressure {
@@ -544,9 +553,13 @@ fn stream() -> Arc<StreamPressure> {
     STREAM.with(Arc::clone)
 }
 
+// Opt-in (default off): VIrage A/B on 6C/12T + 8 GB VRAM measured inline
+// shedding + worker capping retaining ~400 MB extra RT/Bind VRAM and costing
+// 3-4% city FPS, while default off delivers +7.15% fast-drive FPS and -41%
+// severe hitches from the rest of the #1896 fixes.
 fn stream_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| default_on_flag(std::env::var("LARP_THIN_STREAM_YIELD").ok().as_deref()))
+    *ENABLED.get_or_init(|| opt_in_flag(std::env::var("LARP_THIN_STREAM_YIELD").ok().as_deref()))
 }
 
 fn stream_ms(at: std::time::Instant) -> u64 {
@@ -3176,7 +3189,13 @@ mod scheduler_tests {
 
     #[test]
     fn read_publication_and_urgent_reader_boost_share_the_stream_switch() {
-        let enabled = default_on_flag(std::env::var("LARP_THIN_STREAM_YIELD").ok().as_deref());
+        for asked in [None, Some(""), Some("0"), Some("off"), Some("false"), Some("no")] {
+            assert!(!opt_in_flag(asked));
+        }
+        for asked in ["1", "on", "ON", "true", "TRUE", "yes", " YES "] {
+            assert!(opt_in_flag(Some(asked)));
+        }
+        let enabled = opt_in_flag(std::env::var("LARP_THIN_STREAM_YIELD").ok().as_deref());
         assert_eq!(update_dstorage_pressure(16, Some(std::time::Instant::now()), true), enabled);
         let bus = stream();
         assert_eq!(bus.reads.load(Acquire) != 0, enabled);
