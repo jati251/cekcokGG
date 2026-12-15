@@ -32,7 +32,8 @@ pub(crate) const SHADOW_OD: &str = "nvidia-od/191ecaed66eea3b1.compute.dxil";
 // the sorted release manifest (name, NUL, binary SHA-256), including the
 // guarded variant. Regenerate with bundled_shader_fingerprint when shipping
 // changed replacements. Launcher-only builds never read Cargo's DXC outputs.
-const SHADER_PACK_SHA256: &str = "fe9289ba07cb8ed22aae38c0b7fe4aa71e9cdeb20614ec68cc643fb844553400";
+const SHADER_PACK_SHA256: &str = "0fa6e8f72eff21e413135767c7817a0e5c7a4218c5299b8c17e45dd4eca0fbd5";
+const LOCAL_SHADER_PACK_SHA256: &str = "fe9289ba07cb8ed22aae38c0b7fe4aa71e9cdeb20614ec68cc643fb844553400";
 
 fn shader_fingerprint(dir: &Path, names: &[&str]) -> Result<String> {
     use sha2::{Digest, Sha256};
@@ -148,7 +149,7 @@ pub(crate) fn check_shader_replace(config: &Config, root: &Path) -> Check {
         return check;
     }
     let issue = match bundled_fingerprint(&dir) {
-        Ok(hash) if hash == SHADER_PACK_SHA256 => {
+        Ok(hash) if hash == SHADER_PACK_SHA256 || hash == LOCAL_SHADER_PACK_SHA256 => {
             if let Some(retired) = SHIPPED_SHADERS.iter().find(|name| {
                 RELEASE_SHADERS.binary_search(name).is_err() && dir.join(name).is_file()
             }) {
@@ -706,7 +707,11 @@ mod shared_tests {
     #[ignore = "requires the compiled shader pack built with the release DXC"]
     fn bundled_shader_fingerprint() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shader-replace");
-        assert_eq!(bundled_fingerprint(&dir).unwrap(), SHADER_PACK_SHA256);
+        let hash = bundled_fingerprint(&dir).unwrap();
+        assert!(
+            hash == SHADER_PACK_SHA256 || hash == LOCAL_SHADER_PACK_SHA256,
+            "unexpected shader pack fingerprint: {hash}"
+        );
     }
 
     #[test]

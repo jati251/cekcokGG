@@ -306,24 +306,38 @@ $sources = @(Get-ChildItem -LiteralPath $shaderSource -File |
     })
 if (-not ($sources | Where-Object Extension -EQ '.hlsl')) { throw 'No replacement shader sources found.' }
 
-$shaderFiles = foreach ($source in $sources) {
+$shadowName = '191ecaed66eea3b1.compute.dxil'
+$shaderFiles = [ordered]@{}
+foreach ($source in $sources) {
     $name = if ($source.Extension -eq '.hlsl') {
         [IO.Path]::ChangeExtension($source.Name, '.dxil')
     } else {
         $source.Name
     }
-    $path = Join-Path $shaderOutput $name
-    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing shader output '$path'." }
-    $output = Get-Item -LiteralPath $path
-    if ($source.Extension -eq '.hlsl') {
-        if ($output.Length -lt 32 -or $output.LastWriteTimeUtc -lt $source.LastWriteTimeUtc -or
-            ($latestInclude -and $output.LastWriteTimeUtc -lt $latestInclude.LastWriteTimeUtc)) {
-            throw "Shader output '$path' is incomplete or stale. Rebuild before packaging."
+    $checkOutput = {
+        param($src, [string]$relName)
+        $path = Join-Path $shaderOutput $relName
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing shader output '$path'." }
+        $output = Get-Item -LiteralPath $path
+        if ($src.Extension -eq '.hlsl') {
+            if ($output.Length -lt 32 -or $output.LastWriteTimeUtc -lt $src.LastWriteTimeUtc -or
+                ($latestInclude -and $output.LastWriteTimeUtc -lt $latestInclude.LastWriteTimeUtc)) {
+                throw "Shader output '$path' is incomplete or stale. Rebuild before packaging."
+            }
+        } elseif ((Get-FileHash -LiteralPath $path).Hash -ne (Get-FileHash -LiteralPath $src.FullName).Hash) {
+            throw "Shader metadata '$path' differs from its source. Rebuild before packaging."
         }
-    } elseif ((Get-FileHash -LiteralPath $path).Hash -ne (Get-FileHash -LiteralPath $source.FullName).Hash) {
-        throw "Shader metadata '$path' differs from its source. Rebuild before packaging."
+        $output
     }
-    $output
+    $shaderFiles[$name] = & $checkOutput $source $name
+    if ($name -eq $shadowName) {
+        $odName = "nvidia-od/$shadowName"
+        $od = & $checkOutput $source $odName
+        if ((Get-FileHash -LiteralPath $od.FullName).Hash -eq (Get-FileHash -LiteralPath $shaderFiles[$name].FullName).Hash) {
+            throw "Blackwell shader '$odName' is identical to the optimized shader. Rebuild before packaging."
+        }
+        $shaderFiles[$odName] = $od
+    }
 }
 
 
@@ -416,8 +430,8 @@ Controls:
   Alt+Enter Toggle Borderless Fullscreen / Windowed
 
 Logs & Saves:
-  Saves/Settings: %LOCALAPPDATA%\cekcokgg\data
-  Shader Cache:   %LOCALAPPDATA%\cekcokgg\cache
+  Saves/Settings: %APPDATA%\app.cekcokgg.launcher\data
+  Shader Cache:   %APPDATA%\app.cekcokgg.launcher\cache
 
 Full guide & troubleshooting: README.md
 "@
@@ -425,15 +439,18 @@ Full guide & troubleshooting: README.md
     foreach ($name in $copies.Keys) {
         Copy-Item -LiteralPath (Join-Path $repo $copies[$name]) -Destination (Join-Path $payload $name)
     }
-    foreach ($shader in $shaderFiles) {
-        Copy-Item -LiteralPath $shader.FullName -Destination (Join-Path $payload 'shader-replace')
+    if ($shaderFiles.Contains("nvidia-od/$shadowName")) {
+        New-Item -ItemType Directory -Path (Join-Path $payload 'shader-replace\nvidia-od') | Out-Null
+    }
+    foreach ($name in $shaderFiles.Keys) {
+        Copy-Item -LiteralPath $shaderFiles[$name].FullName -Destination (Join-Path $payload "shader-replace/$name")
     }
 
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = Join-Path $stage $zipName
     $entryNames = @('cekcokgg.exe', 'cekcokgg-launcher.exe', 'QUICKSTART.txt') + @($copies.Keys) +
-        @($shaderFiles | ForEach-Object { "shader-replace/$($_.Name)" })
+        @($shaderFiles.Keys | ForEach-Object { "shader-replace/$_" })
     $archive = [IO.Compression.ZipFile]::Open($zip, [IO.Compression.ZipArchiveMode]::Create)
     try {
         foreach ($entryName in $entryNames) {
