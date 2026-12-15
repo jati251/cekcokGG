@@ -1,7 +1,5 @@
 export type Values = Record<string, string>
 export type Language =
-  | 'auto'
-  | 'ar'
   | 'en'
   | 'zh-CN'
   | 'zh-TW'
@@ -13,17 +11,16 @@ export type Language =
   | 'it'
   | 'pl'
   | 'tr'
-  | 'ja'
   | 'ko'
-export type Tab = 'Play' | 'Settings' | 'Saves' | 'Mods' | 'System' | 'Logs'
+export type Tab = 'Play' | 'Setup' | 'Settings' | 'Runtimes' | 'Mods'
 export type ProcessKind = 'play' | 'shaders' | 'profile'
-export type SettingsTab = 'graphics' | 'upscaling' | 'quality' | 'effects' | 'keybinds' | 'controller' | 'game' | 'folders' | 'advanced' | 'experimental'
+export type SettingsTab = 'graphics' | 'upscaling' | 'keybinds' | 'game' | 'advanced'
 export type SprintMode = 'click' | 'hold' | 'tap' | 'holda'
 export type PromptStyle = 'auto' | 'keys' | 'xbox' | 'playstation'
 export type AutoCenterMode = 'auto' | 'off' | 'on'
-export type LogFilter = 'all' | 'game' | 'shaders' | 'launcher' | 'problems'
-export type PresetId = 'ember' | 'obsidian' | 'paper' | 'zinc' | 'chalk' | 'ink'
-export type BackendPresetId = 'ember' | 'obsidian' | 'paper' | 'zinc' | 'chalk'
+export type LogFilter = 'all' | 'game' | 'shaders'
+export type PresetId = 'cekcok' | 'vice' | 'ember' | 'obsidian' | 'paper' | 'zinc' | 'chalk' | 'ink'
+export type BackendPresetId = 'cekcok' | 'vice' | 'ember' | 'obsidian' | 'paper' | 'zinc' | 'chalk'
 
 export interface Paths {
   gameDir: string
@@ -50,7 +47,7 @@ export interface LaunchOptions {
   mipBias: number | null
   subrenderWorkers: number
   lazyPipelines: boolean
-  prepareMode: 'full' | 'balanced' | 'fast'
+  prepareMode: string
   perfOverlay: boolean
   hidePipelineBanner: boolean
   autoMinimize: boolean
@@ -63,7 +60,7 @@ export interface LaunchOptions {
   weatherFix: boolean
   rainFix: boolean
   gpuCrashDiagnostics: boolean
-  dsInput: 'auto' | 'native' | 'sdl'
+  dsInput: string
   dsTriggers: boolean
   dsTriggerStrength: string
   dsLightbar: string
@@ -78,48 +75,12 @@ export interface Theme {
   colors: Values
 }
 
-export interface LinuxOptions {
-  runner: 'proton' | 'wine'
-  proton: string
-  wine: string
-  protonPrefix: string
-  winePrefix: string
-  fsr: string
-  gameFile: string
-  automatic?: Partial<Record<'gameDir' | 'dataDir' | 'cacheDir', string>>
-  pins: Partial<Record<'frame_rate' | 'display_mode' | 'upscaler' | 'upscaler_mode' | 'frame_generation', string>>
-}
-
-export interface PlatformFacts {
-  updateMode: 'automatic' | 'manual'
-  archive: string
-  profile: boolean
-  agility: boolean
-  shortcut: boolean
-  requiredChecks: string[]
-  actions: string[]
-  runtimeDir: string | null
-  core: string
-  shaderDir: string | null
-  dataDir: string
-  cacheDir: string
-  logs: string
-  runnerChoices: LinuxOptions['runner'][]
-  defaultPins: LinuxOptions['pins']
-  pickers: [string, 'directory' | 'fileOrDirectory' | 'file' | 'exe'][]
-  prefixes: [string, string] | null
-  importPath: string | null
-  keyHints: [string, string][]
-  messages: [string, string][]
-}
-
 export interface Config {
-  linux?: LinuxOptions
-  rememberWindowState: boolean
   paths: Paths
   launch: LaunchOptions
   theme: Theme
   language: Language
+  rememberWindowState: boolean
 }
 
 export interface Definition {
@@ -133,15 +94,10 @@ export interface Definition {
 }
 
 export interface Bootstrap {
-  platform: PlatformFacts
-  startupStatus: import('./api/diagnostics').DiagnosticStatus | null
-  firstRun: boolean
   appVersion: string
-  systemLanguage: string | null
   config: Config
   configPath: string
   defaultLaunch: LaunchOptions
-  singleKeyActions: string[]
   definitions: Definition[]
   notice: string | null
 }
@@ -168,8 +124,11 @@ export interface UpdateProgress {
 
 export interface Hardware {
   gpu: string | null
-  vendorId: number | null
   vramBytes: number | null
+  sharedVramBytes?: number | null
+  ramBytes?: number | null
+  vendorId?: number | null
+  isUma?: boolean
   logicalCores: number
   os: string
 }
@@ -181,13 +140,16 @@ export interface ProcessStatus {
   done: number | null
   total: number | null
   failed: boolean
-  cancelled: boolean
-  startupError: 'agility' | 'gameBuild' | 'enhancedBarriers' | { d3d12: number } | null
 }
 
 export interface LogLine {
   source: string
   text: string
+}
+
+export interface StoredLogLine extends LogLine {
+  category: 'game' | 'shaders'
+  timestamp: string
 }
 
 export interface Package {
@@ -208,21 +170,24 @@ export interface RuntimeProgress {
 }
 
 export interface PathCheckState {
-  version?: string
   state: 'ok' | 'missing' | 'optional' | 'error'
   detail: string
+}
+
+export interface ShaderStats {
+  translated: number | null
+  total: number | null
+  cached: number | null
+  pipelines: number | null
 }
 
 export interface LiveTelemetry {
   startedAt: number | null
   fps: number | null
   frameMs: number | null
-  hasIntervalTotal?: boolean
 }
 
 export interface Bindings {
-  /** bindings.ini `Enabled`; false when the user turned VODKA's mouse & keyboard off (e.g. for TrueKeys). Not editable in the UI, only round-tripped. */
-  enabled: boolean
   sensitivity: number
   nativeAim: boolean
   aimSensitivity: number
@@ -239,9 +204,56 @@ export interface Bindings {
 }
 
 export interface BindingsPayload {
-  source: { path: string; digest: string | null }
+  path: string
+  exists: boolean
+  source?: unknown
   bindings: Bindings | null
-  error: string | null
+  error?: string | null
+}
+
+export interface ModFolder {
+  path: string
+  exists: boolean
+  default: boolean
+  fromEnv: boolean
+}
+
+export interface ModEntry {
+  name: string
+  path: string
+  folder: string
+  kind: string
+  enabled: boolean
+  size: number
+  conflict: boolean
+  shadowed: boolean
+  viaViceHook: boolean
+}
+
+export interface ViseItem {
+  name: string
+  enabled: boolean
+  size: number
+  conflict: boolean
+}
+
+export interface Vise {
+  dir: string
+  enabled: boolean
+  canToggle: boolean
+  pluginsDir: string
+  scriptsDir: string
+  watch: boolean
+  plugins: ViseItem[]
+  scripts: ViseItem[]
+}
+
+export interface ModList {
+  folders: ModFolder[]
+  mods: ModEntry[]
+  vise: Vise | null
+  noMods: boolean
+  warnings: string[]
 }
 
 export interface SetupCheck {

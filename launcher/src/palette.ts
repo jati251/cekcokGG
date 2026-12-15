@@ -36,6 +36,52 @@ export const CORE_TOKEN_KEYS = ['bg', 'surface', 'fg', 'accent'] as const
 
 export const PALETTE_PRESETS: PalettePreset[] = [
   {
+    id: 'cekcok',
+    backendPreset: 'cekcok',
+    name: 'cekcokGG',
+    tagline: 'Deep ocean teal & emerald lagoon',
+    scheme: 'dark',
+    tokens: {
+      bg: '#08161f',
+      'bg-elevated': '#0e2429',
+      surface: '#153630',
+      'surface-hover': '#1f4b47',
+      border: '#265c56',
+      'border-strong': '#38857c',
+      fg: '#ffffff',
+      'fg-muted': '#94c2c0',
+      'fg-subtle': '#5e8c8a',
+      accent: '#34d399',
+      'accent-fg': '#091a12',
+      ok: '#4ade80',
+      warn: '#fbbf24',
+      danger: '#fb7185',
+    },
+  },
+  {
+    id: 'vice',
+    backendPreset: 'vice',
+    name: 'Vice Night',
+    tagline: 'Midnight violet, magenta & cyan',
+    scheme: 'dark',
+    tokens: {
+      bg: '#0b0914',
+      'bg-elevated': '#141022',
+      surface: '#1d1830',
+      'surface-hover': '#292242',
+      border: '#2f274a',
+      'border-strong': '#4c3f73',
+      fg: '#f8f6ff',
+      'fg-muted': '#b1a7cc',
+      'fg-subtle': '#756b94',
+      accent: '#ff2e93',
+      'accent-fg': '#ffffff',
+      ok: '#2ee6a6',
+      warn: '#ffc857',
+      danger: '#ff5c8a',
+    },
+  },
+  {
     id: 'ember',
     backendPreset: 'ember',
     name: 'Ember',
@@ -100,7 +146,7 @@ export const PALETTE_PRESETS: PalettePreset[] = [
       accent: '#141413',
       'accent-fg': '#fdfdfc',
       ok: '#3f6b4b',
-      warn: '#7e5b20',
+      warn: '#8f6c2e',
       danger: '#943d3d',
     },
   },
@@ -124,7 +170,7 @@ export const PALETTE_PRESETS: PalettePreset[] = [
       'accent-fg': '#18181b',
       ok: '#7ea68d',
       warn: '#c2a46e',
-      danger: '#c67d81',
+      danger: '#c2787c',
     },
   },
   {
@@ -146,7 +192,7 @@ export const PALETTE_PRESETS: PalettePreset[] = [
       accent: '#1a1a1a',
       'accent-fg': '#f5f5f3',
       ok: '#386144',
-      warn: '#755318',
+      warn: '#876428',
       danger: '#8c3838',
     },
   },
@@ -205,7 +251,7 @@ export function detectActivePreset(theme: Theme): PresetId {
   const found = PALETTE_PRESETS.find(
     preset => preset.id !== 'ink' && preset.backendPreset === theme.preset,
   )
-  return found ? found.id : 'ember'
+  return found ? found.id : 'cekcok'
 }
 
 export function hasCustomTokenOverrides(theme: Theme): boolean {
@@ -271,5 +317,5 @@ export function formatCssTokensSnippet(theme: Theme): string {
   const active = getPreset(detectActivePreset(theme))
   const resolved = resolveEffectiveTokens(theme)
   const lines = THEME_TOKENS.map(({ key }) => `  --${key}: ${resolved[key]};`)
-  return `/* VODKA Launcher — ${active.name} Palette */\n:root {\n  color-scheme: ${active.scheme};\n${lines.join('\n')}\n}\n`
+  return `/* cekcokGG Launcher — ${active.name} Palette */\n:root {\n  color-scheme: ${active.scheme};\n${lines.join('\n')}\n}\n`
 }

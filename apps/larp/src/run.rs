@@ -249,10 +249,12 @@ pub fn run(
     // DualSense adaptive triggers, R2 notch, PS5 rumble curve, light bar and
     // USB haptics (ported from larpcity/larp #1525/#1380/#1672): hooks into
     // the title before it runs, and their release when `run` returns.
+    install_localization(&image, &hash, &cfg.data_dir);
     larp_hle::modules::gameinput::install_dualsense_triggers();
     struct PadReleaseGuard;
     impl Drop for PadReleaseGuard {
         fn drop(&mut self) {
+            larp_game::localize::flush_capture();
             larp_hle::modules::gameinput::shutdown();
         }
     }
@@ -625,5 +627,41 @@ impl LoaderLock {
             self.free.notify_one();
         }
         result
+    }
+}
+
+/// Installs the Indonesian (`id-ID`) runtime text translation hook and/or
+/// opt-in English string capture (`LARP_TEXT_DUMP=1`) on known builds.
+fn install_localization(image: &larp_loader::LoadedImage, hash: &str, data_dir: &Path) {
+    let lang_env = std::env::var("LARP_GAME_LANGUAGE").ok();
+    let dump_env = std::env::var("LARP_TEXT_DUMP").ok();
+    let enable_id = larp_game::localize::is_indonesian_locale(lang_env.as_deref());
+    let enable_dump = larp_game::localize::text_dump_enabled(dump_env.as_deref());
+    if !enable_id && !enable_dump {
+        return;
+    }
+    if larp_game::identify(hash).is_none() {
+        tracing::warn!("localize: build not recognized, skipping text hook");
+        return;
+    }
+    let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
+    let dicts = larp_game::localize::dictionary_paths(exe_dir.as_deref(), data_dir);
+    let capture_path = enable_dump.then(|| data_dir.join("lang").join("en-US.captured.json"));
+    // SAFETY: image is mapped and no title threads run yet.
+    match unsafe {
+        larp_game::localize::install(image, enable_id, enable_dump, &dicts, capture_path.clone())
+    } {
+        Ok(count) => {
+            if enable_id {
+                println!("localize       Bahasa Indonesia (id-ID): hook placed ({count} entries)");
+            }
+            if let Some(path) = capture_path {
+                println!("localize       text capture active -> {}", path.display());
+            }
+        }
+        Err(err) => {
+            println!("localize       hook skipped ({err})");
+            tracing::warn!(%err, "localize: failed to place string_assign detour");
+        }
     }
 }

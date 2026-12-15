@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.11 — cekcokGG on VODKA v0.7.5 Base
+
+### Base & Features
+- **VODKA v0.7.5 Engine & Launcher Backend:** Rebased on VODKA v0.7.5 (`926b76c`) with Reflex 2 Frame Warp (`dlss-latewarp`), DLSS 5 Neural Rendering (`dlss-nr`), interactive F10 FOV slider, F9 `panel_scale`, Mods manager, redacted Diagnostics export, Window State persistence, Quick Play (`--play`), and Update Rollback History.
+- **cekcokGG UI & Indonesian Localization:** Integrated cekcokGG TrueType overlay/F10 menu styling, custom launcher UI, and `id-ID` (`lpack`) Indonesian localization hook.
+
 ## 0.7.5 - 1-click Reflex 2 Frame Warp runtime installer
 
 **Upgrading from v0.7.2, v0.7.3, or v0.7.4?** Keep your existing shader cache. v0.7.5 preserves **100% of existing CPU VSH5 shader translations and cached PSO blobs** with **zero full shader rebuild**.

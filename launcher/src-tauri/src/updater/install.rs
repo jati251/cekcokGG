@@ -46,8 +46,10 @@ pub(super) fn unpack(archive_file: File, rollback: Option<&str>) -> Result<Packa
             rel.display()
         );
         remaining -= bytes.len() as u64;
-        if rel == Path::new("vodka.exe")
+        if rel == Path::new("cekcokgg.exe")
+            || rel == Path::new("vodka.exe")
             || rel == Path::new("larp.exe")
+            || rel == Path::new("cekcokgg-launcher.exe")
             || rel == Path::new("vodka-launcher.exe")
         {
             ensure!(
@@ -56,10 +58,10 @@ pub(super) fn unpack(archive_file: File, rollback: Option<&str>) -> Result<Packa
                 rel.display()
             );
         }
-        if rel == Path::new("vodka-launcher.exe") {
+        if rel == Path::new("cekcokgg-launcher.exe") || rel == Path::new("vodka-launcher.exe") {
             launcher_bytes = Some(bytes);
         } else {
-            if rel == Path::new("vodka.exe") {
+            if rel == Path::new("cekcokgg.exe") || rel == Path::new("vodka.exe") {
                 installed_vodka_exe = true;
             }
             entries.push((rel, bytes));
@@ -80,7 +82,9 @@ pub(super) fn unpack(archive_file: File, rollback: Option<&str>) -> Result<Packa
 
     // Replace vodka.exe first so if an external game process holds a lock we abort cleanly
     // before touching shader-replace/ or the launcher executable.
-    let core = if installed_vodka_exe {
+    let core = if entries.iter().any(|(rel, _)| rel == Path::new("cekcokgg.exe")) {
+        "cekcokgg.exe"
+    } else if installed_vodka_exe {
         "vodka.exe"
     } else {
         "larp.exe"

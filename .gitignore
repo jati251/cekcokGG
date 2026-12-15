@@ -39,3 +39,6 @@ node_modules/
 *.vkt
 *.vkt.*.partial
 /replay-output/
+/lang/id-ID/
+*.lpack
+.env.lang.local

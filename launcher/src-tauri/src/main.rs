@@ -498,7 +498,7 @@ async fn install_update(
 /// Community links the launcher may open. Only these fixed URLs are accepted.
 const COMMUNITY_LINKS: &[(&str, &str)] = &[
     ("sdk-license", "https://learn.microsoft.com/legal/windows-sdk/license"),
-    ("releases", "https://github.com/skuza-oss/vodka/releases"),
+    ("releases", "https://github.com/jati251/cekcokGG/releases"),
     ("report-issue", diagnostics::ISSUE_URL),
     ("fluxer", "https://fluxer.gg/KWtkSeP9"),
     ("kofi", "https://ko-fi.com/skuza"),
@@ -623,6 +623,11 @@ fn open_logs(state: State<'_, Launcher>) -> Reply<()> {
 }
 
 #[tauri::command]
+fn open_appdata_folder(state: State<'_, Launcher>) -> Reply<()> {
+    reply(open_directory(&state.base))
+}
+
+#[tauri::command]
 fn open_cache(path: PathBuf) -> Reply<()> {
     reply((|| {
         validate_path("cacheDir", &path)?;
@@ -641,9 +646,9 @@ fn open_cache_rejects_missing_or_relative_paths_without_creating_them() {
 }
 
 /// The build's identity (`build.rs`), kept in the executable as
-/// `VODKA-BUILD-ID:<id>;` for scripts/build-release.ps1 to check.
+/// `CEKCOKGG-BUILD-ID:<id>;` for scripts/build-release.ps1 to check.
 #[used]
-static BUILD_ID: &str = concat!("VODKA-BUILD-ID:", env!("VODKA_BUILD_ID"), ";");
+static BUILD_ID: &str = concat!("CEKCOKGG-BUILD-ID:", env!("CEKCOKGG_BUILD_ID"), ";");
 
 fn startup_failure(app: &AppHandle, error: anyhow::Error) {
     let message = format!("{error:#}");
@@ -721,6 +726,7 @@ fn main() {
             previous_releases,
             install_update,
             open_logs,
+            open_appdata_folder,
             open_cache,
             list_mods,
             check_mods_dir,
@@ -765,7 +771,9 @@ fn release_only_reuses_an_existing_legacy_configuration() {
 }
 
 fn portable_directory(dir: &Path) -> bool {
-    dir.join("launcher-config.json").is_file() || dir.join("vodka-portable.txt").is_file()
+    dir.join("launcher-config.json").is_file()
+        || dir.join("cekcokgg-portable.txt").is_file()
+        || dir.join("vodka-portable.txt").is_file()
 }
 
 #[test]
@@ -773,7 +781,7 @@ fn portable_mode_accepts_a_marker_or_an_existing_configuration() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     assert!(!portable_directory(dir));
-    let marker = dir.join("vodka-portable.txt");
+    let marker = dir.join("cekcokgg-portable.txt");
     fs::write(&marker, b"").unwrap();
     assert!(portable_directory(dir));
     assert!(!dir.join("launcher-config.json").exists());

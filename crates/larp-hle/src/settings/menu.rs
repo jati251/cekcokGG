@@ -740,10 +740,6 @@ fn row(band: Band, spans: Vec<Span>) -> Row {
     Row { band, spans }
 }
 
-fn rule() -> Row {
-    row(Band::Rule, Vec::new())
-}
-
 fn when_text(when: When) -> (&'static str, Tone) {
     match when {
         When::Now => ("now", Tone::Now),
@@ -752,17 +748,53 @@ fn when_text(when: When) -> (&'static str, Tone) {
     }
 }
 
-fn title_bar(page: usize) -> Row {
-    let mut title = vec![span(1, "Settings", Tone::Heading)];
-    let mut column = 42;
-    for (i, name) in ["Picture", "Untested", "Controls"].iter().enumerate() {
-        let tone = if i == page { Tone::Value } else { Tone::Dim };
-        let text = if i == page {
-            format!("[{name}]")
+fn right_span(text: impl Into<String>, tone: Tone) -> Span {
+    let text = text.into();
+    let col = COLUMNS.saturating_sub(text.chars().count() as u16 + 1);
+    span(col, text, tone)
+}
+
+fn scroll_badge(at: usize, top: usize, total: usize) -> String {
+    if total == 0 {
+        return "0/0".to_owned();
+    }
+    let up = if top > 0 { "^ " } else { "" };
+    let dn = if top + VISIBLE < total { " v" } else { "" };
+    format!("{up}{}/{}{dn}", at + 1, total)
+}
+
+fn push_card_lines(rows: &mut Vec<Row>, text: &str, max_rows: usize, tone: Tone) {
+    let mut lines = wrap(text, (COLUMNS - 4) as usize);
+    lines.resize(max_rows, String::new());
+    for line in lines.into_iter().take(max_rows) {
+        if line.is_empty() {
+            rows.push(row(Band::Card, Vec::new()));
         } else {
-            format!(" {name} ")
-        };
-        let width = text.len() as u16 + 1;
+            rows.push(row(Band::Card, vec![span(2, line, tone)]));
+        }
+    }
+}
+
+fn title_bar(page: usize) -> Row {
+    let mut title = vec![
+        span(1, "cekcokGG", Tone::Rgb(overlay::accent_rgb())),
+        span(11, "SETTINGS", Tone::Heading),
+    ];
+    let tabs: Vec<(String, Tone)> = ["PICTURE", "UNTESTED", "CONTROLS"]
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            if i == page {
+                (format!("[{name}]"), Tone::Rgb(overlay::accent_rgb()))
+            } else {
+                ((*name).to_owned(), Tone::Dim)
+            }
+        })
+        .collect();
+    let total_w: u16 = tabs.iter().map(|(t, _)| t.chars().count() as u16 + 3).sum();
+    let mut column = COLUMNS.saturating_sub(total_w).max(36);
+    for (text, tone) in tabs {
+        let width = text.chars().count() as u16 + 3;
         title.push(span(column, text, tone));
         column += width;
     }
@@ -856,13 +888,21 @@ fn show_controls(s: &State) {
     let mut rows = Vec::new();
     rows.push(title_bar(CONTROLS_PAGE));
     rows.push(row(
-        Band::Plain,
+        Band::Section,
         vec![
-            span(1, "Live Mouse & Keyboard (set in-game Controls preset to Classic).", Tone::Dim),
-            span(WHEN_AT + 6, format!("{}/{}", at + 1, list.len()), Tone::Dim),
+            span(1, "Mouse & Keyboard", Tone::Heading),
+            span(19, "· set in-game Controls preset to Classic", Tone::Dim),
+            right_span(scroll_badge(at, top, list.len()), Tone::Dim),
         ],
     ));
-    rows.push(rule());
+    rows.push(row(
+        Band::Plain,
+        vec![
+            span(LABEL_AT, "CONTROL", Tone::Dim),
+            span(VALUE_AT, "BINDING", Tone::Dim),
+            span(WHEN_AT, "MODE", Tone::Dim),
+        ],
+    ));
 
     for slot in 0..VISIBLE {
         let Some(&item) = list.get(top + slot) else {
@@ -891,13 +931,8 @@ fn show_controls(s: &State) {
         rows.push(row(if selected { Band::Selected } else { Band::Plain }, spans));
     }
 
-    rows.push(rule());
     let about_text = list.get(at).map_or("", |&item| control_row_view(item).3);
-    let mut about = wrap(about_text, (COLUMNS - 2) as usize);
-    about.resize(ABOUT_ROWS, String::new());
-    for line in about.into_iter().take(ABOUT_ROWS) {
-        rows.push(row(Band::Plain, vec![span(1, line, Tone::Text)]));
-    }
+    push_card_lines(&mut rows, about_text, ABOUT_ROWS, Tone::Text);
 
     let effect_text = if s.menu.rebind.is_some() {
         "Press any keyboard key or Mouse1..Mouse5 to bind. Esc cancels; Delete clears.".to_owned()
@@ -906,20 +941,18 @@ fn show_controls(s: &State) {
     } else {
         "Applies immediately and saves to bindings.ini. Hotkeys: F5 on-foot, F6 cursor, F8 auto-center, [/] sens.".to_owned()
     };
-    let mut effect = wrap(&effect_text, (COLUMNS - 2) as usize);
-    effect.resize(EFFECT_ROWS, String::new());
-    for line in effect.into_iter().take(EFFECT_ROWS) {
-        rows.push(row(
-            Band::Plain,
-            vec![span(1, line, if s.menu.rebind.is_some() { Tone::Later } else { Tone::Now })],
-        ));
-    }
+    push_card_lines(
+        &mut rows,
+        &effect_text,
+        EFFECT_ROWS,
+        if s.menu.rebind.is_some() { Tone::Later } else { Tone::Now },
+    );
 
     let status = s.menu.note.clone().unwrap_or_else(|| match mnk::bindings_path() {
         Some(p) => format!("File: {}", p.display()),
         None => "Inactive: Mouse & Keyboard disabled (LARP_MNK=0, Enabled=0, or invalid bindings.ini).".to_owned(),
     });
-    let max_status = (COLUMNS - 2) as usize;
+    let max_status = (COLUMNS - 4) as usize;
     let status = if status.chars().count() > max_status {
         let tail: String = status
             .chars()
@@ -933,16 +966,15 @@ fn show_controls(s: &State) {
     } else {
         status
     };
-    rows.push(row(Band::Plain, vec![span(1, status, Tone::Later)]));
-    rows.push(rule());
+    rows.push(row(Band::Card, vec![span(2, status, Tone::Dim)]));
     let hints = if s.menu.rebind.is_some() {
-        "Press key or Mouse1-5   Esc cancel   Delete clear"
+        "Bind [Key/Mouse]   Cancel [Esc]   Clear [Del]"
     } else if s.menu.edit.is_some() {
-        "Left/Right choose   A/Enter set   B/Esc cancel"
+        "Cycle [Left/Right]   Apply [Enter]   Cancel [Esc]"
     } else {
-        "Up/Down move  Left/Right tab  Enter edit/rebind  Esc close  F10 hide"
+        "Browse [Up/Down]   Tab [Left/Right]   Select [Enter]   Back [Esc]"
     };
-    rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
+    rows.push(row(Band::Footer, vec![right_span(hints, Tone::Dim)]));
     overlay::show(Panel { columns: COLUMNS, rows });
 }
 
@@ -960,17 +992,24 @@ fn show(s: &mut State) {
     let mut rows = Vec::new();
     rows.push(title_bar(page));
     let about_page = match PAGES[page] {
-        Page::Picture => "Read in the title's code.",
-        Page::Untested => "Read by the title; their effect on this host is not known.",
+        Page::Picture => "Graphics & Display",
+        Page::Untested => "Experimental · effect on this host is not guaranteed",
     };
+    rows.push(row(
+        Band::Section,
+        vec![
+            span(1, about_page, Tone::Heading),
+            right_span(scroll_badge(at, top, list.len()), Tone::Dim),
+        ],
+    ));
     rows.push(row(
         Band::Plain,
         vec![
-            span(1, about_page, Tone::Dim),
-            span(WHEN_AT + 6, format!("{}/{}", at + 1, list.len()), Tone::Dim),
+            span(LABEL_AT, "SETTING", Tone::Dim),
+            span(VALUE_AT, "VALUE", Tone::Dim),
+            span(WHEN_AT, "APPLIES", Tone::Dim),
         ],
     ));
-    rows.push(rule());
     for slot in 0..VISIBLE {
         let Some(&o) = list.get(top + slot) else {
             rows.push(row(Band::Plain, Vec::new()));
@@ -1017,13 +1056,8 @@ fn show(s: &mut State) {
             spans,
         ));
     }
-    rows.push(rule());
     let selected = list.get(at).map(|&o| &s.opts[o]);
-    let mut about = selected.map_or_else(Vec::new, |o| wrap(o.def.about, (COLUMNS - 2) as usize));
-    about.resize(ABOUT_ROWS, String::new());
-    for line in about.into_iter().take(ABOUT_ROWS) {
-        rows.push(row(Band::Plain, vec![span(1, line, Tone::Text)]));
-    }
+    push_card_lines(&mut rows, selected.map_or("", |o| o.def.about), ABOUT_ROWS, Tone::Text);
     let (effect, effect_tone, state_line) = match selected {
         Some(o) => match (&o.env, o.def.env) {
             (Some((text, _)), Some(var)) => (
@@ -1052,33 +1086,33 @@ fn show(s: &mut State) {
         },
         None => (String::new(), Tone::Dim, String::new()),
     };
-    let mut effect = wrap(&effect, (COLUMNS - 2) as usize);
-    effect.resize(EFFECT_ROWS, String::new());
-    for line in effect.into_iter().take(EFFECT_ROWS) {
-        rows.push(row(Band::Plain, vec![span(1, line, effect_tone)]));
-    }
-    let line = s.menu.note.clone().unwrap_or(state_line);
-    rows.push(row(Band::Plain, vec![span(1, line, Tone::Later)]));
-    if s.menu.note.is_none() && s.manager.is_none() && selected.is_some_and(|o| o.def.target.in_block()) {
-        let last = rows.len() - 1;
-        rows[last] = row(
-            Band::Plain,
+    push_card_lines(&mut rows, &effect, EFFECT_ROWS, effect_tone);
+    let status_row = if s.menu.note.is_none() && s.manager.is_none() && selected.is_some_and(|o| o.def.target.in_block()) {
+        row(
+            Band::Card,
             vec![span(
-                1,
+                2,
                 "No hooks for this build: the title's settings are not changed.",
                 Tone::Fixed,
             )],
-        );
-    }
-    rows.push(rule());
-    let hints = if s.menu.edit.is_some() && selected.is_some_and(|o| o.def.target == Target::FirstPersonFov) {
-        "Left/Right adjust   Down reset   A/Enter save   B/Esc cancel"
-    } else if s.menu.edit.is_some() {
-        "Left/Right choose   A/Enter set   B/Esc cancel"
+        )
     } else {
-        "Up/Down move   Left/Right page   A/Enter change   B/Esc close   F10 hide"
+        let line = s.menu.note.clone().unwrap_or(state_line);
+        if line.is_empty() {
+            row(Band::Card, Vec::new())
+        } else {
+            row(Band::Card, vec![span(2, line, Tone::Later)])
+        }
     };
-    rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
+    rows.push(status_row);
+    let hints = if s.menu.edit.is_some() && selected.is_some_and(|o| o.def.target == Target::FirstPersonFov) {
+        "Adjust [Left/Right]   Reset [Down]   Save [Enter]   Cancel [Esc]"
+    } else if s.menu.edit.is_some() {
+        "Cycle [Left/Right]   Apply [Enter]   Cancel [Esc]"
+    } else {
+        "Browse [Up/Down]   Tab [Left/Right]   Select [Enter]   Back [Esc]"
+    };
+    rows.push(row(Band::Footer, vec![right_span(hints, Tone::Dim)]));
     overlay::show(Panel {
         columns: COLUMNS,
         rows,

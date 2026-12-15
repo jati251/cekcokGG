@@ -170,7 +170,7 @@ pub struct Theme {
 impl Default for Theme {
     fn default() -> Self {
         Self {
-            preset: "ember".into(),
+            preset: "cekcok".into(),
             colors: Default::default(),
         }
     }
@@ -186,8 +186,8 @@ pub const SUPPORTED_LANGUAGES: &[&str] = &[
 ];
 
 pub const SUPPORTED_GAME_LANGUAGES: &[&str] = &[
-    "auto", "en-US", "fr-FR", "de-DE", "it-IT", "es-ES", "es-MX", "pt-BR", "pt-PT", "ru-RU",
-    "pl-PL", "ko-KR", "zh-CN", "zh-TW",
+    "auto", "en-US", "id-ID", "fr-FR", "de-DE", "it-IT", "es-ES", "es-MX", "pt-BR", "pt-PT",
+    "ru-RU", "pl-PL", "ko-KR", "zh-CN", "zh-TW",
 ];
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -264,6 +264,16 @@ impl Config {
                 }
                 if !SUPPORTED_GAME_LANGUAGES.contains(&config.launch.game_language.as_str()) {
                     config.launch.game_language = "auto".into();
+                    dirty = true;
+                }
+                let normalized_console = match config.launch.console.as_str() {
+                    "low" | "low-end" | "ultra-light" | "super-low" | "handheld" | "pascal-4gb"
+                    | "balanced" | "pc-optimized" | "xbox-s" => Some("series-s"),
+                    "high" | "xbox-x" => Some("series-x"),
+                    _ => None,
+                };
+                if let Some(clean) = normalized_console {
+                    config.launch.console = clean.into();
                     dirty = true;
                 }
                 if dirty {
@@ -370,7 +380,7 @@ impl Config {
         ensure!(
             matches!(
                 self.theme.preset.as_str(),
-                "ember" | "obsidian" | "paper" | "zinc" | "chalk"
+                "cekcok" | "vice" | "ember" | "obsidian" | "paper" | "zinc" | "chalk" | "ink"
             ),
             "Unknown theme"
         );
@@ -440,6 +450,7 @@ fn check_runner_names(path: &Path, resolved: Option<&Path>) -> Result<()> {
             );
             ensure!(
                 !name.eq_ignore_ascii_case("vodka-launcher.exe")
+                    && !name.eq_ignore_ascii_case("cekcokgg-launcher.exe")
                     && !name.eq_ignore_ascii_case("larp-launcher.exe"),
                 LAUNCHER
             );

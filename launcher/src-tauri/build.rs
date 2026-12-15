@@ -51,9 +51,15 @@ fn main() {
     println!("cargo:rerun-if-changed=icons/icon.ico");
     println!("cargo:rerun-if-changed=icons/icon.png");
     // Release identity checked by scripts/build-release.ps1 (see apps/larp/build.rs).
+    println!("cargo:rerun-if-env-changed=CEKCOKGG_BUILD_ID");
     println!("cargo:rerun-if-env-changed=VODKA_BUILD_ID");
-    let id = env::var("VODKA_BUILD_ID").ok().filter(|v| !v.is_empty());
-    println!("cargo:rustc-env=VODKA_BUILD_ID={}", id.as_deref().unwrap_or("dev"));
+    let id = env::var("CEKCOKGG_BUILD_ID")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .or_else(|| env::var("VODKA_BUILD_ID").ok().filter(|v| !v.is_empty()));
+    let id_val = id.as_deref().unwrap_or("dev");
+    println!("cargo:rustc-env=CEKCOKGG_BUILD_ID={id_val}");
+    println!("cargo:rustc-env=VODKA_BUILD_ID={id_val}");
     println!("cargo:rerun-if-env-changed=VODKA_SOURCE_COMMIT");
     let commit = env::var("VODKA_SOURCE_COMMIT").unwrap_or_else(|_| "dev".into());
     println!("cargo:rustc-env=VODKA_SOURCE_COMMIT={commit}");

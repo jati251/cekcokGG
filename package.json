@@ -1,0 +1,13 @@
+{
+  "name": "cekcokgg",
+  "private": true,
+  "scripts": {
+    "deploy": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/deploy.ps1",
+    "deploy:all": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/deploy.ps1 -Launcher",
+    "deploy:launcher": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/deploy.ps1 -Launcher -SkipExe",
+    "deploy:native": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/deploy.ps1 -NativeCpu",
+    "lang:publish": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/publish-lang.ps1",
+    "ui-viewer": "cargo run -p larp --features ui-viewer --bin ui-viewer -- --open",
+    "ui-viewer:watch": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ui-viewer-watch.ps1 -Open"
+  }
+}
