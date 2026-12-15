@@ -2,9 +2,22 @@
 
 ## 0.6.11 — cekcokGG on VODKA v0.7.5 Base
 
-### Base & Features
-- **VODKA v0.7.5 Engine & Launcher Backend:** Rebased on VODKA v0.7.5 (`926b76c`) with Reflex 2 Frame Warp (`dlss-latewarp`), DLSS 5 Neural Rendering (`dlss-nr`), interactive F10 FOV slider, F9 `panel_scale`, Mods manager, redacted Diagnostics export, Window State persistence, Quick Play (`--play`), and Update Rollback History.
-- **cekcokGG UI & Indonesian Localization:** Integrated cekcokGG TrueType overlay/F10 menu styling, custom launcher UI, and `id-ID` (`lpack`) Indonesian localization hook.
+### Base, UI & Localization
+- **VODKA v0.7.5 Engine & Launcher Backend:** Rebased on VODKA v0.7.5 (`926b76c`) with 100% `v072_cache_compat` cache preservation, Reflex 2 Frame Warp (`dlss-latewarp`) 1-click installer, DLSS 5 Neural Rendering (`dlss-nr`), interactive F10 FOV slider, F9 `panel_scale`, Mods manager, redacted Diagnostics export, Window State persistence, Quick Play (`--play`), and Update Rollback History.
+- **cekcokGG UI & Indonesian Localization:** Integrated cekcokGG TrueType overlay/F10 menu styling, custom launcher frontend, and built-in offline `id-ID` (`lpack`, `650,331` entries) Indonesian localization.
+
+### Pipeline Compilation & Caching
+- **Sharded Packfile Store & 2-Phase Pre-translation:** Ported 16-shard append-only pipeline blob packfiles (`pack-00.bin`..`pack-0f.bin`, auto-compaction >25% dead bytes), `DiskIndex` cold-miss short-circuit, sharded `QUEUED` buckets, `ByteGate` atomic waiters, 2-phase parallel unique shader pre-translation, LPT compute queue (`BinaryHeap<ComputeJob>`), `GfxLane` representative-first + O(1) conflict rotation, and `RwLock` warm manifest with zero-alloc `expected_bytes`.
+- **Smart Hot-Set (`LARP_HOT_PIPELINES`):** Auto-activates once ≥100 drawn gameplay pipelines are recorded in `drawn-pipelines.txt` (plus automatic migration from legacy `hot-pipelines.txt`), skipping cold graphics permutations at startup.
+
+### GPU, CPU, Memory, DLSS & VRS Optimizations (Phase 1–2)
+- **Zero-Alloc & Barriers:** `SmallVec` in `draw::Root::Constants` and `thin::submitted`; targeted per-resource legacy buffer UAV barriers (`shadow::existing` + `buffer_barrier_needs_uav`) avoiding global `NULL` UAV flushes.
+- **Render & Host:** NVIDIA DRS Resizable BAR (`LARP_NV_REBAR`), `VODKA_BATCH_DETILE` default ON, async-compute prelude fence split (`split_prelude_mark`), and FXC `-O3` (`D3DCOMPILE_OPTIMIZATION_LEVEL3`) for internal RT passes.
+- **Memory, Streamline & DLSS-RR:** `texevents::SHAPES_CAP` (`8_192`), 4 ms native Windows guard hot grace window, fast 256-bit readback dirty hash + TLS scratch trim, Streamline `eValidUntilPresent` tag lifecycle (eliminating redundant full-res VRAM copies), and DLSS-RR `R11G11B10_FLOAT` albedo/specular guides + root-constant `hit_size` + redundant reactive pass skip.
+- **CAS-VRS Tier 2 & `LARP_SWEET_SPOT`:** Ported GPU Content-Adaptive VRS Tier 2 (`vrs.rs`, with MRT `num_rtvs >= 2` guard, temporal hysteresis, and dark-glass specular guard; defaulting to crisp native `Mode::On`, opt-in via `LARP_VRS=adaptive` or `LARP_SWEET_SPOT=1`) and opt-in `LARP_SWEET_SPOT` / `LARP_MAX_FPS` (`33` visual-safe RAGE 9 soft defaults).
+
+### Launcher & Deploy Fixes
+- Fixed `resolution` (`launchOnly`) wiring via `data-option="resolution"` in both Play and Settings tabs, aligned `frame_rate` choices to `Auto, 20–60`, added legacy `perfOverlay` string-to-bool config migration, synced local `SHADER_PACK_SHA256`, restored v0.7.5 `nvidia-od` shader build, and filtered `RETIRED` shaders in `scripts/deploy.ps1`.
 
 ## 0.7.5 - 1-click Reflex 2 Frame Warp runtime installer
 
