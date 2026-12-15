@@ -18,7 +18,10 @@
   - *Status:* **Fixed to default OFF** for graphics in `crates/larp-gpu/src/draw.rs` (`root_arg_skip()` matches `root_arg_skip_for()`; opt-in via `LARP_ROOT_ARG_SKIP=1`, while compute root-arg skipping remains ON).
 - **Default `LARP_GPU_UPLOAD=auto` (`D3D12_HEAP_TYPE_GPU_UPLOAD` / ReBAR on `Pool::FedHeap` & `Pool::Upload`):**
   - *Symptom:* World shadows, grass/foliage lighting, and shaders flicker/disco violently at night or while driving when `Pool::FedHeap` uses `GPU_UPLOAD`.
-  - *Status:* **`Pool::FedHeap` stays strictly on `Standard` upload.** Added scoped **`LARP_GPU_UPLOAD=upload-only`** (+ `_mm_sfence()`), which restricts ReBAR strictly to `Pool::Upload` staging buffers on `>= 10 GiB` VRAM GPUs (enabled under `LARP_SWEET_SPOT`, opt-out via `LARP_GPU_UPLOAD=0` or `LARP_SWEET_SPOT=0`).
+  - *Status:* **`Pool::FedHeap` stays strictly on `Standard` upload.** Added opt-in **`LARP_GPU_UPLOAD=upload-only`** (+ `_mm_sfence()`), which restricts ReBAR strictly to `Pool::Upload` staging buffers on `>= 10 GiB` VRAM GPUs (kept strictly opt-in; never auto-enabled by `LARP_SWEET_SPOT`).
+- **Promoted Bindings Port (`feat/promoted-bindings`, commit `229e079`):**
+  - *Symptom:* Giant black-and-white blocky square tiles and inverted/blown-out screen regions immediately upon entering the 3D world — persists even with `LARP_SWEET_SPOT=0` and `LARP_SHADER_REPLACE=off`.
+  - *Status:* **Parked on `feat/promoted-bindings`** and excluded from `main` / `v0.6.10` until the promoted table/descriptor binding regression is isolated.
 - **Default `LARP_DYNAMIC_CULL=1` (Live `frame_settings_mgr_apply` commits during gameplay):**
   - *Symptom:* Modifying `small_cull_threshold` frequently (3s cooldown, out-of-range `5.0`/`6.0` clamps) via `frame_settings_mgr_apply` while the world is rendering can disturb active shadow/lighting state.
   - *Status:* **Kept `OFF` by default** in `crates/larp-hle/src/settings.rs` (`LARP_DYNAMIC_CULL=1` is opt-in only, hardened in `v0.6.10` with a 10s cooldown, valid `0.0..=4.0` clamp, `mouselook::in_world()` gate, and value deduplication).
