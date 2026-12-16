@@ -2,7 +2,7 @@
 
 ![cekcokGG Banner](assets/banner.png)
 
-# cekcokGG `v0.7.0`
+# cekcokGG `v0.7.1`
 
 <p>
   <a href="README.md"><img src="https://img.shields.io/badge/EN-6366f1?style=for-the-badge" alt="EN" /></a>
@@ -11,7 +11,7 @@
 
 **Windows x64 Xbox Series compatibility layer** (forked from **VODKA** / `larp`) focused on smooth frame rates, lower RAM/VRAM usage, NVIDIA RTX, AMD Radeon, Intel Arc UMA handhelds, experimental Linux (Proton/Wine), and built-in **Bahasa Indonesia (`id-ID`)** localization.
 
-[![Version](https://img.shields.io/badge/version-v0.7.0-6366f1?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v0.7.1-6366f1?style=flat-square)](CHANGELOG.md)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20Linux%20(Proton%2FWine)-0ea5e9?style=flat-square)](#requirements)
 [![GPU](https://img.shields.io/badge/GPU-NVIDIA%20%7C%20AMD%20Radeon%20%7C%20Intel%20Arc-10b981?style=flat-square)](#requirements)
 [![Localization](https://img.shields.io/badge/id--ID-650%2C331%20entries-f59e0b?style=flat-square)](CHANGELOG.md)
@@ -56,16 +56,25 @@
    - **Language:** `English` or `Bahasa Indonesia (Mod)` *(built right into `cekcokgg.exe` — works offline, no extra JSON files needed)*.
    - *(Recommended before first launch)* Click **Prepare Shaders** to reduce in-game stutter.
 
-[↑ Top](#cekcokgg-v070)
+[↑ Top](#cekcokgg-v071)
 
 ---
 
-## What's New in v0.7.0
+## What's New in v0.7.1
+
+- **VODKA v0.7.6 Core Engine, Streaming & Stability Ports (Zero Cache Rebuild):** Ported driving texture streaming stall fixes (`#1896`, with opt-in `LARP_THIN_STREAM_YIELD`), PIX-driven CPU prep & frame-pacing overhaul (async non-blocking logger, bulk heap upload staging, pooled query chunks, coalesced copy batches, and descriptor/SRV reuse), and promoted-stage placeholder cache poisoning fixes while keeping cekcokGG's Phase 1–2 overhaul (`VODKA_BATCH_DETILE` default ON, `SmallVec`, packfiles, CAS-VRS, Sweet-Spot) and custom UI/`id-ID` localization intact.
+- **GPU, DXCache & VRAM Guards:** Added startup NVIDIA DXCache warm-mapping and bounded in-world non-cull PSO waits, idle DLSS SR release under Ray Reconstruction on ≤10 GiB GPUs, cross-vendor sun-tile guard (`#2571`), `LARP_VIEW_STRIPES` runtime manifest exemption, and rain/barrier regression guards.
+- **Audio, Subrender, Ultrawide & Hardening:** Hardened SMT/hybrid CPU audio placement + EcoQoS opt-out (`#416`), subrender lighting/P11 split ordering (`#2784`), high-ASLR `alloc_near` fallback (`#2830`), lazy NGX init, `#2629`/`#2633` guards, and launcher backend diagnostics/setup hardening.
+
+<details>
+<summary>Previous Highlights (v0.7.0)</summary>
 
 - **VODKA v0.7.5 Rebase & Full Engine/Launcher Parity:** Rebased on VODKA v0.7.5 (`926b76c`) — keeping 100% cache compatibility (`v072_cache_compat`), Reflex 2 Frame Warp (`dlss-latewarp`) 1-click installer, DLSS 5 Neural Rendering, interactive F10 FOV slider, F9 `panel_scale`, Mods manager, redacted Diagnostics export, Window State persistence, Quick Play (`--play`), and Update Rollback History alongside cekcokGG's TrueType overlay, custom launcher UI, and embedded `id-ID` (`650,331` entries) localization.
 - **Faster Pipeline Compilation & Smart Hot-Set:** Ported 16-shard append-only pipeline blob packfiles (`pack-00.bin`..`pack-0f.bin`, >25% dead-byte auto-compaction), 2-phase parallel unique shader pre-translation, LPT compute scheduling, `GfxLane` representative-first/O(1) conflict rotation, `RwLock` warm manifest, and `LARP_HOT_PIPELINES` Smart Hot-Set (with automatic `hot-pipelines.txt` migration).
 - **Phase 1–2 GPU, CPU, Memory & DLSS/VRS Overhaul:** Ported zero-alloc `SmallVec` hot paths, targeted per-resource buffer UAV barriers, NVIDIA DRS ReBAR (`LARP_NV_REBAR`), `VODKA_BATCH_DETILE` default ON, async-compute prelude fence split, FXC `-O3` for internal RT passes, `texevents::SHAPES` cap, 4 ms native Windows guard hot grace, fast 256-bit readback hashing, Streamline `eValidUntilPresent` (skipping redundant full-res VRAM copies), DLSS-RR `R11G11B10_FLOAT` guide optimization, opt-in `LARP_VRS=adaptive` CAS-VRS Tier 2 (defaulting to crisp native `Mode::On`), and opt-in `LARP_SWEET_SPOT=1` / `LARP_MAX_FPS=1`.
 - **Launcher & Deploy Fixes:** Wired `launchOnly` `resolution` properly via `data-option="resolution"` in both Play & Settings tabs, aligned `frame_rate` choices (`Auto, 20–60`), added legacy `perfOverlay` string-to-bool migration, synced local `SHADER_PACK_SHA256`, and filtered `RETIRED` shaders in `scripts/deploy.ps1`.
+
+</details>
 
 <details>
 <summary>Previous Highlights (v0.6.9)</summary>
@@ -109,7 +118,7 @@
 
 </details>
 
-See [`CHANGELOG.md`](CHANGELOG.md) for the full version history. &nbsp;|&nbsp; [↑ Top](#cekcokgg-v070)
+See [`CHANGELOG.md`](CHANGELOG.md) for the full version history. &nbsp;|&nbsp; [↑ Top](#cekcokgg-v071)
 
 ---
 
@@ -128,7 +137,7 @@ Dedicated CLI modes **`--console handheld`** (Intel Arc / UMA handhelds) and **`
 > [!NOTE]
 > Known visual/FPS traps (`LARP_RAM_TRIM`, `LARP_RTGI_ONLY`, Foveated `VRS+` on desktop, etc.) are documented in [`docs/THINGS_THAT_DONT_WORK.md`](docs/THINGS_THAT_DONT_WORK.md).
 
-[↑ Top](#cekcokgg-v070)
+[↑ Top](#cekcokgg-v071)
 
 ---
 
@@ -144,7 +153,7 @@ Dedicated CLI modes **`--console handheld`** (Intel Arc / UMA handhelds) and **`
 - **Runtimes:** Direct3D 12 Agility SDK `1.620.2`, SDL3, and your GPU's upscaler DLLs — downloaded automatically before launch by `cekcokgg-launcher.exe`, `cekcokgg.exe`, or `scripts\get-runtimes.ps1`.
 - **Memory:** 16 GB RAM recommended (Windows pagefile enabled — the Launcher's **Setup** tab checks this for you).
 
-[↑ Top](#cekcokgg-v070)
+[↑ Top](#cekcokgg-v071)
 
 ---
 
@@ -194,7 +203,7 @@ Linux x86-64 runs experimentally via **Proton (umu-launcher)** or **Wine + vkd3d
 - **Import LarpCity Saves:** Available in the Launcher **Setup** tab.
 - **Mods:** Put trusted `.dll` / `.asi` mods inside a `mods\` folder next to `cekcokgg.exe` (or set `LARP_MODS_DIR`; disable all with `LARP_NO_MODS=1`).
 
-[↑ Top](#cekcokgg-v070)
+[↑ Top](#cekcokgg-v071)
 
 ---
 
@@ -213,7 +222,7 @@ Native 1:1 raw mouse aiming, context-aware driving/boat/aircraft controls, nativ
 | **`[` / `]`** | Adjust `AimSensitivity` live |
 | **`Alt+Enter`** | Toggle Borderless Fullscreen / Windowed |
 
-[↑ Top](#cekcokgg-v070)
+[↑ Top](#cekcokgg-v071)
 
 ---
 
@@ -264,7 +273,7 @@ Check `%LOCALAPPDATA%\cekcokgg\data\<TITLE_ID>\crashes.log` and the **Console** 
 
 </details>
 
-[↑ Top](#cekcokgg-v070)
+[↑ Top](#cekcokgg-v071)
 
 ---
 
@@ -320,7 +329,7 @@ For cross-building the Windows CLI on Linux, see [`linux/README.md`](linux/READM
 
 </details>
 
-[↑ Top](#cekcokgg-v070)
+[↑ Top](#cekcokgg-v071)
 
 ---
 
@@ -359,7 +368,7 @@ For cross-building the Windows CLI on Linux, see [`linux/README.md`](linux/READM
 
 </details>
 
-[↑ Top](#cekcokgg-v070)
+[↑ Top](#cekcokgg-v071)
 
 ---
 
@@ -392,7 +401,7 @@ flowchart LR
 
 </details>
 
-[↑ Top](#cekcokgg-v070)
+[↑ Top](#cekcokgg-v071)
 
 ---
 

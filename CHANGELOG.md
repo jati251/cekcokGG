@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.7.1 — VODKA v0.7.6 Core Ports (Streaming, CPU Prep, Audio & Stability)
+
+**Upgrading from v0.7.0?** Keep your existing shader cache — v0.7.1 preserves 100% of existing CPU VSH5 shader translations and cached PSO blobs with **zero full shader rebuild**.
+
+### Driving Texture Streaming & GPU/Descriptor Hardening
+- **Driving Texture Streaming Fix (`#1896`):** Ported `pipeline::make` Dekker-epoch priority inheritance, `thin.rs` writer elevation and queue fairness, urgent DirectStorage reader boost, bounded Win32 error 1450 retry, decoded-cache reclamation under memory pressure, and opt-in `LARP_THIN_STREAM_YIELD` (default off after VIrage A/B).
+- **Promoted-Stage & Descriptor Safety:** Prevented promoted-stage placeholder cache poisoning and hardened descriptor/raw-SRV handling (`descriptor.rs`, `descriptor/host.rs`, `descriptor/stage.rs`, `draw.rs`).
+- **GPU, DXCache & VRAM Guards:** Warm-mapped NVIDIA DXCache at startup and bounded in-world non-cull PSO waits (`make.rs`); released idle DLSS SR under Ray Reconstruction on ≤10 GiB GPUs (`dlss.rs`); extended the sun-tile guard across all GPU vendors (`#2571`); added `LARP_VIEW_STRIPES` to `RUNTIME_ONLY` in `manifest.rs`; and ported rain/barrier regression guards (`rain.rs`, `barriers.rs`).
+
+### CPU Prep, Frame-Pacing, Audio & Runtime Hardening
+- **PIX-Driven CPU Prep & Frame-Pacing Overhaul:** Ported non-blocking async logger + lock-free SEH crash draining (`logging.rs`, `crash.rs`, `threads.rs`), bulk 256 KiB heap upload staging (`heapfeed.rs`), pooled D3D12 query chunks (`query.rs`), coalesced copy-queue batches & expanded texture tracking (`host.rs`, `sendprep.rs`), and faster promoted descriptor/raw-SRV reuse (`draw.rs`, `descriptor/stage.rs`) while keeping `VODKA_BATCH_DETILE` default ON.
+- **SMT/Hybrid Audio, Subrender, Ultrawide & Frame Warp:** Hardened SMT/hybrid CPU audio placement, EcoQoS opt-out, and opt-in MMCSS (`#416`); ported lighting/P11 split fixes + 3-way producer ordering (`#2784`); added high-ASLR `alloc_near` search below image (`#2830`); and ported lazy NGX init, `#2629`/`#2633` guards, and launcher backend hardening (`pcsetup.rs`, `crash.rs`, `diagnose.rs`, `window_state.rs`).
+
 ## 0.7.0 — cekcokGG on VODKA v0.7.5 Base
 
 ### Base, UI & Localization
