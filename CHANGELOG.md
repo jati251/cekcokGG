@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.7.2 — VODKA v0.7.7+ Engine Ports (VRAM, Wave 2-3 Perf, Shader Policy & Stability)
+
+**Upgrading from v0.7.1?** Keep your existing shader cache; the CPU VSH5 translations and cached PSO blobs are preserved. Per-profile output digests are embedded for NVIDIA, AMD, AMD RDNA2, AMD RDNA4 and AMD Wine.
+
+### VRAM & Memory
+- Wave 1: `release_back` and owned borrows, ordered drain (#2612), DXCache warm-map, `0xC0000374` crash capture.
+- 4 MiB producer-segregated copy slabs with GPU zero-fill and per-bin Bind cap; copy-slab auto-gate removed; freed slab slots retired; title BLAS spills compacted; bounded pager refusal spin; opt-in AMD tiled alias.
+- 16 MiB Geometry tile heaps, 32 MiB small card heaps, 0.5 s over-budget sparse unmap and elastic pager shrink (#3521). Two-window cold Bind trim during allocation cooldown. Wait-free prebuilt RT BLAS compaction with RT memory ledger and 4 MiB RT slab heaps.
+
+### GPU, CPU & Audio Performance
+- Batched texture descriptor remakes (`Hold::Unchanged`), 8 KiB L1 `StagedMemo`, `raw_at_fast`, `held_raw_bufs`, bundle record caches, adaptive sendprep splitting, lock-free deferred `mips::sent`, B7 zero-`vzeroupper` safecopy.
+- Async-compute overlap restored, single-flush `CopyBatch` and `CardClock`, ordered mixed barrier coalescing, lazy `spare_list` recycling, empty state-only thin lists short-circuited.
+- AVX2+FMA DSP convolver/FFT, 64-bit XMA bit reservoir, XMA quant-step extension fix (#1020), persisted plain-ZLIB DirectStorage store (8 GiB cap, free-space floor), grouped DirectStorage scans (#2826).
+
+### Shader Policy, Capture & Stability
+- `vendor::HostPolicy` centralizes GPU vendor quirks; `TranslatorPolicy` with unified `EffectiveSettings` and per-profile output-digest keying; Wave32 lane mask (#2573), native AMD glass rule, pixel discard dedup (#2512), per-stage root overflow (#2810), water lighting replacement (#2585).
+- stale RT retirement (#2892), AliasPool retention fix (#1532), nonblocking device-removal diagnostics (#2752), native 1440p crash fix (#2451), lighting/P11 splits opt-in (#2696/#2862), NR session/VRAM guardrails (#3123), nested shader-prep skip (#3028) and offline/lazy-startup PSO crash journal (#3182).
+- Frame-cap deadlines and FSR/DLSS-G fence safety (#2918), secondary sampler mip bias (#1099), split upload reservations (#3009), opt-in async close worker and CBV scratch revalidation (#2469).
+
+### Not ported (upstream UI/launcher features)
+- F11 Auto Perf Alerts / Limiter advisor, HDR picture tabs and settings, per-stick sensitivity/curves, Photo Mode trigger, named settings profiles, launcher VRAM fit bar. These touch cekcokGG's custom UI and 13 locale files and are left for a separate port.
+
 ## 0.7.1 — VODKA v0.7.6 Core Ports (Streaming, CPU Prep, Audio & Stability)
 
 **Upgrading from v0.7.0?** Keep your existing shader cache — v0.7.1 preserves 100% of existing CPU VSH5 shader translations and cached PSO blobs with **zero full shader rebuild**.
