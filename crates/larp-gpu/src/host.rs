@@ -1801,6 +1801,7 @@ fn card_clock_enabled() -> bool {
     // The automatic advisor also consumes GPU busy samples without F9 open.
     cfg!(feature = "diagnostics")
         || *FORCE.get_or_init(|| std::env::var("LARP_CARD_CLOCK").is_ok_and(|v| v.trim() == "1"))
+        || crate::overlay::advisor::mode() != crate::overlay::advisor::Mode::Off
         || crate::overlay::shown()
 }
 

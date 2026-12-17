@@ -500,6 +500,7 @@ export const graphicsTabFields: string[] = [
   'gamma',
   'perfOverlay',
   'panel_scale',
+  'perf_alerts',
   'hidePipelineBanner',
 ]
 
@@ -631,6 +632,11 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
     { value: '30', label: '30' },
     { value: '40', label: '40' },
     { value: '60', label: '60' },
+  ],
+  perf_alerts: [
+    { value: 'auto', label: 'Auto', matches: ['default', 'auto'] },
+    { value: 'always', label: 'Always' },
+    { value: 'off', label: 'Off' },
   ],
   first_person: [
     { value: 'default', label: 'Off', matches: ['default', 'off'] },

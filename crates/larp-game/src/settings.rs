@@ -93,6 +93,10 @@ pub enum Target {
     PanelScale,
     /// Live override of the launcher rain fix. Default follows LARP_RAIN_FIX.
     RainFix,
+    /// When the performance advisor shows alerts or its limiter bar
+    /// (`larp_gpu::overlay::advisor::Mode`): 0 off, 1 auto (problems only,
+    /// default), 2 always.
+    PerfAlerts,
     /// How strong one of the pad's sticks is (`larp_hle` `gameinput::sticks`).
     StickSensitivity(Stick),
     /// How one of the pad's sticks answers small moves: 0 linear, 1 quadratic.
@@ -133,6 +137,7 @@ impl Target {
             Target::Hdr => Some("off"),
             Target::HdrPaperWhite => Some("150"),
             Target::RainFix => Some("launcher"),
+            Target::PerfAlerts => Some("auto"),
             Target::StickCurve(_) => Some("linear"),
             Target::DrawScale
             | Target::CrowdDensity
@@ -170,6 +175,7 @@ impl Target {
             | Target::TrafficDensity
             | Target::PanelScale
             | Target::RainFix
+            | Target::PerfAlerts
             | Target::StickSensitivity(_)
             | Target::StickCurve(_) => false,
         }
@@ -385,6 +391,9 @@ const PANEL_SCALES: &[Choice] = &[
     c("150%", 1.50),
     c("200%", 2.0),
 ];
+
+/// `perf_alerts`, in the order the launcher and F10 offer them.
+const PERF_ALERTS: &[Choice] = &[c("auto", 1.0), c("always", 2.0), c("off", 0.0)];
 
 const STICK_SCALES: &[Choice] = &[
     c("25%", 0.25),
@@ -949,6 +958,16 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("LARP_PANEL_SCALE"),
     },
     Setting {
+        key: "perf_alerts",
+        page: Page::Picture,
+        label: "Perf Alerts",
+        about: "Auto warns only when VRAM, memory or shader compiling hurts FPS (F11 hides it). Always shows what limits FPS at the top. Off: none.",
+        target: Target::PerfAlerts,
+        choices: PERF_ALERTS,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
         key: "left_stick_sensitivity",
         page: Page::Picture,
         label: "Left stick sensitivity",
@@ -1141,7 +1160,7 @@ mod tests {
         assert!(mode.about.contains("Series X to Performance"));
         assert!(mode.is_default_value("Auto") && mode.is_default_value("default"));
         assert!(!mode.is_default_value("performance"));
-        assert!(!SETTINGS.iter().find(|s| s.key == "upscaler").unwrap().is_default_value("auto"));
+        assert!(!SETTINGS.iter().find(|s| s.key == "perf_alerts").unwrap().is_default_value("auto"));
         for size in ["1920x1080", "2560x1440"] {
             assert!(mode.about.contains(size));
             assert!(output_choice(size).is_some());
@@ -1171,6 +1190,26 @@ mod tests {
         assert_eq!(def.target.layer_default(), Some("launcher"));
         assert!(!def.target.in_block() && !def.at_launch() && !def.ini_only());
         assert!(def.label.len() < 32 && lines(def.about, 74) <= 2);
+    }
+
+    #[test]
+    fn perf_alerts_is_a_live_settings_only_option_defaulting_to_auto() {
+        let def = SETTINGS.iter().find(|s| s.key == "perf_alerts").unwrap();
+        assert_eq!(def.page, Page::Picture);
+        assert_eq!(def.target, Target::PerfAlerts);
+        assert_eq!(def.target.layer_default(), Some("auto"));
+        assert_eq!(def.when, When::Now);
+        assert_eq!(def.env, None, "settings.ini only: no launch variable, no cache key");
+        assert!(!def.target.in_block() && !def.at_launch() && !def.ini_only());
+        assert!(def.label.len() < 32 && lines(def.about, 74) <= 2, "{}", def.about);
+        let texts: Vec<&str> = def.choices.iter().map(|c| c.text).collect();
+        assert_eq!(texts, ["auto", "always", "off"]);
+        let values: Vec<f64> = def.choices.iter().map(|c| c.value).collect();
+        assert_eq!(values, [1.0, 2.0, 0.0]);
+        assert_eq!(def.label, "Perf Alerts");
+        assert!(def.about.contains("F11") && !def.about.contains('\u{2014}'));
+        let at = |key| SETTINGS.iter().position(|s| s.key == key).unwrap();
+        assert_eq!(at("perf_alerts"), at("panel_scale") + 1);
     }
 
     #[test]
