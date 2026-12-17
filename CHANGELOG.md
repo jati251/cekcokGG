@@ -19,8 +19,12 @@
 - stale RT retirement (#2892), AliasPool retention fix (#1532), nonblocking device-removal diagnostics (#2752), native 1440p crash fix (#2451), lighting/P11 splits opt-in (#2696/#2862), NR session/VRAM guardrails (#3123), nested shader-prep skip (#3028) and offline/lazy-startup PSO crash journal (#3182).
 - Frame-cap deadlines and FSR/DLSS-G fence safety (#2918), secondary sampler mip bias (#1099), split upload reservations (#3009), opt-in async close worker and CBV scratch revalidation (#2469).
 
+### HDR, Controls & Launcher UI
+- **HDR Picture Settings & Startup HDR Refresh (#1287, #1538):** Added live `hdr_peak_brightness` (400–4000 nits), `hdr_black_level` (0–100), `hdr_brightness` (0–100), and `hdr_paper_white` (80–500 nits, `LARP_HDR_PAPER_WHITE`) across `settings.ini`, the in-game F10 menu, and the launcher Graphics tab (automatically dimmed when HDR is off), plus startup HDR refresh with `LARP_HDR_REFRESH=0` opt-out and separate `scene_paper_white()` for DLSS 5 Neural Rendering.
+- **Per-Stick Sensitivity & Response Curves (#2812):** Added `left_stick_sensitivity`, `left_stick_curve`, `right_stick_sensitivity`, and `right_stick_curve` (`linear` / `quadratic`) in `settings.ini`, F10 Controls, and a dedicated **Controller Sticks** section in the launcher Keybinds/Controls tab.
+
 ### Not ported (upstream UI/launcher features)
-- F11 Auto Perf Alerts / Limiter advisor, HDR picture tabs and settings, per-stick sensitivity/curves, Photo Mode trigger, named settings profiles, launcher VRAM fit bar. These touch cekcokGG's custom UI and 13 locale files and are left for a separate port.
+- F11 Auto Perf Alerts / Limiter advisor, Photo Mode trigger, named settings profiles, and launcher VRAM fit bar. These touch cekcokGG's custom overlay/launcher and are left for a separate port.
 
 ## 0.7.1 — VODKA v0.7.6 Core Ports (Streaming, CPU Prep, Audio & Stability)
 

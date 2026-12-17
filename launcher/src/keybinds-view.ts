@@ -1,5 +1,6 @@
 import {
   autoCenterOptions,
+  controllerStickFields,
   dualsenseFields,
   icons,
   keybindGroups,
@@ -150,6 +151,11 @@ export function renderKeybindsTab(state: KeybindsRenderState): string {
     <div class="adv-section">
       <h3 class="adv-section-title">DualSense Controller</h3>
       <div class="flat-rows">${dualsenseFields.map(renderFieldByKey).join('')}</div>
+    </div>
+
+    <div class="adv-section">
+      <h3 class="adv-section-title">Controller Sticks</h3>
+      <div class="flat-rows">${controllerStickFields.map(renderFieldByKey).join('')}</div>
     </div>
 
     <div class="adv-section">

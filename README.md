@@ -65,6 +65,7 @@
 - **VODKA v0.7.7+ Engine Ports (zero cache rebuild, cekcokGG UI/id-ID intact):** Ported VRAM wave-1 fixes (`release_back`/owned borrows, ordered drain, DXCache warm-map, `0xC0000374` crash capture), 4 MiB producer-segregated copy slabs with GPU zero-fill, 16 MiB Geometry tile heaps + 32 MiB small card heaps + elastic pager shrink (#3521), copy-slab auto-gate removal, and compact title BLAS spills for 8 GB VRAM cards.
 - **CPU/GPU Wave 2-3 Performance:** Batched texture descriptor remakes, L1 `StagedMemo`, raw SRV fast paths, bundle record caches, adaptive sendprep splitting, lock-free `mips::sent`, async-compute overlap restore, single-flush `CopyBatch`/`CardClock`, ordered barrier coalescing, AVX2+FMA DSP convolver/FFT, 64-bit XMA bit reservoir, and persisted plain-ZLIB DirectStorage store (8 GiB cap).
 - **Shader Policy, Capture & Stability:** `vendor::HostPolicy` GPU quirk centralization, `TranslatorPolicy` + per-profile output-digest keying (5 profiles), Wave32 lane mask / native AMD glass rule, stale RT retirement, nonblocking device-removal diagnostics, native 1440p crash fix, NR/VRAM guardrails, nested shader-prep skip, and PSO crash journal.
+- **HDR Picture & Controller Stick Controls:** Added live HDR peak brightness, black level, brightness, and HUD paper-white controls (Graphics tab + F10) with startup HDR refresh, plus per-stick sensitivity and linear/quadratic response curves (Keybinds tab + F10 Controls).
 
 <details>
 <summary>Previous Highlights (v0.7.1)</summary>

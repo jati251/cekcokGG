@@ -109,12 +109,6 @@ fn control_rows(s: &State) -> Vec<ControlRow> {
     rows
 }
 
-#[cfg(test)]
-pub(crate) fn first_binding_row() -> usize {
-    let s = state();
-    control_rows(s.as_ref().unwrap()).iter().position(|r| matches!(r, ControlRow::Bind(0))).unwrap()
-}
-
 fn nearest_idx(steps: &[f32], cur: f32) -> usize {
     steps
         .iter()

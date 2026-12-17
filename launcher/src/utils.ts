@@ -29,6 +29,8 @@ export const TITLE_CASE: Values = {
   high: 'High',
   ultra: 'Ultra',
   full: 'Full',
+  linear: 'Linear',
+  quadratic: 'Quadratic',
 }
 
 export function el<T extends HTMLElement = HTMLElement>(id: string): T | null {

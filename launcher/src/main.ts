@@ -16,6 +16,7 @@ import {
   advancedGroup,
   advancedGroups,
   advancedOverrideFields,
+  controllerStickFields,
   friendlyDescriptions,
   gameTabLaunchFields,
   gameTabPathKeys,
@@ -352,6 +353,16 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
   const fgOff = fg === 'default' || fg === 'off'
   const gen = settingValue('frame_generator')
 
+  if (
+    key === 'hdr_peak_brightness' ||
+    key === 'hdr_black_level' ||
+    key === 'hdr_brightness' ||
+    key === 'hdr_paper_white'
+  ) {
+    if (settingValue('hdr') !== 'on') {
+      return { disabled: true, offHint: 'Only when HDR is enabled above.' }
+    }
+  }
   if (key === 'upscaler_mode' || key === 'upscaler_sharpening') {
     if (up === 'off') return { disabled: true, offHint: 'Only when Upscaler is enabled.' }
   }
@@ -2615,6 +2626,13 @@ async function resetActiveSettingsTab(): Promise<void> {
         config.paths.bindings = payload.path
         await invoke<void>('save_config', { config })
       }
+      for (const key of controllerStickFields) {
+        if (definitions.has(key)) {
+          delete values[key]
+          pendingSettingWrites[key] = 'default'
+        }
+      }
+      await flushSettingWrites()
       drawSettingsTabContent()
       flashSaved('Keybinds reset')
     } catch (error) {

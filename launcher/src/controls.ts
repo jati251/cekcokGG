@@ -487,6 +487,10 @@ export const graphicsTabFields: string[] = [
   'console',
   'display_mode',
   'hdr',
+  'hdr_peak_brightness',
+  'hdr_black_level',
+  'hdr_brightness',
+  'hdr_paper_white',
   'resolution',
   'ultrawide',
   'allowTearing',
@@ -501,6 +505,14 @@ export const graphicsTabFields: string[] = [
 
 /** DualSense options shown on the Controls page. */
 export const dualsenseFields: string[] = ['dsInput', 'dsTriggers', 'dsTriggerStrength', 'dsLightbar', 'dsHaptics']
+
+/** Per-stick sensitivity and response curve options shown on the Keybinds / Controls page. */
+export const controllerStickFields: string[] = [
+  'left_stick_sensitivity',
+  'left_stick_curve',
+  'right_stick_sensitivity',
+  'right_stick_curve',
+]
 
 /** Post-processing & screen effect toggles shown under Graphics. */
 export const postfxFields: string[] = [
@@ -586,6 +598,14 @@ export const friendlyDescriptions: Record<string, string> = {
   crowd_density: 'How many pedestrians spawn. Lower cuts CPU AI and draw load; changes apply live.',
   traffic_density: 'How many road and parked vehicles spawn. Lower cuts CPU simulation and draw load; changes apply live.',
   gamma: 'Display brightness curve. Auto matches the console default (2.40).',
+  hdr_peak_brightness: 'Brightest highlights in HDR (nits). Set to match your display peak brightness (default 1000).',
+  hdr_black_level: 'Shadow floor in HDR (0–100, default 50). Lower gives deeper blacks.',
+  hdr_brightness: 'Overall picture brightness in HDR (0–100, default 50). Highlights stay below peak brightness.',
+  hdr_paper_white: 'Brightness of the HUD and game menus in HDR (nits, default 150).',
+  left_stick_sensitivity: 'Controller only. Below 100%, a full push reduces movement and steering.',
+  left_stick_curve: 'Controller only. Quadratic softens small stick moves while keeping the full push.',
+  right_stick_sensitivity: 'Controller only. Below 100%, a full push turns the camera more slowly.',
+  right_stick_curve: 'Controller only. Quadratic softens small stick moves while keeping the full push.',
 }
 
 export interface SegmentedOption {
@@ -630,6 +650,14 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
   upscaler_sharpener: [
     { value: 'default', label: 'RCAS', matches: ['default', 'rcas'] },
     { value: 'cas', label: 'CAS' },
+  ],
+  left_stick_curve: [
+    { value: 'default', label: 'Linear', matches: ['default', 'linear'] },
+    { value: 'quadratic', label: 'Quadratic' },
+  ],
+  right_stick_curve: [
+    { value: 'default', label: 'Linear', matches: ['default', 'linear'] },
+    { value: 'quadratic', label: 'Quadratic' },
   ],
   frame_generation: [
     { value: 'default', label: 'Off', matches: ['default', 'off'] },
