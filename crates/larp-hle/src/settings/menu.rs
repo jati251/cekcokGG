@@ -73,6 +73,7 @@ const STICK_SENS_STEPS: &[f32] = &[0.045, 0.075, 0.100, 0.135, 0.175, 0.220, 0.2
 
 #[derive(Clone, Copy, Debug)]
 enum ControlRow {
+    PadSetting(usize),
     AimSensitivity,
     StickSensitivity,
     InvertY,
@@ -87,8 +88,9 @@ enum ControlRow {
     ResetDefaults,
 }
 
-fn control_rows() -> Vec<ControlRow> {
-    let mut rows = vec![
+fn control_rows(s: &State) -> Vec<ControlRow> {
+    let mut rows: Vec<_> = on_page(s, CONTROLS_PAGE).into_iter().map(ControlRow::PadSetting).collect();
+    rows.extend([
         ControlRow::AimSensitivity,
         ControlRow::StickSensitivity,
         ControlRow::InvertY,
@@ -99,12 +101,18 @@ fn control_rows() -> Vec<ControlRow> {
         ControlRow::WheelWeaponSwitch,
         ControlRow::AutoPadLayout,
         ControlRow::PromptStyle,
-    ];
+    ]);
     for i in 0..mnk::CONTROLS.len() {
         rows.push(ControlRow::Bind(i));
     }
     rows.push(ControlRow::ResetDefaults);
     rows
+}
+
+#[cfg(test)]
+pub(crate) fn first_binding_row() -> usize {
+    let s = state();
+    control_rows(s.as_ref().unwrap()).iter().position(|r| matches!(r, ControlRow::Bind(0))).unwrap()
 }
 
 fn nearest_idx(steps: &[f32], cur: f32) -> usize {
@@ -162,11 +170,21 @@ pub(super) struct Menu {
     note: Option<String>,
 }
 
+fn setting_page(def: &larp_game::settings::Setting) -> usize {
+    match def.key {
+        "left_stick_sensitivity" | "left_stick_curve" | "right_stick_sensitivity" | "right_stick_curve" => CONTROLS_PAGE,
+        _ => match def.page {
+            Page::Picture => 0,
+            Page::Untested => 1,
+        },
+    }
+}
+
 /// The options of settings page `page`, by index into the state's: not one given
 /// at the launch alone.
 fn on_page(s: &State, page: usize) -> Vec<usize> {
     (0..s.opts.len())
-        .filter(|&i| s.opts[i].def.page == PAGES[page] && !s.opts[i].def.at_launch() && !s.opts[i].def.ini_only())
+        .filter(|&i| setting_page(s.opts[i].def) == page && !s.opts[i].def.at_launch() && !s.opts[i].def.ini_only())
         .collect()
 }
 
@@ -391,7 +409,7 @@ fn control_choice_count(row: ControlRow) -> usize {
         ControlRow::SprintMode => mnk::SprintMode::ALL.len(),
         ControlRow::VehicleAutoCenter => 3,
         ControlRow::PromptStyle => mnk::PromptMode::ALL.len(),
-        ControlRow::Bind(_) | ControlRow::ResetDefaults => 0,
+        ControlRow::PadSetting(_) | ControlRow::Bind(_) | ControlRow::ResetDefaults => 0,
     }
 }
 
@@ -417,7 +435,7 @@ fn control_current_idx(row: ControlRow) -> usize {
             .iter()
             .position(|&m| m == mnk::prompt_mode())
             .unwrap_or(0),
-        ControlRow::Bind(_) | ControlRow::ResetDefaults => 0,
+        ControlRow::PadSetting(_) | ControlRow::Bind(_) | ControlRow::ResetDefaults => 0,
     }
 }
 
@@ -454,7 +472,7 @@ fn control_choice_text(row: ControlRow, idx: usize) -> String {
             .unwrap_or_default()
             .as_str()
             .to_owned(),
-        ControlRow::Bind(_) | ControlRow::ResetDefaults => String::new(),
+        ControlRow::PadSetting(_) | ControlRow::Bind(_) | ControlRow::ResetDefaults => String::new(),
     }
 }
 
@@ -528,7 +546,7 @@ fn apply_control_choice(s: &mut State, row: ControlRow, idx: usize) {
                 format!("Prompts -> {} (next start, {})", mode.as_str(), file_label(&p))
             })
         }
-        ControlRow::Bind(_) | ControlRow::ResetDefaults => return,
+        ControlRow::PadSetting(_) | ControlRow::Bind(_) | ControlRow::ResetDefaults => return,
     };
     s.menu.note = Some(match res {
         Ok(msg) => msg,
@@ -536,13 +554,38 @@ fn apply_control_choice(s: &mut State, row: ControlRow, idx: usize) {
     });
 }
 
+fn edit_setting(s: &mut State, o: usize, e: usize, act: u32) {
+    let def = s.opts[o].def;
+    if def.target == Target::FirstPersonFov {
+        fov::adjust(s, o, e, act);
+        return;
+    }
+    let n = def.choices.len() + 1;
+    if act & (UP | LEFT) != 0 {
+        s.menu.edit = Some(step_choice(def, e, n - 1, n));
+    } else if act & (DOWN | RIGHT) != 0 {
+        s.menu.edit = Some(step_choice(def, e, 1, n));
+    } else if act & CONFIRM != 0 {
+        s.menu.edit = None;
+        if !hidden(def, e) {
+            change(s, o, pick(e));
+        }
+    } else if act & BACK != 0 {
+        s.menu.edit = None;
+    }
+}
+
 fn act_on_controls(s: &mut State, act: u32) {
-    let list = control_rows();
+    let list = control_rows(s);
     let at = s.menu.cursor[CONTROLS_PAGE].min(list.len().saturating_sub(1));
     let Some(&row) = list.get(at) else { return };
     s.menu.note = None;
 
     if let Some(e) = s.menu.edit {
+        if let ControlRow::PadSetting(o) = row {
+            edit_setting(s, o, e, act);
+            return;
+        }
         let n = control_choice_count(row).max(1);
         if act & (UP | LEFT) != 0 {
             s.menu.edit = Some((e + n - 1) % n);
@@ -566,6 +609,10 @@ fn act_on_controls(s: &mut State, act: u32) {
     } else if act & (RIGHT | NEXT_PAGE) != 0 {
         s.menu.page = (s.menu.page + 1) % PAGE_COUNT;
     } else if act & CONFIRM != 0 {
+        if let ControlRow::PadSetting(o) = row {
+            s.menu.edit = Some(index(s.opts[o].wanted));
+            return;
+        }
         if !mnk::enabled() {
             s.menu.note = Some("Mouse & Keyboard inactive (check Enabled=1 or bindings.ini syntax).".to_owned());
             return;
@@ -612,24 +659,7 @@ fn act_on(s: &mut State, act: u32) {
     let Some(&o) = list.get(at) else { return };
     s.menu.note = None;
     if let Some(e) = s.menu.edit {
-        let def = s.opts[o].def;
-        if def.target == Target::FirstPersonFov {
-            fov::adjust(s, o, e, act);
-            return;
-        }
-        let n = def.choices.len() + 1;
-        if act & (UP | LEFT) != 0 {
-            s.menu.edit = Some(step_choice(def, e, n - 1, n));
-        } else if act & (DOWN | RIGHT) != 0 {
-            s.menu.edit = Some(step_choice(def, e, 1, n));
-        } else if act & CONFIRM != 0 {
-            s.menu.edit = None;
-            if !hidden(def, e) {
-                change(s, o, pick(e));
-            }
-        } else if act & BACK != 0 {
-            s.menu.edit = None;
-        }
+        edit_setting(s, o, e, act);
         return;
     }
     if act & UP != 0 {
@@ -801,8 +831,12 @@ fn title_bar(page: usize) -> Row {
     row(Band::Title, title)
 }
 
-fn control_row_view(r: ControlRow) -> (&'static str, String, &'static str, &'static str) {
+fn control_row_view(s: &State, r: ControlRow) -> (&'static str, String, &'static str, &'static str) {
     match r {
+        ControlRow::PadSetting(o) => {
+            let opt = &s.opts[o];
+            (opt.def.label, opt.text(opt.wanted), when_text(opt.when(s.live)).0, opt.def.about)
+        }
         ControlRow::AimSensitivity => (
             "Aim sensitivity",
             format!("{:.4}", mnk::aim_sensitivity()),
@@ -810,7 +844,7 @@ fn control_row_view(r: ControlRow) -> (&'static str, String, &'static str, &'sta
             "1:1 native mouse sensitivity (rad/count). Hotkeys: [ / ] adjust live.",
         ),
         ControlRow::StickSensitivity => (
-            "Stick sensitivity",
+            "Mouse stick sensitivity",
             format!("{:.3}", mnk::stick_sensitivity()),
             "now",
             "Mouse-to-right-stick speed (used on weapon wheel and Alt RightStickMouse).",
@@ -873,7 +907,7 @@ fn control_row_view(r: ControlRow) -> (&'static str, String, &'static str, &'sta
             (m.label, mnk::format_binding(m.key), "rebind", m.about)
         }
         ControlRow::ResetDefaults => (
-            "Reset controls to defaults",
+            "Reset Mouse & Keyboard",
             "press Enter".to_owned(),
             "now",
             "Restore all default Mouse & Keyboard settings and bindings in bindings.ini.",
@@ -882,7 +916,7 @@ fn control_row_view(r: ControlRow) -> (&'static str, String, &'static str, &'sta
 }
 
 fn show_controls(s: &State) {
-    let list = control_rows();
+    let list = control_rows(s);
     let at = s.menu.cursor[CONTROLS_PAGE].min(list.len().saturating_sub(1));
     let top = s.menu.top[CONTROLS_PAGE];
     let mut rows = Vec::new();
@@ -910,7 +944,7 @@ fn show_controls(s: &State) {
             continue;
         };
         let selected = top + slot == at;
-        let (label, value, when, _) = control_row_view(item);
+        let (label, value, when, _) = control_row_view(s, item);
         let label_tone = if selected { Tone::Heading } else { Tone::Text };
         let when_tone = match when {
             "next start" => Tone::Later,
@@ -922,7 +956,11 @@ fn show_controls(s: &State) {
             spans.push(span(VALUE_AT, "[ Press key... ]", Tone::Later));
             spans.push(span(WHEN_AT, "listening", Tone::Later));
         } else if let Some(e) = s.menu.edit.filter(|_| selected) {
-            spans.push(span(VALUE_AT, format!("< {} >", control_choice_text(item, e)), Tone::Value));
+            let value = match item {
+                ControlRow::PadSetting(o) => s.opts[o].text(pick(e)),
+                _ => control_choice_text(item, e),
+            };
+            spans.push(span(VALUE_AT, format!("< {value} >"), Tone::Value));
             spans.push(span(WHEN_AT, when, when_tone));
         } else {
             spans.push(span(VALUE_AT, value, Tone::Value));
@@ -931,10 +969,16 @@ fn show_controls(s: &State) {
         rows.push(row(if selected { Band::Selected } else { Band::Plain }, spans));
     }
 
-    let about_text = list.get(at).map_or("", |&item| control_row_view(item).3);
+    let about_text = list.get(at).map_or("", |&item| control_row_view(s, item).3);
     push_card_lines(&mut rows, about_text, ABOUT_ROWS, Tone::Text);
 
-    let effect_text = if s.menu.rebind.is_some() {
+    let pad = match list.get(at) {
+        Some(&ControlRow::PadSetting(o)) => Some(&s.opts[o]),
+        _ => None,
+    };
+    let effect_text = if pad.is_some() {
+        "Saved to settings.ini. Applies during gameplay. Menus always use the original stick response.".to_owned()
+    } else if s.menu.rebind.is_some() {
         "Press any keyboard key or Mouse1..Mouse5 to bind. Esc cancels; Delete clears.".to_owned()
     } else if let Some(ControlRow::Bind(i)) = list.get(at).copied() {
         format!("Default: {}. Applies immediately and saves to bindings.ini.", mnk::CONTROLS[i].default_text)
@@ -948,9 +992,14 @@ fn show_controls(s: &State) {
         if s.menu.rebind.is_some() { Tone::Later } else { Tone::Now },
     );
 
-    let status = s.menu.note.clone().unwrap_or_else(|| match mnk::bindings_path() {
-        Some(p) => format!("File: {}", p.display()),
-        None => "Inactive: Mouse & Keyboard disabled (LARP_MNK=0, Enabled=0, or invalid bindings.ini).".to_owned(),
+    let status = s.menu.note.clone().unwrap_or_else(|| {
+        if let Some(o) = pad {
+            return super::ours_status(o.def.target);
+        }
+        match mnk::bindings_path() {
+            Some(p) => format!("File: {}", p.display()),
+            None => "Inactive: Mouse & Keyboard disabled (LARP_MNK=0, Enabled=0, or invalid bindings.ini).".to_owned(),
+        }
     });
     let max_status = (COLUMNS - 4) as usize;
     let status = if status.chars().count() > max_status {
@@ -1135,9 +1184,15 @@ mod tests {
         }
     }
 
+    fn menu_with_options() -> State {
+        let mut s = open_menu();
+        s.opts = crate::settings::options(&s.path, &s.file);
+        s
+    }
+
     #[test]
     fn automatic_pad_layout_is_one_switch_outside_the_action_list() {
-        let rows = control_rows();
+        let rows = control_rows(&menu_with_options());
         assert_eq!(rows.iter().filter(|r| matches!(r, ControlRow::AutoPadLayout)).count(), 1);
         assert_eq!(control_choice_count(ControlRow::AutoPadLayout), 2);
         assert_eq!(control_choice_text(ControlRow::AutoPadLayout, 0), "off");
@@ -1369,7 +1424,7 @@ mod tests {
         for (capturing, click) in [(false, false), (true, false), (true, true)] {
             let mut s = open_menu();
             s.menu.page = CONTROLS_PAGE;
-            s.menu.cursor[CONTROLS_PAGE] = control_rows()
+            s.menu.cursor[CONTROLS_PAGE] = control_rows(&s)
                 .iter()
                 .position(|r| matches!(r, ControlRow::Bind(0)))
                 .unwrap();
