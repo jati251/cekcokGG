@@ -994,7 +994,7 @@ fn show_controls(s: &State) {
 
     let status = s.menu.note.clone().unwrap_or_else(|| {
         if let Some(o) = pad {
-            return super::ours_status(o.def.target);
+            return super::ours_status(o.def);
         }
         match mnk::bindings_path() {
             Some(p) => format!("File: {}", p.display()),
@@ -1113,7 +1113,7 @@ fn show(s: &mut State) {
                 format!("Fixed by {var}={text} in the environment; the file's value is not used."),
                 Tone::Fixed,
                 if o.def.target == Target::UpscalerScale {
-                    super::ours_status(o.def.target)
+                    super::ours_status(o.def)
                 } else {
                     String::new()
                 },
@@ -1128,7 +1128,7 @@ fn show(s: &mut State) {
                 let running = if o.wanted != o.running && !matches!(when, When::Now | When::Reset) {
                     format!("This run: {}.", o.text(o.running))
                 } else {
-                    super::ours_status(o.def.target)
+                    super::ours_status(o.def)
                 };
                 (file::when(when), tone, running)
             }
