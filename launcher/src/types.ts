@@ -75,9 +75,16 @@ export interface Theme {
   colors: Values
 }
 
+export interface SettingsProfile {
+  launch: LaunchOptions
+  settings: Values
+}
+
 export interface Config {
   paths: Paths
   launch: LaunchOptions
+  activeProfile: string
+  profiles: Record<string, SettingsProfile>
   theme: Theme
   language: Language
   rememberWindowState: boolean
@@ -124,6 +131,7 @@ export interface UpdateProgress {
 
 export interface Hardware {
   gpu: string | null
+  arch?: string
   vramBytes: number | null
   sharedVramBytes?: number | null
   ramBytes?: number | null
@@ -131,6 +139,8 @@ export interface Hardware {
   isUma?: boolean
   logicalCores: number
   os: string
+  driver?: string | null
+  driverVersion?: string | null
 }
 
 export interface ProcessStatus {

@@ -290,14 +290,16 @@ export const launchFields: LaunchFieldMeta[] = [
   {
     key: 'mipBias',
     label: 'Texture Mip Bias',
-    description: 'Overrides layer texture mip bias. Negative values make textures sharper.',
+    description:
+      "Leave blank to use the game's default bias. Try -0.5 or -1.0 to sharpen upscaled textures. Stronger sharpening may cause shimmer.",
     control: 'decimal',
-    placeholder: 'Auto',
+    placeholder: 'Default (off)',
   },
   {
     key: 'streamBudget',
     label: 'Stream Budget',
-    description: 'Caps texture and geometry streaming memory requested by the title.',
+    description:
+      "A number can only lower the game's streaming limits per category. On Windows with 12 to 24 GB of VRAM, leave blank to keep the full native pool.",
     control: 'integer',
     min: 1,
     placeholder: 'Default',
@@ -589,6 +591,8 @@ export const friendlyDescriptions: Record<string, string> = {
   frame_generator: 'DLSS uses NVIDIA Streamline (2×–4×); FSR works on any GPU (2×); XeSS runs at 2× on NVIDIA/AMD and 2×–4× on Intel Arc.',
   reflex: 'Reduces input latency, especially helpful with DLSS Frame Generation.',
   texture_detail: 'Lowering texture detail saves VRAM on 8 GB GPUs.',
+  decoration_resolution_shift:
+    '0 keeps tattoos and decals at full resolution. Each step halves the resolution, down to 1/8 at 3. Restart the game to apply.',
   motion_blur: 'Camera and object motion blur.',
   depth_of_field: 'Experimental. Off keeps distant scenes and backgrounds sharp (applies on next launch).',
   vignette: 'Experimental. Off removes corner darkening; uses translated composite shader on next launch.',
@@ -607,6 +611,47 @@ export const friendlyDescriptions: Record<string, string> = {
   left_stick_curve: 'Controller only. Quadratic softens small stick moves while keeping the full push.',
   right_stick_sensitivity: 'Controller only. Below 100%, a full push turns the camera more slowly.',
   right_stick_curve: 'Controller only. Quadratic softens small stick moves while keeping the full push.',
+}
+
+export const decorationResolution = {
+  label: 'Decoration texture resolution',
+  choices: {
+    '0': '0 (Full resolution)',
+    '1': '1 (Half)',
+    '2': '2 (Quarter)',
+    '3': '3 (One eighth)',
+  } as Record<string, string>,
+}
+
+const seriesSNative = new Set([
+  '1920x1080',
+  '1920x1200',
+  '2560x1440',
+  '2560x1080',
+  '2560x1600',
+])
+
+export function outputSize(profile: string, resolution: string): string {
+  if (resolution && resolution !== 'default') return resolution
+  return profile === 'series-s' ? '1920x1080' : '3840x2160'
+}
+
+export function defaultUpscalerMode(profile: string): 'quality' | 'performance' {
+  return profile === 'series-s' ? 'quality' : 'performance'
+}
+
+export function allowsNative(
+  profile: string,
+  resolution: string,
+  upscaler: string,
+  nvidia: boolean,
+): boolean {
+  if (profile !== 'series-s') return true
+  return (
+    nvidia &&
+    (upscaler === 'dlss' || upscaler === 'default') &&
+    seriesSNative.has(outputSize(profile, resolution))
+  )
 }
 
 export interface SegmentedOption {
@@ -762,6 +807,8 @@ export const icons = {
   refresh: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.3-3.4L13 6"/><path d="M13 2.8V6H9.8"/></svg>`,
   download: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.5v7.8M5 7.5 8 10.6l3-3.1M3 13h10"/></svg>`,
   upload: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 10.5V2.7M5 5.6 8 2.5l3 3.1M3 13h10"/></svg>`,
+  edit: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.2 2.4a1.4 1.4 0 0 1 2 2L5.6 12 3 12.6l.6-2.6 7.6-7.6Z"/></svg>`,
+  trash: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.2h10M6.2 2.4h3.6M5.2 4.2v8.2c0 .6.4 1 1 1h3.6c.6 0 1-.4 1-1V4.2"/></svg>`,
   info: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="5.8"/><path d="M8 7.3v3.5"/><circle cx="8" cy="5.1" r=".6" fill="currentColor" stroke="none"/></svg>`,
   arrowRight: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8h9M8.8 4.2 12.5 8l-3.7 3.8"/></svg>`,
   chat: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.8 3.6A1.4 1.4 0 0 1 3.2 2.2h6.2a1.4 1.4 0 0 1 1.4 1.4v3.8a1.4 1.4 0 0 1-1.4 1.4H5.6L3.2 10.6V8.8A1.4 1.4 0 0 1 1.8 7.4V3.6Z"/><path d="M12.6 5.6h.2a1.4 1.4 0 0 1 1.4 1.4v3.6a1.4 1.4 0 0 1-1.4 1.4v1.8l-2.4-1.8H7.8a1.4 1.4 0 0 1-1.3-.9"/></svg>`,

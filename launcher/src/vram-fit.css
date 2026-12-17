@@ -1,0 +1,197 @@
+/* VRAM Fit Estimator & Named Settings Profiles — styled for cekcokGG's Sleeper Silicon theme */
+
+.fit-meter {
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--surface) 88%, var(--bg-elevated));
+  --fit: var(--ok);
+}
+.fit-meter.tight { --fit: var(--warn); }
+.fit-meter.over { --fit: var(--danger); }
+
+.fit-summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  margin-bottom: 8px;
+  font-size: 12.5px;
+}
+.fit-summary strong {
+  color: var(--fg);
+  font-weight: 600;
+}
+.fit-summary span {
+  color: var(--fg-muted);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.fit-track {
+  position: relative;
+  display: flex;
+  gap: 2px;
+  height: 10px;
+  border-radius: 5px;
+  background: var(--bg);
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+.fit-track i {
+  display: block;
+  flex: none;
+  height: 100%;
+  background: color-mix(in srgb, var(--fit) var(--shade, 80%), var(--fg));
+  opacity: 0.9;
+  transition: width 160ms var(--ease);
+}
+.fit-track::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 var(--limit, 88%);
+  width: 2px;
+  background: var(--fg);
+  box-shadow: 0 0 4px var(--bg);
+  opacity: 0.85;
+}
+
+.fit-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-top: 8px;
+  color: var(--fg-muted);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+.fit-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.fit-legend span::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--fit) var(--shade, 80%), var(--fg));
+}
+.fit-legend bdi {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--fg);
+}
+
+.fit-reason {
+  margin-top: 6px;
+  color: var(--fit);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.fit-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--surface) 88%, var(--bg));
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--fg-muted);
+}
+.fit-hint.over {
+  border-color: color-mix(in srgb, var(--danger) 48%, var(--border));
+  background: color-mix(in srgb, var(--danger) 10%, var(--surface));
+  color: var(--fg);
+}
+.fit-hint > span {
+  flex: 1 1 200px;
+  overflow-wrap: anywhere;
+}
+.fit-hint .link-btn {
+  font-weight: 650;
+  color: var(--accent);
+}
+.fit-hint .icon-only {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+}
+
+/* Profile Bar & Controls */
+.profile-bar {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--surface) 80%, var(--bg-elevated));
+}
+.profile-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.profile-note {
+  flex: 1 1 200px;
+  min-width: 0;
+  margin: 0 6px 0 0;
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 1.35;
+}
+.profile-note label {
+  color: var(--fg);
+  font-weight: 600;
+  font-size: 12.5px;
+}
+.profile-controls .select-wrap {
+  width: 176px;
+  min-width: 0;
+}
+.profile-editor {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.profile-editor[hidden] {
+  display: none;
+}
+.profile-editor .input {
+  width: 176px;
+  height: 30px;
+  padding: 0 9px;
+  font-size: 12.5px;
+}
+.profile-controls .btn.icon-only {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  justify-content: center;
+}
+
+.arch-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--border));
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}

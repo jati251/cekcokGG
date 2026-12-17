@@ -55,6 +55,8 @@ if (import.meta.env.DEV && !('__TAURI_INTERNALS__' in window)) {
       modsDir: '',
     },
     launch: { ...defaultLaunch },
+    activeProfile: 'Default',
+    profiles: {} as Record<string, { launch: LaunchOptions; settings: Values }>,
     theme: { preset: 'cekcok', colors: {} as Values },
     language: 'en' as const,
     rememberWindowState: true,
@@ -130,15 +132,24 @@ if (import.meta.env.DEV && !('__TAURI_INTERNALS__' in window)) {
   }
 
   const nav = navigator as Navigator & { deviceMemory?: number }
+  const previewGpu = detectPreviewGpu()
   const hardwareData: Hardware = {
-    gpu: detectPreviewGpu(),
-    vramBytes: null,
+    gpu: previewGpu,
+    arch: /rtx\s*50/i.test(previewGpu)
+      ? 'blackwell'
+      : /rtx\s*40/i.test(previewGpu)
+        ? 'ada'
+        : /rtx\s*30/i.test(previewGpu)
+          ? 'ampere'
+          : 'unknown',
+    vramBytes: 8 * 1024 ** 3,
     sharedVramBytes: null,
     ramBytes: nav.deviceMemory ? nav.deviceMemory * 1024 ** 3 : null,
-    vendorId: null,
+    vendorId: /nvidia|geforce|rtx|gtx/i.test(previewGpu) ? 0x10de : null,
     isUma: false,
     logicalCores: navigator.hardwareConcurrency || 8,
     os: 'Windows (Browser Preview)',
+    driver: '572.42',
   }
 
   const bindingsData: BindingsPayload = {
@@ -221,6 +232,35 @@ if (import.meta.env.DEV && !('__TAURI_INTERNALS__' in window)) {
         }
         case 'save_config':
           if (args?.config) savedConfig = args.config as typeof savedConfig
+          return null
+        case 'edit_profile': {
+          const cfg = (args?.config as typeof savedConfig | undefined) ?? savedConfig
+          const act = args?.action as { kind: string; name?: string } | undefined
+          const next = structuredClone(cfg)
+          if (act?.kind === 'create' && act.name) {
+            next.profiles[next.activeProfile] = { launch: structuredClone(next.launch), settings: { ...savedValues } }
+            next.activeProfile = act.name
+          } else if (act?.kind === 'rename' && act.name) {
+            delete next.profiles[next.activeProfile]
+            next.activeProfile = act.name
+          } else if (act?.kind === 'select' && act.name) {
+            next.profiles[next.activeProfile] = { launch: structuredClone(next.launch), settings: { ...savedValues } }
+            const target = next.profiles[act.name]
+            if (target) {
+              next.launch = structuredClone(target.launch)
+              savedValues = { ...target.settings }
+            }
+            next.activeProfile = act.name
+          } else if (act?.kind === 'delete') {
+            delete next.profiles[next.activeProfile]
+            next.activeProfile = 'Default'
+            next.launch = { ...defaultLaunch }
+            savedValues = {}
+          }
+          savedConfig = next
+          return [savedConfig, { ...savedValues }]
+        }
+        case 'export_profile':
           return null
         case 'load_bindings':
         case 'save_bindings':

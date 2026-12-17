@@ -3,7 +3,8 @@ import pkg from '../package.json'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
-import { open } from '@tauri-apps/plugin-dialog'
+import { open, save } from '@tauri-apps/plugin-dialog'
+import { evaluateConfigFit, fitSignature, isLaunchTrim, trimEdits, type ConfigFit } from './budget'
 import {
   createLogRowElement,
   filteredLogs,
@@ -17,6 +18,8 @@ import {
   advancedGroups,
   advancedOverrideFields,
   controllerStickFields,
+  decorationResolution,
+  defaultUpscalerMode,
   friendlyDescriptions,
   gameTabLaunchFields,
   gameTabPathKeys,
@@ -34,7 +37,7 @@ import {
   type LaunchFieldMeta,
   type SegmentedOption,
 } from './controls'
-import { setLanguage, t } from './i18n'
+import { getLanguage, setLanguage, t } from './i18n'
 import { renderKeybindsTab } from './keybinds-view'
 import { renderModsView } from './mods-view'
 import {
@@ -110,6 +113,7 @@ import './theme.css'
 import './style.css'
 import './shell.css'
 import './redesign.css'
+import './vram-fit.css'
 
 const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: 'Play', label: 'Play', icon: icons.play },
@@ -144,6 +148,10 @@ let packages: Package[] = []
 let runtimesChecked = false
 let runtimeRequest = 0
 let settingsRequest = 0
+let settingsLoaded = false
+let hardwarePending = true
+let editingProfile = false
+let profileConfirmDelete: string | null = null
 let configQueue: Promise<void> = Promise.resolve()
 let settingsQueue: Promise<void> = Promise.resolve()
 let pendingSettingWrites: Values = {}
@@ -263,6 +271,363 @@ function dlssFgStackState(): {
 interface LaunchBlocker {
   kind: 'paths' | 'setup' | 'runtimes'
   label: string
+}
+
+const vramFitStorageKey = 'cekcok.dismissedVramFit'
+let dismissedVramSig: string | null = null
+try {
+  dismissedVramSig = localStorage.getItem(vramFitStorageKey)
+} catch {
+  /* session only */
+}
+let lastTrim: { signature: string; dataDir: string; undo: ReturnType<typeof trimEdits>['undo'] } | undefined
+
+function rememberVramDismissal(sig: string | null): void {
+  dismissedVramSig = sig
+  try {
+    if (sig) localStorage.setItem(vramFitStorageKey, sig)
+    else localStorage.removeItem(vramFitStorageKey)
+  } catch {
+    /* session only */
+  }
+}
+
+function fitValuesMap(): Values {
+  return { ...values, ...pendingSettingWrites }
+}
+
+function currentFitSignature(): string {
+  return fitSignature(hardware, config, fitValuesMap())
+}
+
+function currentFit(): ConfigFit {
+  const hw = settingsLoaded && !hardwarePending ? hardware : undefined
+  if (hw) {
+    const key = currentFitSignature()
+    if (dismissedVramSig && dismissedVramSig !== key) rememberVramDismissal(null)
+    if (lastTrim && (lastTrim.signature !== key || lastTrim.dataDir !== config.paths.dataDir)) {
+      lastTrim = undefined
+    }
+  }
+  return evaluateConfigFit(hw, config, fitValuesMap())
+}
+
+function formatFitNumber(value: number): string {
+  return value.toLocaleString(getLanguage(), { maximumFractionDigits: 2 })
+}
+
+function formatReasonText(reason: ConfigFit['reasons'][number]): string {
+  return t(
+    reason.key,
+    ...reason.params.map(param => (Number.isFinite(Number(param)) ? formatFitNumber(Number(param)) : param)),
+  )
+}
+
+function formatArchLabel(arch?: string): string {
+  if (!arch || arch === 'unknown') return ''
+  switch (arch) {
+    case 'rdna2':
+      return 'RDNA 2'
+    case 'rdna3':
+      return 'RDNA 3'
+    case 'rdna4':
+      return 'RDNA 4'
+    default:
+      return arch.toUpperCase()
+  }
+}
+
+function renderVramFitBarHtml(fit: ConfigFit): string {
+  if (!fit.budget_gb) return ''
+  const scale = Math.max(fit.estimated_gb, fit.total_vram_gb)
+  const percent = (gb: number) => (scale > 0 ? (100 * gb) / scale : 0)
+  const shade = (index: number) => `--shade:${[78, 48, 100, 59, 90, 52, 100][index] ?? 80}%`
+  const parts = fit.segments
+    .map((part, index) => `<i style="width:${percent(part.gb)}%;${shade(index)}"></i>`)
+    .join('')
+  const legend = fit.segments
+    .map(
+      (part, index) =>
+        `<span style="${shade(index)}">${esc(t(part.labelKey))} <bdi>${esc(formatFitNumber(part.gb))} GB</bdi></span>`,
+    )
+    .join('')
+  return `<div class="fit-meter ${fit.verdict}">
+    <div class="fit-summary">
+      <strong>${esc(t('Approx. VRAM fit'))}</strong>
+      <span>${esc(t('{0} / {1} GB usable', formatFitNumber(fit.estimated_gb), formatFitNumber(fit.budget_gb)))}</span>
+    </div>
+    <div class="fit-track" aria-hidden="true" style="--limit:${percent(fit.budget_gb)}%">${parts}</div>
+    <div class="fit-legend">${legend}</div>
+    ${fit.reasons.map(reason => `<div class="fit-reason">${esc(formatReasonText(reason))}</div>`).join('')}
+  </div>`
+}
+
+function renderVramFitHintHtml(fit: ConfigFit = currentFit()): string {
+  if (!fit.budget_gb || dismissedVramSig || (!lastTrim && fit.verdict !== 'over')) return ''
+  const over = fit.verdict === 'over'
+  return `<div class="fit-hint${over ? ' over' : ''}">
+    <span>${esc(over ? formatReasonText(fit.reasons[0]) : t('Graphics settings trimmed.'))}</span>
+    ${
+      lastTrim
+        ? `<button type="button" class="link-btn" data-action="undo-fit">${esc(t('Undo'))}</button>`
+        : fit.trim_actions.length
+          ? `<button type="button" class="link-btn" data-action="trim-fit">${esc(t('Trim to fit'))}</button>`
+          : ''
+    }
+    <button type="button" class="btn sm ghost icon-only" data-action="dismiss-fit" aria-label="${esc(t('Dismiss'))}">${icons.close}</button>
+  </div>`
+}
+
+function applyTrimPreset(preset: {
+  launch: Partial<Pick<LaunchOptions, 'console' | 'dlssPreset' | 'dlssInt8'>>
+  settings: Values
+}): void {
+  let launchChanged = false
+  for (const [key, val] of Object.entries(preset.launch)) {
+    if (isLaunchTrim(key as 'console' | 'dlssPreset' | 'dlssInt8')) {
+      Object.assign(config.launch, { [key]: val })
+      launchChanged = true
+    }
+  }
+  if (preset.launch.console) dropNativeOnSeriesS()
+  const settingsEntries = Object.entries(preset.settings)
+  for (const [key, val] of settingsEntries) {
+    if (val === 'default') delete values[key]
+    else values[key] = val
+    pendingSettingWrites[key] = val
+  }
+  if (launchChanged) void saveConfig('VRAM trim').catch(() => undefined)
+  if (settingsEntries.length) void flushSettingWrites('VRAM trim')
+}
+
+function handleVramFitAction(action: 'trim-fit' | 'undo-fit' | 'dismiss-fit'): void {
+  if (!settingsLoaded || hardwarePending || !hardware) return
+  const fit = currentFit()
+  if (action === 'dismiss-fit') {
+    if (fit.verdict === 'over') rememberVramDismissal(currentFitSignature())
+    lastTrim = undefined
+  } else if (action === 'undo-fit' && lastTrim) {
+    const undo = lastTrim.undo
+    lastTrim = undefined
+    applyTrimPreset(undo)
+  } else if (action === 'trim-fit' && fit.verdict === 'over' && fit.trim_actions.length && !lastTrim) {
+    const { apply, undo } = trimEdits(config, fitValuesMap(), fit.trim_actions)
+    applyTrimPreset(apply)
+    lastTrim = { signature: currentFitSignature(), dataDir: config.paths.dataDir, undo }
+  }
+  if (tab === 'Play') updateQuickGraphics()
+  else if (tab === 'Settings') refreshSettingsViewPreservingFocus()
+}
+
+function profileEditBlocked(): boolean {
+  return editingProfile || isBusyProcess() || stopping || runtimeBusy || Boolean(modsBusy) || Boolean(setupBusy) || updateInstalling
+}
+
+function profileLabel(name: string): string {
+  if (name === 'Default') return t('Default')
+  const automatic = /^Profile ([1-9]\d*)$/.exec(name)
+  return automatic ? t('Profile {0}', automatic[1]) : name
+}
+
+function renderProfileSelect(id: string): string {
+  const names = new Set([config.activeProfile || 'Default', ...Object.keys(config.profiles ?? {})])
+  names.delete('Default')
+  const ordered = ['Default', ...[...names].sort((a, b) => a.localeCompare(b))]
+  return `<div class="select-wrap wide">
+    <select id="${id}" class="select-native" data-profile-select aria-label="${esc(t('Settings profile'))}">
+      ${ordered
+        .map(
+          name =>
+            `<option value="${esc(name)}"${name === (config.activeProfile || 'Default') ? ' selected' : ''}>${esc(profileLabel(name))}</option>`,
+        )
+        .join('')}
+      <option value="">${esc(t('New profile…'))}</option>
+    </select>
+    <span class="select-chevron" aria-hidden="true">${icons.chevron}</span>
+  </div>`
+}
+
+function renderProfileControls(): string {
+  const active = config.activeProfile || 'Default'
+  const isDefault = active === 'Default' ? ' disabled' : ''
+  const confirming = profileConfirmDelete && profileConfirmDelete === active
+  return `<fieldset class="profile-controls" id="profile-controls" aria-label="${esc(t('Settings profile'))}">
+    <p class="profile-note">
+      <label for="settings-profile">${esc(t('Settings profile'))}</label><br>
+      <span>${esc(t('Changes save automatically to the selected profile.'))}</span>
+    </p>
+    <form class="profile-editor" id="new-profile" hidden>
+      <input class="input" id="profile-name" maxlength="40" required autocomplete="off" dir="auto"
+        aria-label="${esc(t('Profile name'))}" placeholder="${esc(t('Profile name'))}">
+      <button type="submit" class="btn sm icon-only primary" aria-label="${esc(t('Save profile'))}" title="${esc(t('Save profile'))}">${icons.check}</button>
+      <button type="button" class="btn sm icon-only ghost" data-action="profile-cancel-edit" aria-label="${esc(t('Cancel'))}" title="${esc(t('Cancel'))}">${icons.close}</button>
+    </form>
+    ${renderProfileSelect('settings-profile')}
+    <button type="button" class="btn sm icon-only" data-action="profile-import"
+      aria-label="${esc(t('Import profile'))}" title="${esc(t('Import profile'))}">${icons.download}</button>
+    <button type="button" class="btn sm icon-only" data-action="profile-export"
+      aria-label="${esc(t('Export profile'))}" title="${esc(t('Export profile'))}">${icons.upload}</button>
+    <button type="button" class="btn sm icon-only" data-action="profile-rename"
+      aria-label="${esc(t('Rename profile'))}" title="${esc(t('Rename profile'))}"${isDefault}>${icons.edit}</button>
+    ${
+      confirming
+        ? `<button type="button" class="btn sm danger" data-action="profile-delete-confirm">${esc(t('Confirm delete'))}</button>
+           <button type="button" class="btn sm ghost" data-action="profile-delete-cancel">${esc(t('Cancel'))}</button>`
+        : `<button type="button" class="btn sm icon-only" data-action="profile-delete"
+             aria-label="${esc(t('Delete profile'))}" title="${esc(t('Delete profile'))}"${isDefault}>${icons.trash}</button>`
+    }
+  </fieldset>`
+}
+
+function refreshProfileControls(): void {
+  const play = el('play-profile')
+  if (play?.parentElement) play.parentElement.outerHTML = renderProfileSelect('play-profile')
+  const bar = el('settings-profile-bar')
+  if (bar && !bar.hidden) bar.innerHTML = renderProfileControls()
+  updateChrome()
+}
+
+function showProfileEditor(kind: 'create' | 'rename'): void {
+  const form = el<HTMLFormElement>('new-profile')
+  const input = el<HTMLInputElement>('profile-name')
+  if (!form || !input || profileEditBlocked()) return
+  profileConfirmDelete = null
+  form.dataset.kind = kind
+  input.setAttribute('aria-label', kind === 'rename' ? t('Rename profile') : t('New profile'))
+  form.hidden = false
+  input.value = kind === 'rename' ? profileLabel(config.activeProfile || 'Default') : ''
+  input.focus()
+  input.select()
+}
+
+type ProfileAction = { kind: 'create' | 'import' | 'rename' | 'select'; name: string } | { kind: 'delete' }
+type ProfileOperation = ProfileAction | { kind: 'export'; path: string }
+
+function profileErrorText(error: unknown): string {
+  switch (String(error)) {
+    case 'profile-name':
+      return t('Use a profile name of 1 to 40 characters.')
+    case 'profile-duplicate':
+      return t('A profile with that name already exists.')
+    case 'invalid-profile':
+      return t('Choose a valid profile JSON file up to 256 KiB.')
+    case 'profile-data':
+      return t('Configure Data Directory in Settings → Game & Paths to save settings.ini.')
+    case 'profile-busy':
+      return t('Wait for the current task to finish before changing profiles.')
+    case 'profile-rollback':
+      return t('Could not restore settings.ini. Check your settings before playing.')
+    default:
+      return t('Could not save the profile.')
+  }
+}
+
+async function editProfile(action: ProfileOperation): Promise<void> {
+  if (profileEditBlocked()) {
+    for (const select of document.querySelectorAll<HTMLSelectElement>('[data-profile-select]')) {
+      select.value = config.activeProfile || 'Default'
+    }
+    return
+  }
+  editingProfile = true
+  profileConfirmDelete = null
+  updateChrome()
+  try {
+    await flushSettingWrites()
+    if (action.kind === 'export') {
+      await invoke<void>('export_profile', { path: action.path, config })
+      setNotice(t('Profile exported.'))
+      return
+    }
+    let result: [Config, Values] | undefined
+    const run = configQueue.then(async () => {
+      result = await invoke<[Config, Values]>('edit_profile', { config, action })
+      config = result[0]
+    })
+    configQueue = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    await run
+    if (result) {
+      const [next, titleSettings] = result
+      settingsRequest++
+      config = next
+      values = titleSettings
+      settingsLoaded = true
+      lastTrim = undefined
+      setNotice()
+      renderPane()
+    }
+  } catch (error) {
+    setNotice(action.kind === 'export' ? t('Could not export the profile.') : profileErrorText(error), true)
+    el('notice')?.scrollIntoView({ block: 'nearest' })
+  } finally {
+    for (const select of document.querySelectorAll<HTMLSelectElement>('[data-profile-select]')) {
+      select.value = config.activeProfile || 'Default'
+    }
+    editingProfile = false
+    refreshProfileControls()
+    const form = el('new-profile')
+    if (form && !form.hidden) el('profile-name')?.focus({ preventScroll: true })
+    else el(tab === 'Play' ? 'play-profile' : 'settings-profile')?.focus({ preventScroll: true })
+  }
+}
+
+async function runProfileAction(name: string): Promise<void> {
+  if (profileEditBlocked()) return
+  const selected = config.activeProfile || 'Default'
+  const filters = [{ name: t('Settings profile'), extensions: ['json'] }]
+  try {
+    switch (name) {
+      case 'profile-import': {
+        const path = await open({ title: t('Import profile'), filters })
+        if (typeof path === 'string') await editProfile({ kind: 'import', name: path })
+        break
+      }
+      case 'profile-export': {
+        const filename =
+          profileLabel(selected)
+            .replace(/[<>:"/\\|?*\x00-\x1f]/g, '-')
+            .replace(/[. ]+$/, '') || 'cekcokgg'
+        const reserved = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)|^launcher-config$/i.test(filename)
+        const path = await save({
+          title: t('Export profile'),
+          defaultPath: `${reserved ? 'cekcokgg-' : ''}${filename}.json`,
+          filters,
+        })
+        if (path && selected === (config.activeProfile || 'Default')) await editProfile({ kind: 'export', path })
+        break
+      }
+      case 'profile-rename':
+        showProfileEditor('rename')
+        break
+      case 'profile-delete':
+        if (selected !== 'Default') {
+          profileConfirmDelete = selected
+          refreshProfileControls()
+        }
+        break
+      case 'profile-delete-cancel':
+        profileConfirmDelete = null
+        refreshProfileControls()
+        break
+      case 'profile-delete-confirm':
+        profileConfirmDelete = null
+        await editProfile({ kind: 'delete' })
+        break
+      case 'profile-cancel-edit': {
+        const form = el('new-profile')
+        if (form) form.hidden = true
+        for (const select of document.querySelectorAll<HTMLSelectElement>('[data-profile-select]')) {
+          select.value = config.activeProfile || 'Default'
+        }
+        break
+      }
+    }
+  } catch {
+    setNotice(name === 'profile-export' ? t('Could not export the profile.') : t('Could not open the profile.'), true)
+  }
 }
 
 function requiredRuntimeIdsForPc(): string[] {
@@ -888,12 +1253,22 @@ function updateChrome(): void {
     ctrl.disabled = gameBusy || ctrl.dataset.intrinsicDisabled === 'true'
   }
   for (const btn of document.querySelectorAll<HTMLButtonElement>(
-    '[data-seg-kind], [data-action="apply-best-preset"], [data-action="reset-tab"], [data-action="reload-settings"], [data-action="setup-fix"], [data-action="setup-apply-all"], [data-action="setup-recheck"], [data-action="saves-import"], [data-action="saves-browse"], [data-action="check-update"], [data-action="install-update"], [data-pick], [data-clear-path]',
+    '[data-seg-kind], [data-action="apply-best-preset"], [data-action="reset-tab"], [data-action="reload-settings"], [data-action="setup-fix"], [data-action="setup-apply-all"], [data-action="setup-recheck"], [data-action="saves-import"], [data-action="saves-browse"], [data-action="check-update"], [data-action="install-update"], [data-pick], [data-clear-path], [data-action="trim-fit"], [data-action="undo-fit"]',
   )) {
     if (btn.dataset.intrinsicDisabled === undefined && btn.disabled) {
       btn.dataset.intrinsicDisabled = 'true'
     }
-    btn.disabled = gameBusy || btn.dataset.intrinsicDisabled === 'true'
+    btn.disabled = gameBusy || editingProfile || btn.dataset.intrinsicDisabled === 'true'
+  }
+  const profBlocked = profileEditBlocked()
+  for (const select of document.querySelectorAll<HTMLSelectElement>('[data-profile-select]')) {
+    select.disabled = profBlocked
+  }
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('#profile-controls button')) {
+    if (btn.dataset.intrinsicDisabled === undefined && btn.disabled) {
+      btn.dataset.intrinsicDisabled = 'true'
+    }
+    btn.disabled = profBlocked || btn.dataset.intrinsicDisabled === 'true'
   }
 }
 
@@ -987,8 +1362,9 @@ function renderUpscalerModeSelectHtml(id: string, disabled = false): string {
   const def = definitions.get('upscaler_mode')
   const choices = choicesFor('upscaler_mode', def?.choices ?? ['native', 'ultra quality', 'quality', 'balanced', 'performance', 'ultra performance'])
   const current = settingValue('upscaler_mode')
+  const autoModeLabel = t('Auto ({0})', t(formatChoiceLabel(defaultUpscalerMode(config.launch.console))))
   const opts: [string, string][] = [
-    ['default', 'Auto'],
+    ['default', autoModeLabel],
     ...choices.map(c => [c, formatChoiceLabel(c)] as [string, string]),
   ]
   return `
@@ -1223,7 +1599,11 @@ function renderXessBannerOnPlay(): string {
 function renderQuickGraphicsInner(): string {
   return `
     <div class="quick-chip">
-      <span class="quick-chip-label">Profile</span>
+      <span class="quick-chip-label">${esc(t('Settings profile'))}</span>
+      ${renderProfileSelect('play-profile')}
+    </div>
+    <div class="quick-chip">
+      <span class="quick-chip-label">Console</span>
       ${renderConsoleSelectHtml('quick-console')}
     </div>
     <div class="quick-chip">
@@ -1239,6 +1619,8 @@ function renderQuickGraphicsInner(): string {
 function updateQuickGraphics(): void {
   const host = el('quick-graphics-body')
   if (host) host.innerHTML = renderQuickGraphicsInner()
+  const vramHost = el('play-vram-hint')
+  if (vramHost) vramHost.innerHTML = renderVramFitHintHtml()
   updateChrome()
 }
 
@@ -1273,13 +1655,14 @@ function renderFactsBarInner(): string {
 
 function renderTelemetryCardInner(): string {
   const gpuName = hardware?.gpu ? compactGpuName(hardware.gpu, true) : 'Detecting GPU…'
+  const archLabel = formatArchLabel(hardware?.arch)
   const vramGb = hardware?.vramBytes ? hardware.vramBytes / 1024 ** 3 : 0
   const vramText = vramGb > 0 ? `${Math.round(vramGb)} GB VRAM` : ''
   const ramText = hardware?.ramBytes ? `${Math.round(hardware.ramBytes / 1024 ** 3)} GB RAM` : ''
   const coresText = hardware?.logicalCores ? `${hardware.logicalCores}T CPU` : ''
   const hwSub = [vramText, ramText, coresText].filter(Boolean).join(' · ')
   return `
-    <div class="telemetry-card-gpu">${esc(gpuName)}</div>
+    <div class="telemetry-card-gpu">${esc(gpuName)}${archLabel ? `<span class="arch-badge">${esc(archLabel)}</span>` : ''}</div>
     ${hwSub ? `<div class="telemetry-card-meta">${esc(hwSub)}</div>` : ''}`
 }
 
@@ -1362,6 +1745,7 @@ function renderPlay(): string {
             <div class="launcher-quick-strip" id="quick-graphics-body">
               ${renderQuickGraphicsInner()}
             </div>
+            <div id="play-vram-hint">${renderVramFitHintHtml()}</div>
           </div>
 
           <div id="play-guard-banner">${renderPlayGuardBannerInner()}</div>
@@ -1438,12 +1822,18 @@ function renderTitleSettingRow(def: Definition): string {
     cellClass += ' wide'
     const defaultLabel = isRes
       ? defaultResolutionLabel()
-      : def.defaultDetail
-        ? `${t('Auto')} (${t(formatChoiceLabel(def.defaultDetail))})`
-        : t('Auto')
+      : def.key === 'upscaler_mode'
+        ? t('Auto ({0})', t(formatChoiceLabel(defaultUpscalerMode(config.launch.console))))
+        : def.defaultDetail
+          ? `${t('Auto')} (${t(formatChoiceLabel(def.defaultDetail))})`
+          : t('Auto')
+    const choiceText = (choice: string) =>
+      def.key === 'decoration_resolution_shift'
+        ? t(decorationResolution.choices[choice] ?? formatChoiceLabel(choice))
+        : t(formatChoiceLabel(choice))
     const opts: [string, string][] = [
       ['default', defaultLabel],
-      ...choicesFor(def.key, def.choices).map(choice => [choice, t(formatChoiceLabel(choice))] as [string, string]),
+      ...choicesFor(def.key, def.choices).map(choice => [choice, choiceText(choice)] as [string, string]),
     ]
     const attr = isLaunch ? `data-option="${esc(def.key)}"` : `data-setting="${esc(def.key)}"`
     controlHtml = `
@@ -1455,11 +1845,13 @@ function renderTitleSettingRow(def: Definition): string {
       </div>`
   }
 
+  const labelText = def.key === 'decoration_resolution_shift' ? decorationResolution.label : def.label
+
   return `
     <div class="setting-row ${modified ? 'is-modified' : ''} ${dim.disabled ? 'is-dimmed' : ''}" data-row-key="${esc(def.key)}">
       <div class="setting-info">
         <div class="setting-label-row">
-          <label class="setting-label" for="${id}">${esc(t(def.label))}</label>
+          <label class="setting-label" for="${id}">${esc(t(labelText))}</label>
           ${renderImpactTags(def.key)}
           <span class="mod-dot" title="${esc(t('Modified from default'))}"></span>
         </div>
@@ -1468,7 +1860,7 @@ function renderTitleSettingRow(def: Definition): string {
       <div class="${cellClass}">
         <button type="button" class="btn sm icon-only ghost revert-btn"
           data-revert-kind="${isLaunch ? 'option' : 'setting'}" data-revert-key="${esc(def.key)}"
-          title="Reset ${esc(t(def.label))}" aria-label="Reset ${esc(t(def.label))}"${dim.disabled ? ' disabled' : ''}>${icons.revert}</button>
+          title="Reset ${esc(t(labelText))}" aria-label="Reset ${esc(t(labelText))}"${dim.disabled ? ' disabled' : ''}>${icons.revert}</button>
         ${controlHtml}
       </div>
     </div>`
@@ -1800,14 +2192,21 @@ function drawSettingsTabContent(): void {
     btn.setAttribute('aria-selected', String(active))
   }
 
-  // Update Reset Tab button label/visibility
+  // Update Reset Tab button label/visibility and Settings profile bar
   const resetBtn = el<HTMLButtonElement>('reset-tab-btn')
   if (resetBtn) {
     resetBtn.hidden = settingsTab === 'game'
   }
+  const profBar = el('settings-profile-bar')
+  if (profBar) {
+    profBar.hidden = settingsTab === 'keybinds' || settingsTab === 'game'
+    if (!profBar.hidden) profBar.innerHTML = renderProfileControls()
+  }
 
   if (settingsTab === 'graphics') {
+    const fit = currentFit()
     host.innerHTML = `
+      <div id="settings-vram-meter">${renderVramFitBarHtml(fit)}${renderVramFitHintHtml(fit)}</div>
       <div class="flat-rows">${graphicsTabFields.map(renderFieldByKey).join('')}</div>
       <div class="adv-section">
         <h3 class="adv-section-title">${esc(t('Post-Processing & Screen Effects'))}</h3>
@@ -1817,14 +2216,18 @@ function drawSettingsTabContent(): void {
         <h3 class="adv-section-title">${esc(t('World & Performance'))}</h3>
         <div class="flat-rows">${worldFields.map(renderFieldByKey).join('')}</div>
       </div>`
+    updateChrome()
     return
   }
 
   if (settingsTab === 'upscaling') {
+    const fit = currentFit()
     host.innerHTML = `
+      <div id="settings-vram-meter">${renderVramFitBarHtml(fit)}${renderVramFitHintHtml(fit)}</div>
       ${renderUpscalingCallout()}
       ${renderDlssRuntimeCallouts()}
       <div class="flat-rows">${upscalingTabFields.map(renderFieldByKey).join('')}</div>`
+    updateChrome()
     return
   }
 
@@ -1979,6 +2382,7 @@ function renderSettings(): string {
           </button>
         </div>
       </div>
+      <div class="profile-bar" id="settings-profile-bar" hidden></div>
       <div class="settings-content" id="settings-content"></div>
     </div>`
 }
@@ -2277,19 +2681,25 @@ async function refreshReady(): Promise<void> {
 }
 
 async function refreshSettings(report = false): Promise<void> {
-  if (savingCount > 0 || Object.keys(pendingSettingWrites).length > 0 || !config.paths.dataDir) return
+  if (savingCount > 0 || Object.keys(pendingSettingWrites).length > 0 || !config.paths.dataDir) {
+    settingsLoaded = true
+    return
+  }
   const request = ++settingsRequest
   try {
     const snapshot = await invoke<Values>('load_settings', { dataDir: config.paths.dataDir })
     if (request !== settingsRequest) return
+    const firstLoad = !settingsLoaded
     const changed = JSON.stringify(snapshot) !== JSON.stringify(values)
     values = snapshot
-    if (changed) {
+    settingsLoaded = true
+    if (changed || firstLoad) {
       if (tab === 'Play') updateQuickGraphics()
       else if (tab === 'Settings') refreshSettingsViewPreservingFocus()
     }
     if (report) setNotice('Reloaded settings.ini from disk.')
   } catch (error) {
+    settingsLoaded = true
     if (report && request === settingsRequest) setNotice(error, true)
   }
 }
@@ -2796,6 +3206,20 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
   switch (name) {
     case 'dismiss-notice':
       setNotice()
+      break
+    case 'trim-fit':
+    case 'undo-fit':
+    case 'dismiss-fit':
+      handleVramFitAction(name)
+      break
+    case 'profile-import':
+    case 'profile-export':
+    case 'profile-rename':
+    case 'profile-delete':
+    case 'profile-delete-confirm':
+    case 'profile-delete-cancel':
+    case 'profile-cancel-edit':
+      await runProfileAction(name)
       break
     case 'notice-open-setup':
       selectTab('Setup')
@@ -3320,7 +3744,17 @@ function wireEvents(): void {
 
   app.addEventListener('change', event => {
     const target = event.target as HTMLInputElement | HTMLSelectElement
-    if (target.dataset.path) {
+    if (target.dataset.profileSelect !== undefined) {
+      if (!target.value) {
+        if (tab === 'Play') {
+          settingsTab = 'graphics'
+          selectTab('Settings')
+        }
+        showProfileEditor('create')
+      } else {
+        void editProfile({ kind: 'select', name: target.value })
+      }
+    } else if (target.dataset.path) {
       void changePath(target.dataset.path as keyof Paths | 'mfgUnlocker', target.value.trim())
     } else if (target.dataset.setting) {
       saveTitleSetting(target.dataset.setting, target.value)
@@ -3358,6 +3792,18 @@ function wireEvents(): void {
         target.removeAttribute('aria-invalid')
       }
     }
+  })
+
+  app.addEventListener('submit', event => {
+    const form = event.target as HTMLFormElement | null
+    if (form?.id !== 'new-profile') return
+    event.preventDefault()
+    const input = el<HTMLInputElement>('profile-name')
+    const kind = form.dataset.kind === 'rename' ? 'rename' : 'create'
+    const name = input?.value.trim() ?? ''
+    if (!name) return
+    form.hidden = true
+    void editProfile({ kind, name })
   })
 
   app.addEventListener('input', event => {
@@ -3769,20 +4215,23 @@ async function main(): Promise<void> {
   void invoke<Hardware>('hardware_info')
     .then(result => {
       hardware = result
+      hardwarePending = false
       if (tab === 'Play') {
         updateFactsBar()
         updateQuickGraphics()
         updateChrome()
-      } else if (tab === 'Settings' && settingsTab === 'upscaling') {
-        drawSettingsTabContent()
-        updateChrome()
+      } else if (tab === 'Settings' && (settingsTab === 'graphics' || settingsTab === 'upscaling')) {
+        refreshSettingsViewPreservingFocus()
       } else {
         updateChrome()
       }
       const meta = el('topbar-meta')
       if (meta && tab === 'Play') meta.textContent = getTopbarSubtitle()
     })
-    .catch(error => setNotice(error, true))
+    .catch(error => {
+      hardwarePending = false
+      setNotice(error, true)
+    })
 }
 
 void main().catch(error => setNotice(error, true))
