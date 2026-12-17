@@ -66,6 +66,8 @@
 - **CPU/GPU Wave 2-3 Performance:** Batched texture descriptor remakes, L1 `StagedMemo`, raw SRV fast paths, bundle record caches, adaptive sendprep splitting, lock-free `mips::sent`, async-compute overlap restore, single-flush `CopyBatch`/`CardClock`, ordered barrier coalescing, AVX2+FMA DSP convolver/FFT, 64-bit XMA bit reservoir, and persisted plain-ZLIB DirectStorage store (8 GiB cap).
 - **Shader Policy, Capture & Stability:** `vendor::HostPolicy` GPU quirk centralization, `TranslatorPolicy` + per-profile output-digest keying (5 profiles), Wave32 lane mask / native AMD glass rule, stale RT retirement, nonblocking device-removal diagnostics, native 1440p crash fix, NR/VRAM guardrails, nested shader-prep skip, and PSO crash journal.
 - **HDR Picture & Controller Stick Controls:** Added live HDR peak brightness, black level, brightness, and HUD paper-white controls (Graphics tab + F10) with startup HDR refresh, plus per-stick sensitivity and linear/quadratic response curves (Keybinds tab + F10 Controls).
+- **Auto Perf Alerts (F11), Live Limiter & F10 HDR & FX Split:** Ported Auto Perf Alerts (`auto`/`always`/`off`, dismiss with `F11`) and live `Limiter` diagnosis in F9 & F10; split F10 into `PICTURE` and `HDR & FX` tabs; defaulted Series S Auto upscaler mode to Quality (`2/3` scale).
+- **Launcher VRAM Fit Bar & Named Profiles:** Added GPU architecture detection, live **Approx. VRAM fit** meter with **Trim to fit / Undo**, named & shareable JSON settings profiles (create/rename/delete/import/export), SMT/hybrid audio placement (`#416`), live HAGS check, GPU driver UMD telemetry logging, and updater GET retry.
 
 <details>
 <summary>Previous Highlights (v0.7.1)</summary>

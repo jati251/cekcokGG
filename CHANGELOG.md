@@ -19,12 +19,12 @@
 - stale RT retirement (#2892), AliasPool retention fix (#1532), nonblocking device-removal diagnostics (#2752), native 1440p crash fix (#2451), lighting/P11 splits opt-in (#2696/#2862), NR session/VRAM guardrails (#3123), nested shader-prep skip (#3028) and offline/lazy-startup PSO crash journal (#3182).
 - Frame-cap deadlines and FSR/DLSS-G fence safety (#2918), secondary sampler mip bias (#1099), split upload reservations (#3009), opt-in async close worker and CBV scratch revalidation (#2469).
 
-### HDR, Controls & Launcher UI
+### HDR, Controls, Overlay & Launcher UI
 - **HDR Picture Settings & Startup HDR Refresh (#1287, #1538):** Added live `hdr_peak_brightness` (400–4000 nits), `hdr_black_level` (0–100), `hdr_brightness` (0–100), and `hdr_paper_white` (80–500 nits, `LARP_HDR_PAPER_WHITE`) across `settings.ini`, the in-game F10 menu, and the launcher Graphics tab (automatically dimmed when HDR is off), plus startup HDR refresh with `LARP_HDR_REFRESH=0` opt-out and separate `scene_paper_white()` for DLSS 5 Neural Rendering.
 - **Per-Stick Sensitivity & Response Curves (#2812):** Added `left_stick_sensitivity`, `left_stick_curve`, `right_stick_sensitivity`, and `right_stick_curve` (`linear` / `quadratic`) in `settings.ini`, F10 Controls, and a dedicated **Controller Sticks** section in the launcher Keybinds/Controls tab.
-
-### Not ported (upstream UI/launcher features)
-- F11 Auto Perf Alerts / Limiter advisor, Photo Mode trigger, named settings profiles, and launcher VRAM fit bar. These touch cekcokGG's custom overlay/launcher and are left for a separate port.
+- **Auto Perf Alerts (F11) & Live Limiter Advisor:** Ported sustained-impairment Perf Alerts (`auto` / `always` / `off` in `settings.ini`, F10, and launcher Graphics tab; dismissible via `F11`) and live `Limiter` diagnosis rows in the F9 performance overlay and F10 menu header, with collision-free panel placement and pressure-gated 180 s VRAM alert cooldowns.
+- **F10 Picture & HDR & FX Split + Series S Quality Default:** Split the F10 Picture page into `PICTURE` and `HDR & FX` tabs while keeping `settings.ini` backward-compatible; defaulted Series S `upscaler_mode` Auto to Quality (`2/3` scale, `1280x720` internal at `1080p`) while keeping Series X Auto at Performance.
+- **Launcher VRAM Fit Estimator, GPU Arch Detection & Named Profiles (#521):** Added GPU architecture detection badges (`TURING`/`AMPERE`/`ADA`/`BLACKWELL`/`RDNA 2–4`/`ARC`), stacked live **Approx. VRAM fit** meter with **Trim to fit / Undo**, named & shareable JSON settings profiles (switch, create, rename, delete, import, export with local/DLC field isolation), audio worker CPU placement (`#416`), live HAGS PC Setup check, GPU driver UMD/release telemetry logging, and updater GET interrupt retry.
 
 ## 0.7.1 — VODKA v0.7.6 Core Ports (Streaming, CPU Prep, Audio & Stability)
 
