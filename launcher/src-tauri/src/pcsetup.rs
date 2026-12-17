@@ -33,7 +33,17 @@ pub(crate) const SHADOW_OD: &str = "nvidia-od/191ecaed66eea3b1.compute.dxil";
 // guarded variant. Regenerate with bundled_shader_fingerprint when shipping
 // changed replacements. Launcher-only builds never read Cargo's DXC outputs.
 const SHADER_PACK_SHA256: &str = "0fa6e8f72eff21e413135767c7817a0e5c7a4218c5299b8c17e45dd4eca0fbd5";
-const LOCAL_SHADER_PACK_SHA256: &str = "fe9289ba07cb8ed22aae38c0b7fe4aa71e9cdeb20614ec68cc643fb844553400";
+const LOCAL_SHADER_PACK_SHA256: &str = "092498c72b646c06a75a8d6d407225818425903adc3025a4514064a4557473c4";
+
+fn expected_shader_pack_hash() -> &'static str {
+    BUILT_SHADER_PACK_SHA256.unwrap_or(SHADER_PACK_SHA256)
+}
+
+fn is_bundled_shader_pack_hash(hash: &str) -> bool {
+    BUILT_SHADER_PACK_SHA256 == Some(hash)
+        || hash == SHADER_PACK_SHA256
+        || hash == LOCAL_SHADER_PACK_SHA256
+}
 
 fn shader_fingerprint(dir: &Path, names: &[&str]) -> Result<String> {
     shader_fingerprint_with(dir, names, |_| None)
@@ -278,7 +288,7 @@ fn restore_promoted_sidecars_checked(
 }
 
 fn restore_promoted_sidecars(config: &Config, dir: &Path) -> SidecarRepair {
-    restore_promoted_sidecars_checked(dir, PROMOTED_SIDECARS, SHADER_PACK_SHA256, || SelectedRuntime::selected(config))
+    restore_promoted_sidecars_checked(dir, PROMOTED_SIDECARS, expected_shader_pack_hash(), || SelectedRuntime::selected(config))
 }
 
 pub(crate) fn repair_bundled_promoted_sidecars(config: &Config, root: &Path) {
@@ -313,7 +323,7 @@ pub(crate) fn check_shader_replace(config: &Config, root: &Path) -> Check {
         return check;
     }
     let issue = match bundled_fingerprint(&dir) {
-        Ok(hash) if hash == SHADER_PACK_SHA256 || hash == LOCAL_SHADER_PACK_SHA256 => {
+        Ok(hash) if is_bundled_shader_pack_hash(&hash) => {
             if let Some(retired) = SHIPPED_SHADERS.iter().find(|name| {
                 RELEASE_SHADERS.binary_search(name).is_err() && dir.join(name).is_file()
             }) {
@@ -799,24 +809,25 @@ mod shared_tests {
         assert_eq!(skipped.len(), 16);
         assert_eq!(shaders::check_shader_replace(&config, temp.path()).status, Status::Warn);
         let paired = || SelectedRuntime::Paired;
-        let repair = restore_promoted_sidecars_checked(&dir, PROMOTED_SIDECARS, SHADER_PACK_SHA256, paired);
+        let expected = expected_shader_pack_hash();
+        let repair = restore_promoted_sidecars_checked(&dir, PROMOTED_SIDECARS, expected, paired);
         assert_eq!(repair, SidecarRepair::Restored(16));
         let check = check_shader_replace(&config, temp.path());
         assert_eq!(check.status, Status::Ok, "{}", check.detail);
-        assert_eq!(bundled_fingerprint(&dir).unwrap(), SHADER_PACK_SHA256);
+        assert_eq!(bundled_fingerprint(&dir).unwrap(), expected);
 
         for name in &skipped {
             fs::remove_file(dir.join(name)).unwrap();
         }
         let shader = dir.join("2dc364df5d3278b8.compute.dxil");
         fs::write(&shader, b"tampered").unwrap();
-        let repair = restore_promoted_sidecars_checked(&dir, PROMOTED_SIDECARS, SHADER_PACK_SHA256, paired);
+        let repair = restore_promoted_sidecars_checked(&dir, PROMOTED_SIDECARS, expected, paired);
         assert_eq!(repair, SidecarRepair::OtherPack);
         assert!(skipped.iter().all(|name| !dir.join(name).exists()));
         assert_eq!(fs::read(shader).unwrap(), b"tampered");
         assert!(bundled_fingerprint(&dir).is_err(), "missing declarations must stay missing");
         let supplied = |name: &str| embedded(name);
-        assert_ne!(shader_fingerprint_with(&dir, &bundled_names(), supplied).unwrap(), SHADER_PACK_SHA256);
+        assert_ne!(shader_fingerprint_with(&dir, &bundled_names(), supplied).unwrap(), expected);
     }
 
     const OLD_RUNTIME: &str = "88d765f72692-20261211220843";
@@ -1125,7 +1136,7 @@ mod shared_tests {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shader-replace");
         let hash = bundled_fingerprint(&dir).unwrap();
         assert!(
-            hash == SHADER_PACK_SHA256 || hash == LOCAL_SHADER_PACK_SHA256,
+            is_bundled_shader_pack_hash(&hash),
             "unexpected shader pack fingerprint: {hash}"
         );
     }

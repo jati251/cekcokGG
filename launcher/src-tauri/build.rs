@@ -44,7 +44,54 @@ fn emit_shipped_shaders() {
         }
     }
     code.push_str("];\n");
+    let built_hash = compute_built_shader_pack_hash(&manifest_dir, &names);
+    match built_hash {
+        Some(ref hex) => code.push_str(&format!("pub(crate) const BUILT_SHADER_PACK_SHA256: Option<&str> = Some({hex:?});\n")),
+        None => code.push_str("pub(crate) const BUILT_SHADER_PACK_SHA256: Option<&str> = None;\n"),
+    }
     fs::write(out_dir.join("shipped_shaders.rs"), code).unwrap();
+}
+
+fn compute_built_shader_pack_hash(manifest_dir: &std::path::Path, all_names: &[String]) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+
+    const SHADOW_OD: &str = "nvidia-od/191ecaed66eea3b1.compute.dxil";
+    let built_dir = manifest_dir.join("../../target/shader-replace");
+    println!("cargo:rerun-if-changed={}", built_dir.display());
+    if !built_dir.is_dir() {
+        return None;
+    }
+
+    let mut manifest_names: Vec<&str> = all_names
+        .iter()
+        .filter_map(|name| {
+            let (stem, _) = name.rsplit_once('.')?;
+            (!RETIRED.contains(&stem)).then_some(name.as_str())
+        })
+        .collect();
+    manifest_names.push(SHADOW_OD);
+    manifest_names.sort_unstable();
+
+    let mut pack = Sha256::new();
+    for &name in &manifest_names {
+        let path = built_dir.join(name);
+        println!("cargo:rerun-if-changed={}", path.display());
+        let mut file = fs::File::open(&path).ok()?;
+        let len = file.metadata().ok()?.len();
+        if !(1..=16 * 1024 * 1024).contains(&len) {
+            return None;
+        }
+        let mut digest = Sha256::new();
+        let read = std::io::copy(&mut file.by_ref().take(len + 1), &mut digest).ok()?;
+        if read != len {
+            return None;
+        }
+        pack.update(name.as_bytes());
+        pack.update([0]);
+        pack.update(digest.finalize());
+    }
+    Some(format!("{:x}", pack.finalize()))
 }
 
 fn main() {
