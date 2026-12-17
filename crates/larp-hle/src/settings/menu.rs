@@ -1593,6 +1593,59 @@ mod tests {
     }
 
     #[test]
+    fn upscaler_mode_default_fits_and_resets_without_baking_in_the_profile() {
+        use crate::console::{self, Console};
+        // The profile and frame-reset hooks are process-wide.
+        const CHILD: &str = "LARP_TEST_F10_UPSCALER";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+                .env(CHILD, "1")
+                .output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && stdout.contains("1 passed;"), "{stdout}{}", String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+        let mut s = open_menu();
+        s.path = std::env::temp_dir().join(format!("larp-upscaler-menu-{}.ini", std::process::id()));
+        let contents = "[picture]\nupscaler = off\nupscaler_mode = performance\n";
+        std::fs::write(&s.path, contents).unwrap();
+        s.file = file::File::parse(contents);
+        s.opts = crate::settings::options(&s.path, &s.file);
+        let i = s.opts.iter().position(|o| o.def.target == Target::UpscalerScale).unwrap();
+        s.opts[i].env = None;
+        let def = s.opts[i].def;
+        assert!(on_page(&s, 0).contains(&i));
+        assert!(wrap(def.about, (COLUMNS - 2) as usize).len() <= ABOUT_ROWS);
+        assert!(def.label.chars().count() < usize::from(VALUE_AT - LABEL_AT));
+        for (profile, label) in [
+            (Console::SeriesX, "default (performance)"),
+            (Console::SeriesS, "default (quality)"),
+            (Console::SeriesX, "default (performance)"),
+        ] {
+            console::set(profile);
+            assert_eq!(s.opts[i].text(None), label);
+            assert!(format!("< {label} >").len() < usize::from(WHEN_AT - VALUE_AT));
+            assert_eq!(s.opts[i].text(s.opts[i].wanted), "performance");
+        }
+        console::set(Console::SeriesS);
+        let mut request = 0_u8;
+        larp_gpu::dlss::reset_hooked(&raw mut request as usize);
+        larp_gpu::dlss::render_thread_hooked();
+        assert_eq!(s.opts[i].when(s.live), When::Reset);
+        let performance = s.opts[i].wanted;
+        for choice in [None, performance, None] {
+            change(&mut s, i, choice);
+            assert_eq!(s.opts[i].running, choice);
+            assert_eq!(s.opts[i].text(choice), if choice.is_some() { "performance" } else { "default (quality)" });
+            let saved = std::fs::read_to_string(&s.path).unwrap();
+            assert!(saved.contains("upscaler = off"));
+            assert_eq!(crate::settings::options(&s.path, &file::File::parse(&saved))[i].running, choice);
+        }
+        std::fs::remove_file(s.path).unwrap();
+    }
+
+    #[test]
     fn neural_rendering_round_trips_launcher_and_f10_choices() {
         use crate::settings::options;
         use larp_gpu::dlss::nr;

@@ -96,6 +96,10 @@ impl Opt {
                 "Game Default (TAAU)".to_owned()
             }
             Some(i) => self.def.choices[i].text.to_owned(),
+            None if self.def.target == Target::UpscalerScale => {
+                let scale = larp_gpu::dlss::default_scale(crate::console::current());
+                format!("default ({})", self.number(f64::from(scale)))
+            }
             None if let Some(ours) = self.def.target.layer_default() => format!("default ({ours})"),
             None => match self.title {
                 Some(v) => format!("title ({})", self.number(v)),
@@ -171,7 +175,7 @@ fn state() -> std::sync::MutexGuard<'static, Option<State>> {
 /// The choice of `s` whose text is `value` (any case) or whose number it
 /// is; `Some(None)` for `default`, `None` if it is neither.
 fn parse(s: &Setting, value: &str) -> Option<Pick> {
-    if value.eq_ignore_ascii_case("default") {
+    if s.is_default_value(value) {
         return Some(None);
     }
     if let Some(i) = s
@@ -325,7 +329,7 @@ fn ours(target: Target, value: Option<f64>) {
             larp_gpu::dlssfg::ask(value.unwrap_or(0.0) as u32);
         }
         Target::Upscaler => larp_gpu::dlss::ask_upscaler(value.map(|v| v as u32)),
-        Target::UpscalerScale => larp_gpu::dlss::ask_scale(value.unwrap_or(0.5)),
+        Target::UpscalerScale => larp_gpu::dlss::ask_scale(value),
         Target::Sharpening => larp_gpu::sharpen::ask(value.unwrap_or(0.2)),
         Target::Sharpener => larp_gpu::sharpen::ask_mode(value.unwrap_or(0.0) as u32),
         Target::RayReconstruction => larp_gpu::rr::ask(value.map(|v| v != 0.0)),
@@ -1606,6 +1610,34 @@ fn thread() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upscaler_mode_keeps_auto_distinct_from_every_explicit_choice() {
+        let read = |text: &str| {
+            let mut opts = options(Path::new("settings.ini"), &file::File::parse(text));
+            let opt = opts.iter_mut().find(|o| o.def.target == Target::UpscalerScale).unwrap();
+            opt.env = None;
+            opt.written()
+        };
+        assert_eq!(read(""), None);
+        assert_eq!(read(&file::default_text()), None);
+        for reset in ["default", "Auto"] {
+            assert_eq!(read(&format!("upscaler_mode = performance\nupscaler_mode = {reset}\n")), None);
+        }
+        let def = SETTINGS.iter().find(|d| d.target == Target::UpscalerScale).unwrap();
+        for choice in def.choices {
+            for value in [choice.text.to_string(), choice.value.to_string()] {
+                assert_eq!(read(&format!("upscaler_mode = {value}\n")), Some(choice.value));
+            }
+        }
+        let mut opts = options(Path::new("settings.ini"), &file::File::parse("upscaler = off\nupscaler_mode = quality"));
+        let up = opts.iter_mut().find(|o| o.def.target == Target::Upscaler).unwrap();
+        up.env = None;
+        assert_eq!(up.written(), Some(f64::from(larp_gpu::dlss::OWN)));
+        let mode = opts.iter_mut().find(|o| o.def.target == Target::UpscalerScale).unwrap();
+        mode.env = Some(("0.5".into(), 0.5));
+        assert_eq!(mode.written(), Some(0.5));
+    }
 
     #[test]
     fn hdr_refresh_waits_for_transient_hdr_off() {

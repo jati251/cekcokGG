@@ -108,13 +108,13 @@ pub enum Stick {
 
 impl Target {
     /// The text of what the layer does with one of its own options left
-    /// at default; `None` for a field of the title's, whose default is the
-    /// title's value.
+    /// at default. Title fields and profile-dependent options have no
+    /// single fixed value.
     pub const fn layer_default(self) -> Option<&'static str> {
         match self {
             Target::Field { .. } | Target::OutputSize { .. } => None,
             Target::Upscaler => Some("DLSS where the card has it, else FSR"),
-            Target::UpscalerScale => Some("performance"),
+            Target::UpscalerScale => None,
             Target::Sharpening => Some("0.2"),
             Target::RayReconstruction => Some("off"),
             Target::NeuralRendering => Some("off"),
@@ -320,6 +320,12 @@ pub struct Setting {
 }
 
 impl Setting {
+    /// The launcher calls the profile-dependent upscaler default Auto.
+    pub fn is_default_value(&self, value: &str) -> bool {
+        value.eq_ignore_ascii_case("default")
+            || (self.target == Target::UpscalerScale && value.eq_ignore_ascii_case("auto"))
+    }
+
     /// Omitted from F10 and its generated settings.ini template. The launcher can opt in.
     /// None is now: Reflex 2 Frame Warp is listed in F10 with its reach.
     pub const fn ini_only(&self) -> bool {
@@ -584,7 +590,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "upscaler_mode",
         page: Page::Picture,
         label: "Upscaler mode",
-        about: "Native uses DLAA with DLSS. Series S supports up to 2560x1440 (experimental). At 1920x1080, Quality renders at 1280x720.",
+        about: "Series S defaults to Quality (1280x720 at 1920x1080), Series X to Performance. Native DLAA on Series S is experimental up to 2560x1440.",
         target: Target::UpscalerScale,
         choices: &[
             c("native", 1.0),
@@ -1130,12 +1136,19 @@ mod tests {
     fn native_mode_and_series_s_help_fit_the_menu() {
         let mode = SETTINGS.iter().find(|s| s.key == "upscaler_mode").unwrap();
         assert!(lines(mode.about, 74) <= 2);
+        assert_eq!(mode.target.layer_default(), None);
+        assert!(mode.about.contains("Series S defaults to Quality"));
+        assert!(mode.about.contains("Series X to Performance"));
+        assert!(mode.is_default_value("Auto") && mode.is_default_value("default"));
+        assert!(!mode.is_default_value("performance"));
+        assert!(!SETTINGS.iter().find(|s| s.key == "upscaler").unwrap().is_default_value("auto"));
         for size in ["1920x1080", "2560x1440"] {
             assert!(mode.about.contains(size));
             assert!(output_choice(size).is_some());
         }
         assert!(mode.choices.iter().any(|c| c.text == "native" && c.value == 1.0));
         assert!(mode.choices.iter().any(|c| c.text == "quality" && c.value == 2.0 / 3.0));
+        assert!(mode.choices.iter().any(|c| c.text == "performance" && c.value == 0.5));
     }
 
     #[test]
